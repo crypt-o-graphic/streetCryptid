@@ -22,6 +22,7 @@ fn at(ts: u64, accuracy_m: f64) -> LocationFix {
         ts,
         state: None,
         published_delta_s: None,
+        limits: None,
     }
 }
 
@@ -34,6 +35,7 @@ fn moved(ts: u64, accuracy_m: f64, degrees_north: f64) -> LocationFix {
         ts,
         state: None,
         published_delta_s: None,
+        limits: None,
     }
 }
 

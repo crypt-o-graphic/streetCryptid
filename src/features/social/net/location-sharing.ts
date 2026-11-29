@@ -68,10 +68,12 @@ import type {
   RatchetActivity,
   SelfIdentity,
 } from '../core/types';
+import { LIMIT_APPROXIMATE, LIMIT_FOREGROUND_ONLY } from '../core/types';
 import type { DrainOutcome, LocationEngine, NativeDrain } from './background/location-engine';
 import type { BatteryState } from './background/types';
 import {
   ensureBackgroundPermissions,
+  readApproximateOnly,
   readBackgroundAccessGranted,
 } from './background/location-permissions';
 import type { CadenceProvider, CadenceTarget } from './background/cadence-controller';
@@ -2926,6 +2928,8 @@ export class LocationSharingService {
         ...(nf.fix.publishedDeltaS !== undefined
           ? { publishedDeltaS: nf.fix.publishedDeltaS }
           : {}),
+        // What the sender knew was wrong on its side; what a friend card warns about.
+        ...(nf.fix.limits ? { limits: nf.fix.limits } : {}),
       };
       // `sinceTs` is the caller's inclusive lower bound; the watermark is what we have already
       // ingested. Compared on `(ts, seq)` so a republish at the same timestamp is not mistaken for
@@ -3047,7 +3051,33 @@ export class LocationSharingService {
       this.backgroundAccess = next;
       this.emit();
     }
+    void this.pushSharingLimits(next);
     return next;
+  }
+
+  /** What was last handed to the node, so an unchanged read costs nothing. */
+  private pushedSharingLimits: number | null = null;
+
+  /**
+   * Tell the node what is wrong with this phone's sharing, so every envelope it seals says so and
+   * friends' maps can show it instead of "out of contact" (`LocationFix.limits`). The low-battery
+   * bit is the core's own; only the permission bits come from here.
+   *
+   * Best-effort: no node yet, or a binary without the export, simply tries again on the next read.
+   */
+  private async pushSharingLimits(access: BackgroundAccess): Promise<void> {
+    const mod = tryGetIrohLocation();
+    if (typeof mod?.setSharingLimits !== 'function') return;
+    const approximate = await readApproximateOnly();
+    const bits =
+      (access === 'foreground' ? LIMIT_FOREGROUND_ONLY : 0) | (approximate ? LIMIT_APPROXIMATE : 0);
+    if (bits === this.pushedSharingLimits) return;
+    try {
+      await mod.setSharingLimits(bits);
+      this.pushedSharingLimits = bits;
+    } catch {
+      // No node yet. The next foreground (or startBackground) reads again.
+    }
   }
 
   /**

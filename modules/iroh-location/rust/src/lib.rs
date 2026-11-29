@@ -97,6 +97,8 @@ fn claim_profile_refresh() -> bool {
 
 /// Where [`LocationNode::set_data_mode`] keeps the mode, in `state_dir`, as its name.
 const DATA_MODE_FILE: &str = "data_mode";
+/// See [`LocationNode::set_sharing_limits`].
+const SHARING_LIMITS_FILE: &str = "sharing_limits";
 pub mod host;
 mod relay;
 /// iroh's DNS through the OS resolver on Apple and Android, never a nameserver list.
@@ -267,6 +269,17 @@ pub struct LocationFix {
     /// `ts + published_delta_s * 1000`, which is a different clock from `ts` itself: a parked phone
     /// republishes an hours-old position from a process that is alive right now.
     pub published_delta_s: Option<u32>,
+    /// What the SENDER knows is wrong on its side, as a set of `LIMIT_*` bits, stamped at seal
+    /// time: the app's permission read ([`LocationNode::set_sharing_limits`]) plus what the core
+    /// sees itself (a low battery). `None` means nothing, or a sender that predates the field; a
+    /// reader treats both the same way, and ignores bits it does not know.
+    ///
+    /// It exists so a friend's map can say "location only while the app is open" or "battery low"
+    /// instead of "out of contact", which was all it could say on 2026-11-29 about two iPhones
+    /// whose owners had answered iOS's background-location reminder with "While Using". Last on
+    /// purpose: the wire is append-only (see [`decode_fix_payload`]).
+    #[uniffi(default = None)]
+    pub limits: Option<u8>,
 }
 
 /// The frozen on-disk twin of [`LocationFix`].
@@ -314,9 +327,23 @@ impl From<&StoredFix> for LocationFix {
             ts: f.ts,
             state: None,
             published_delta_s: None,
+            limits: None,
         }
     }
 }
+
+/// `LocationFix::limits`: the sender may use location only while its app is open (iOS "While
+/// Using", Android "Only while using the app"). A silence after it is explained by the setting.
+pub const LIMIT_FOREGROUND_ONLY: u8 = 1 << 0;
+/// `LocationFix::limits`: the battery is low and not charging. Below
+/// [`gate::SUSPEND_BELOW_LEVEL`] the phone stops publishing outright, so this is the warning its
+/// last envelopes carry. Set by the core, never by the app.
+pub const LIMIT_LOW_BATTERY: u8 = 1 << 1;
+/// `LocationFix::limits`: the OS gives the app approximate location only, so positions are
+/// kilometres coarse and most are refused by the quality gate.
+pub const LIMIT_APPROXIMATE: u8 = 1 << 2;
+/// The bits the app may set through [`LocationNode::set_sharing_limits`].
+const APP_LIMITS: u8 = LIMIT_FOREGROUND_ONLY | LIMIT_APPROXIMATE;
 
 /// The position is fresh: it passed the confidence gate on this wake.
 pub const FIX_STATE_LIVE: u8 = 1;
@@ -3560,6 +3587,34 @@ impl LocationNode {
         Ok(())
     }
 
+    /// What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+    /// `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+    /// envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+    /// builds stamps it too. The app calls it whenever its read of the OS permission changes.
+    pub async fn set_sharing_limits(&self, bits: u8) -> Result<(), LocationError> {
+        let bits = bits & APP_LIMITS;
+        let path = self.state_dir.join(SHARING_LIMITS_FILE);
+        let written = if bits == 0 {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        } else {
+            std::fs::write(&path, bits.to_string())
+        };
+        written.map_err(|e| LocationError::Network(format!("sharing limits: {e}")))?;
+        tracing::info!(sharing_limits = bits, "sharing limits set");
+        Ok(())
+    }
+
+    /// The stored app limits, 0 when none were set or the file is unreadable.
+    fn stored_sharing_limits(&self) -> u8 {
+        std::fs::read_to_string(self.state_dir.join(SHARING_LIMITS_FILE))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u8>().ok())
+            .map_or(0, |bits| bits & APP_LIMITS)
+    }
+
     /// The data mode in force (see [`Self::set_data_mode`]).
     pub fn data_mode(&self) -> dial_gate::DataMode {
         self.stored_data_mode()
@@ -6357,6 +6412,7 @@ impl DrainPorts {
             quality: gate::FixQualityConfig::default(),
             lock: &node.drain_lock,
             clock: &publish::SystemClock,
+            app_limits: node.stored_sharing_limits(),
         }
     }
 }
@@ -6574,7 +6630,7 @@ async fn resolve_bump_with(handle: &BleHandle, timeout: std::time::Duration) -> 
 mod null_fix_tests {
     use super::{
         decode_fix_payload, encode_fix_payload, pad, LocationFix, FIX_STATE_LIVE, FIX_STATE_NO_FIX,
-        FIX_STATE_PARKED,
+        FIX_STATE_PARKED, LIMIT_FOREGROUND_ONLY, LIMIT_LOW_BATTERY,
     };
     use crate::crypto;
     use crate::docs::{encode_key, encode_nul_key, encode_rsy_key};
@@ -6588,6 +6644,7 @@ mod null_fix_tests {
             ts: 1_786_000_000_000,
             state: None,
             published_delta_s: None,
+            limits: None,
         }
     }
 
@@ -6645,6 +6702,7 @@ mod null_fix_tests {
         let stamped = LocationFix {
             state: Some(FIX_STATE_PARKED),
             published_delta_s: Some(3_600),
+            limits: None,
             ..fix()
         };
         let frame = encode_fix_payload(Some(&stamped)).unwrap();
@@ -6653,6 +6711,31 @@ mod null_fix_tests {
             postcard::from_bytes(pad::unpad(&frame).unwrap()).expect("must still decode");
         assert_eq!(seen_by_old_build.ts, stamped.ts);
         assert_eq!(seen_by_old_build.lat, stamped.lat);
+    }
+
+    /// `limits` is appended after the stamps, so it reads as `None` from a sender that predates it
+    /// and round-trips from one that sets it.
+    #[test]
+    fn the_limits_bits_survive_the_padded_round_trip() {
+        let limited = LocationFix {
+            state: Some(FIX_STATE_LIVE),
+            published_delta_s: Some(0),
+            limits: Some(LIMIT_FOREGROUND_ONLY | LIMIT_LOW_BATTERY),
+            ..fix()
+        };
+        let back = decode_fix_payload(&encode_fix_payload(Some(&limited)).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.limits, Some(LIMIT_FOREGROUND_ONLY | LIMIT_LOW_BATTERY));
+
+        let older = LocationFix {
+            limits: None,
+            ..limited
+        };
+        let back = decode_fix_payload(&encode_fix_payload(Some(&older)).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.limits, None);
     }
 
     /// The stamps survive a real seal/open round trip, not just an encode.
@@ -6667,6 +6750,7 @@ mod null_fix_tests {
             let sent = LocationFix {
                 state,
                 published_delta_s: delta,
+                limits: None,
                 ..fix()
             };
             let frame = encode_fix_payload(Some(&sent)).unwrap();

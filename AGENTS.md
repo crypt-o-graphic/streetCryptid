@@ -624,6 +624,13 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   separate frozen type (`StoredFix`) on purpose: the outbox and gate discard everything on a decode
   failure, so growing the type they persist would wipe `last_known_fix` fleet-wide on upgrade and
   silence every parked phone.
+- **A friend's card can say WHY their phone is quiet, because the sender says it first**
+  (`LocationFix.limits`, `LIMIT_*`, appended 2026-11-29). The app pushes its own permission read on
+  every foreground (`pushSharingLimits` → `setSharingLimits`: foreground-only, approximate), the
+  node keeps it in `state_dir/sharing_limits`, and the drain stamps it on every envelope, adding
+  `LIMIT_LOW_BATTERY` itself below 15% and not charging, so the last envelopes before the 5% hard
+  stop carry the warning. `presenceWarning` reads the newest fix only, and replaces "out of contact"
+  / "no signal" with the reason. A sender on an older build sends nothing, and reads as before.
 - **A new friend's first dot comes from an INTRODUCTION, not from the wire.** A sealed envelope is
   readable only by the recipients it was sealed for, so nothing already published can be opened by
   someone who did not exist when it went out, and a new friend would otherwise wait for the next

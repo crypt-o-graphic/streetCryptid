@@ -316,6 +316,7 @@ fn seal_fix_produces_one_capsule_per_recipient_and_opens_back_to_the_fix() {
         ts: NOW_SECS * 1000,
         state: None,
         published_delta_s: None,
+        limits: None,
     };
     let epoch = mesh::epoch_at(NOW_SECS);
     let recipients = vec![

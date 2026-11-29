@@ -2,6 +2,8 @@ import {
   FIX_STATE_LIVE,
   FIX_STATE_NO_FIX,
   FIX_STATE_PARKED,
+  LIMIT_FOREGROUND_ONLY,
+  LIMIT_LOW_BATTERY,
   type Friend,
   type LocationFix,
 } from '../types';
@@ -14,6 +16,7 @@ import {
   isPresenceNearby,
   isPresenceStale,
   NEARBY_RADIUS_M,
+  presenceWarning,
 } from '../presence';
 
 const friend = (endpointId: string, handle: string): Friend => ({
@@ -317,5 +320,53 @@ describe('nearby is a radius, not a heartbeat', () => {
 
     expect(presence.state).toBe('parked');
     expect(isPresenceNearby(presence)).toBe(true);
+  });
+});
+
+describe("what the friend's own phone said was wrong", () => {
+  const now = 1_790_000_000_000;
+  const limited = (bits: number, positionAgeMs: number, contactAgeMs: number) => ({
+    ...stamped(now, positionAgeMs, contactAgeMs),
+    limits: bits,
+  });
+
+  it('says "While Using" instead of out of contact, with how long it has been', () => {
+    const presence = only(limited(LIMIT_FOREGROUND_ONLY, 10 * HOUR, 10 * HOUR), now);
+    expect(presence.state).toBe('out-of-contact');
+    expect(presenceWarning(presence)?.kind).toBe('foreground-only');
+    expect(describePresence(presence)).toBe('Location set to While Using · 10 hr');
+  });
+
+  it('keeps the ordinary line while the friend is live, and still warns', () => {
+    const presence = only(limited(LIMIT_LOW_BATTERY, 0, 0), now);
+    expect(presence.state).toBe('live');
+    expect(describePresence(presence)).toBe('Here now');
+    expect(presenceWarning(presence)?.kind).toBe('low-battery');
+  });
+
+  it('puts foreground-only ahead of a low battery', () => {
+    const presence = only(
+      limited(LIMIT_LOW_BATTERY | LIMIT_FOREGROUND_ONLY, 3 * HOUR, 3 * HOUR),
+      now
+    );
+    expect(presenceWarning(presence)?.kind).toBe('foreground-only');
+  });
+
+  it('explains a lapse too', () => {
+    const presence = only(limited(LIMIT_LOW_BATTERY, 30 * HOUR, 30 * HOUR), now);
+    expect(presence.state).toBe('lapsed');
+    expect(describePresence(presence)).toBe('Battery low · 1 day');
+  });
+
+  it('says nothing for a sender with no limits, or one that predates the field', () => {
+    expect(presenceWarning(only(limited(0, 3 * HOUR, 3 * HOUR), now))).toBeNull();
+    expect(presenceWarning(only(stamped(now, 3 * HOUR, 3 * HOUR), now))).toBeNull();
+    expect(describePresence(only(stamped(now, 3 * HOUR, 3 * HOUR), now))).toBe(
+      'Out of contact 3 hr'
+    );
+  });
+
+  it('ignores bits it does not know', () => {
+    expect(presenceWarning(only(limited(1 << 7, 3 * HOUR, 3 * HOUR), now))).toBeNull();
   });
 });

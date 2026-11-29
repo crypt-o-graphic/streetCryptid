@@ -91,6 +91,7 @@ private fun fixToMap(fix: LocationFix): Map<String, Any> = buildMap {
   put("ts", fix.ts.toLong())
   fix.state?.let { put("state", it.toInt()) }
   fix.publishedDeltaS?.let { put("publishedDeltaS", it.toLong()) }
+  fix.limits?.let { put("limits", it.toInt()) }
 }
 
 // ── JS-facing conversions: byte arrays → lowercase hex, U64 → JS number ──────────────────────
@@ -712,6 +713,15 @@ class IrohLocationModule : Module() {
           else -> DataMode.BALANCED
         }
       requireNode().setDataMode(parsed)
+      Unit
+    }
+
+    /**
+     * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
+     * approximate). Stamped onto every envelope from now on and remembered for every later start.
+     */
+    AsyncFunction("setSharingLimits") Coroutine { bits: Int ->
+      requireNode().setSharingLimits(bits.coerceIn(0, 255).toUByte())
       Unit
     }
 

@@ -167,6 +167,7 @@ private func fixToDict(_ fix: LocationFix) -> [String: Any] {
   ]
   if let state = fix.state { out["state"] = Int(state) }
   if let delta = fix.publishedDeltaS { out["publishedDeltaS"] = Int(delta) }
+  if let limits = fix.limits { out["limits"] = Int(limits) }
   return out
 }
 
@@ -614,6 +615,13 @@ public final class IrohLocationModule: Module {
       default: parsed = .balanced
       }
       try await node.setDataMode(mode: parsed)
+    }
+
+    /// What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
+    /// approximate). Stamped onto every envelope from now on and remembered for every later start.
+    AsyncFunction("setSharingLimits") { (bits: Int) async throws in
+      guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
+      try await node.setSharingLimits(bits: UInt8(clamping: bits))
     }
 
     Function("dataMode") { () throws -> String in
