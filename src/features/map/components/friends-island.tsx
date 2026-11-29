@@ -23,7 +23,7 @@ export interface MapRosterFriend {
   /** Uppercase status line, e.g. `UPDATED 4 MIN AGO`. */
   readonly status: string;
   /**
-   * What the friend's own phone said is wrong on its side (`presenceWarning`), as a sentence.
+   * What the friend's own phone said is wrong on its side (`presenceWarning`), e.g. `Low battery`.
    * Present ⇒ a triangle beside the name.
    */
   readonly warning?: string;
@@ -183,7 +183,7 @@ function FriendRow({
         accessibilityHint={
           friend.locatable ? 'Centers the map on them and shows their trail' : undefined
         }
-        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${friend.status.toLowerCase()}.${friend.warning ? ` ${friend.warning}` : ''}`}
+        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${friend.status.toLowerCase()}.${friend.warning ? ` ${friend.warning}.` : ''}`}
         accessibilityRole="button"
         accessibilityState={{ disabled: !friend.locatable }}
         disabled={!friend.locatable}

@@ -312,10 +312,8 @@ export type PresenceWarningKind = 'foreground-only' | 'low-battery' | 'approxima
 
 export interface PresenceWarning {
   kind: PresenceWarningKind;
-  /** Short, for the status line in place of "out of contact". */
+  /** The whole message: beside the triangle on the card, and in place of "out of contact". */
   label: string;
-  /** A sentence, for the friend card and VoiceOver. */
-  detail: string;
 }
 
 /**
@@ -328,27 +326,9 @@ export interface PresenceWarning {
  */
 export function presenceWarning(presence: FriendPresence): PresenceWarning | null {
   const bits = presence.fix?.limits ?? 0;
-  if (bits & LIMIT_FOREGROUND_ONLY) {
-    return {
-      kind: 'foreground-only',
-      label: 'Location set to While Using',
-      detail: 'Their phone only shares while the app is open. Ask them to set location to Always.',
-    };
-  }
-  if (bits & LIMIT_LOW_BATTERY) {
-    return {
-      kind: 'low-battery',
-      label: 'Battery low',
-      detail: 'Their battery was low. Sharing stops by itself below 5% until they charge.',
-    };
-  }
-  if (bits & LIMIT_APPROXIMATE) {
-    return {
-      kind: 'approximate',
-      label: 'Approximate location',
-      detail: 'Their phone gives the app approximate location only, so this dot may be far off.',
-    };
-  }
+  if (bits & LIMIT_FOREGROUND_ONLY) return { kind: 'foreground-only', label: 'While Using only' };
+  if (bits & LIMIT_LOW_BATTERY) return { kind: 'low-battery', label: 'Low battery' };
+  if (bits & LIMIT_APPROXIMATE) return { kind: 'approximate', label: 'Approximate location' };
   return null;
 }
 

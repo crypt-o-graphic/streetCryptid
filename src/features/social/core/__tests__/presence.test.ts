@@ -334,7 +334,7 @@ describe("what the friend's own phone said was wrong", () => {
     const presence = only(limited(LIMIT_FOREGROUND_ONLY, 10 * HOUR, 10 * HOUR), now);
     expect(presence.state).toBe('out-of-contact');
     expect(presenceWarning(presence)?.kind).toBe('foreground-only');
-    expect(describePresence(presence)).toBe('Location set to While Using · 10 hr');
+    expect(describePresence(presence)).toBe('While Using only · 10 hr');
   });
 
   it('keeps the ordinary line while the friend is live, and still warns', () => {
@@ -355,7 +355,7 @@ describe("what the friend's own phone said was wrong", () => {
   it('explains a lapse too', () => {
     const presence = only(limited(LIMIT_LOW_BATTERY, 30 * HOUR, 30 * HOUR), now);
     expect(presence.state).toBe('lapsed');
-    expect(describePresence(presence)).toBe('Battery low · 1 day');
+    expect(describePresence(presence)).toBe('Low battery · 1 day');
   });
 
   it('says nothing for a sender with no limits, or one that predates the field', () => {

@@ -226,7 +226,7 @@ export function FriendDetailIsland({
         <View
           accessible
           accessibilityRole="summary"
-          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.${warning ? ` ${warning.detail}` : ''}`}
+          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.${warning ? ` ${warning.label}.` : ''}`}
           style={styles.hero}
         >
           <CryptidAvatar
@@ -250,7 +250,7 @@ export function FriendDetailIsland({
             </Text>
             {warning ? (
               <Text style={[styles.warning, { color: chrome.amber }]} numberOfLines={2}>
-                {warning.detail}
+                {warning.label.toUpperCase()}
               </Text>
             ) : null}
           </View>

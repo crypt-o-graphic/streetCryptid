@@ -210,7 +210,7 @@ export default function MapScreenBody() {
         color: resolveSignalColor(presence.friend.color, theme.chrome.green),
         distanceM: presence.distanceM,
         status: describePresence(presence).toUpperCase(),
-        warning: presenceWarning(presence)?.detail,
+        warning: presenceWarning(presence)?.label,
         online: isPresenceOnline(presence.state),
         nearby: isPresenceNearby(presence),
         locatable: presence.fix !== null,
