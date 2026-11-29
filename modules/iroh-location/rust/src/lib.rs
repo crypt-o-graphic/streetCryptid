@@ -1672,6 +1672,14 @@ impl LocationNode {
         publish_repeater_card(&live.profile, &self.roster_key(), &book).await;
     }
 
+    /// The stored app limits, 0 when none were set or the file is unreadable.
+    fn stored_sharing_limits(&self) -> u8 {
+        std::fs::read_to_string(self.state_dir.join(SHARING_LIMITS_FILE))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u8>().ok())
+            .map_or(0, |bits| bits & APP_LIMITS)
+    }
+
     /// The stored [`dial_gate::DataMode`], `Balanced` when none was ever set or the file is
     /// unreadable.
     fn stored_data_mode(&self) -> dial_gate::DataMode {
@@ -3605,14 +3613,6 @@ impl LocationNode {
         written.map_err(|e| LocationError::Network(format!("sharing limits: {e}")))?;
         tracing::info!(sharing_limits = bits, "sharing limits set");
         Ok(())
-    }
-
-    /// The stored app limits, 0 when none were set or the file is unreadable.
-    fn stored_sharing_limits(&self) -> u8 {
-        std::fs::read_to_string(self.state_dir.join(SHARING_LIMITS_FILE))
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u8>().ok())
-            .map_or(0, |bits| bits & APP_LIMITS)
     }
 
     /// The data mode in force (see [`Self::set_data_mode`]).

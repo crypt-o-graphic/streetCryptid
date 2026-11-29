@@ -1529,11 +1529,6 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func startStored() async throws 
     
     /**
-     * The stored app limits, 0 when none were set or the file is unreadable.
-     */
-    func storedSharingLimits()  -> UInt8
-    
-    /**
      * Picker action: submit the chosen figure index. A correct choice latches the local SAS and
      * sends `Accept`; a wrong / late choice is terminal (no retry in the same session).
      */
@@ -3576,17 +3571,6 @@ open func startStored()async throws   {
             liftFunc: { $0 },
             errorHandler: FfiConverterTypeLocationError_lift
         )
-}
-    
-    /**
-     * The stored app limits, 0 when none were set or the file is unreadable.
-     */
-open func storedSharingLimits() -> UInt8  {
-    return try!  FfiConverterUInt8.lift(try! rustCall() {
-    uniffi_iroh_location_fn_method_locationnode_stored_sharing_limits(
-            self.uniffiCloneHandle(),$0
-    )
-})
 }
     
     /**
@@ -11371,9 +11355,6 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_start_stored() != 48587) {
-        return InitializationResult.apiChecksumMismatch
-    }
-    if (uniffi_iroh_location_checksum_method_locationnode_stored_sharing_limits() != 40484) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_submit_pair_choice() != 8652) {
