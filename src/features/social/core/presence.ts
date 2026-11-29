@@ -326,7 +326,7 @@ export interface PresenceWarning {
  */
 export function presenceWarning(presence: FriendPresence): PresenceWarning | null {
   const bits = presence.fix?.limits ?? 0;
-  if (bits & LIMIT_FOREGROUND_ONLY) return { kind: 'foreground-only', label: 'While Using only' };
+  if (bits & LIMIT_FOREGROUND_ONLY) return { kind: 'foreground-only', label: 'No location permission' };
   if (bits & LIMIT_LOW_BATTERY) return { kind: 'low-battery', label: 'Low battery' };
   if (bits & LIMIT_APPROXIMATE) return { kind: 'approximate', label: 'Approximate location' };
   return null;

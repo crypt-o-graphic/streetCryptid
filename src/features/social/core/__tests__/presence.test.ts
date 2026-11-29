@@ -334,7 +334,7 @@ describe("what the friend's own phone said was wrong", () => {
     const presence = only(limited(LIMIT_FOREGROUND_ONLY, 10 * HOUR, 10 * HOUR), now);
     expect(presence.state).toBe('out-of-contact');
     expect(presenceWarning(presence)?.kind).toBe('foreground-only');
-    expect(describePresence(presence)).toBe('While Using only · 10 hr');
+    expect(describePresence(presence)).toBe('No location permission · 10 hr');
   });
 
   it('keeps the ordinary line while the friend is live, and still warns', () => {
