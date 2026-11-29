@@ -112,7 +112,7 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "streetCryptid shares your location only with friends you choose.",
-          "locationAlwaysAndWhenInUsePermission": "streetCryptid keeps sharing your location with chosen friends while the app is in the background.",
+          "locationAlwaysAndWhenInUsePermission": "Your paired friends see where you are even while the app is closed. Keep “Always Allow”: with “While Using,” you disappear from their maps whenever streetCryptid is not open.",
           "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true,
