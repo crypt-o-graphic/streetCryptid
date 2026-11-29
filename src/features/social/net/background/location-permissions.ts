@@ -57,3 +57,17 @@ export async function readBackgroundAccessGranted(): Promise<boolean> {
     return false;
   }
 }
+
+/**
+ * Whether the OS gives the app approximate location only: iOS "Precise: Off", Android "Approximate".
+ * Never prompts. `false` when it cannot tell, so an unknown never puts a warning on friends' maps.
+ */
+export async function readApproximateOnly(): Promise<boolean> {
+  try {
+    const fg = await Location.getForegroundPermissionsAsync();
+    if (fg.status !== Location.PermissionStatus.GRANTED) return false;
+    return fg.ios?.accuracy === 'reduced' || fg.android?.accuracy === 'coarse';
+  } catch {
+    return false;
+  }
+}

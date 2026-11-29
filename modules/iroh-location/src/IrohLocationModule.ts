@@ -65,6 +65,12 @@ export declare class IrohLocationNativeModule
    * How much mobile data the node may spend reaching friends' phones directly (`dial_gate.rs`).
    * Remembered natively for every later start. OPTIONAL: absent on binaries before 2026-11-22.
    */
+  /**
+   * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (`features/social/core/types.ts`):
+   * foreground-only and approximate. Stamped onto every envelope it seals, so friends' maps can
+   * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
+   */
+  setSharingLimits?(bits: number): Promise<void>;
   setDataMode?(mode: DataMode): Promise<void>;
   /** The data mode in force. Throws without a node. OPTIONAL, like {@link setDataMode}. */
   dataMode?(): DataMode;
@@ -349,7 +355,9 @@ export declare class IrohLocationNativeModule
   setDeliveryConfig?(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    /** Pull from the stash (first in `peerTickets`) but never push to it or upload. */
+    stashReceiveOnly?: boolean
   ): Promise<void>;
   /**
    * When the native drain last accepted a fix, published, and pushed (ms since epoch, or null).

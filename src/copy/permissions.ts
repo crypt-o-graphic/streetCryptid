@@ -50,7 +50,7 @@ export const PERMISSION_STEP_COPY: Record<PermissionStepId, StepCopyText> = {
     summary: 'Keep working while the app is closed.',
     cards: [],
     note: {
-      ios: 'Next, your phone will ask whether to change to “Always Allow.”',
+      ios: 'Next, your phone will ask whether to change to “Always Allow.” Every so often iOS asks again and shows a map of where the app used your location. Choose “Always Allow” again. With “While Using,” you vanish from your friends’ maps whenever the app is closed.',
       android: 'We’ll open your phone settings. Choose “Allow all the time,” then come back.',
     },
     action: 'Allow all the time',

@@ -8,15 +8,13 @@ import { CryptidThemes, Spacing } from '@/constants/theme';
 import { SettingsPage } from '@/features/settings/components/settings-page';
 
 /**
- * The first-run explanation of where a location fix actually goes, shown once, between the persona
- * step and the delivery step of `AccountOnboardingScreen`.
+ * The first-run explanation of where a location fix actually goes, shown once, after the persona
+ * step of `AccountOnboardingScreen` and as its last screen: Continue saves and finishes setup.
  *
- * It sits there rather than at the very front because its last line is a promise about the NEXT
- * screen: the delivery picker is where a route is chosen and where each route's cost is stated, and
- * this is the context someone needs to read that picker as a real choice rather than two words they
- * have no basis to pick between. It is not a gate and stores nothing of its own — the profile is
- * the completed-onboarding marker (see `finish()` there), so this is seen exactly once per install
- * and replayed in full if setup is abandoned halfway.
+ * There is no route to pick any more. A new install carries on the official repeater, and the
+ * letter says so and where to change it (Settings → Repeaters). It stores nothing of its own — the
+ * profile is the completed-onboarding marker (see `finish()` there), so this is seen exactly once
+ * per install and replayed in full if setup is abandoned halfway.
  *
  * Distinct from the location step of `PermissionsGate`, which comes after onboarding, is required
  * by Play policy, states what the OS permission is used for, and carries the accept/decline that
@@ -36,12 +34,21 @@ const LETTER = COPY.letter?.split('\n\n') ?? [];
 export function LocationPrivacyIntro({
   onBack,
   onContinue,
+  ready = true,
+  saving = false,
+  error = null,
 }: {
   onBack: () => void;
   onContinue: () => void;
+  /** False until the screen behind it can save; Continue waits. */
+  ready?: boolean;
+  /** Setup is being saved: both buttons wait, and Continue says so. */
+  saving?: boolean;
+  error?: string | null;
 }) {
   const scheme = useColorScheme();
   const chrome = CryptidThemes[scheme === 'dark' ? 'deepsea' : 'daybreak'].chrome;
+  const blocked = !ready || saving;
 
   return (
     <SettingsPage
@@ -54,13 +61,16 @@ export function LocationPrivacyIntro({
           label: COPY.back,
           accessibilityLabel: COPY.backLabel,
           icon: { ios: 'chevron.left', android: 'arrow_back', web: 'arrow_back' },
+          disabled: saving,
           onPress: onBack,
         },
         primary: {
-          label: COPY.continue,
+          label: saving ? COPY.saving : COPY.continue,
           railLabel: COPY.railContinue,
           accessibilityLabel: COPY.continueLabel,
-          icon: { ios: 'chevron.right', android: 'arrow_forward', web: 'arrow_forward' },
+          icon: { ios: 'checkmark', android: 'check', web: 'check' },
+          disabled: blocked,
+          busy: saving,
           color: chrome.green,
           ink: chrome.bg,
           testID: 'onboarding-privacy-continue',
@@ -72,6 +82,7 @@ export function LocationPrivacyIntro({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={COPY.backLabel}
+            disabled={saving}
             onPress={onBack}
             style={styles.back}
           >
@@ -80,15 +91,20 @@ export function LocationPrivacyIntro({
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={COPY.continueLabel}
+            accessibilityState={{ disabled: blocked, busy: saving }}
+            disabled={blocked}
             onPress={onContinue}
             testID="onboarding-privacy-continue"
             style={({ pressed }) => [
               styles.continue,
-              { backgroundColor: chrome.green, opacity: pressed ? 0.65 : 1 },
+              {
+                backgroundColor: chrome.green,
+                opacity: blocked ? 0.4 : pressed ? 0.65 : 1,
+              },
             ]}
           >
             <ThemedText type="smallBold" style={{ color: chrome.bg }}>
-              {COPY.continue}
+              {saving ? COPY.saving : COPY.continue}
             </ThemedText>
           </Pressable>
         </View>
@@ -130,6 +146,11 @@ export function LocationPrivacyIntro({
       {COPY.signoff ? (
         <ThemedText type="small" themeColor="textSecondary" style={styles.signoff}>
           {COPY.signoff}
+        </ThemedText>
+      ) : null}
+      {error ? (
+        <ThemedText accessibilityRole="alert" type="small">
+          {error}
         </ThemedText>
       ) : null}
     </SettingsPage>

@@ -99,3 +99,6 @@ __pycache__/
 
 # Heap profiles pulled off phones (scripts/profile/android-heap.sh).
 .profiles/
+
+# Machine-local mise settings (SDK paths, locale).
+mise.local.toml

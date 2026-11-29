@@ -36,6 +36,7 @@ class FakeNativeModule {
       peerTickets: string[];
       stashBaseUrl: string | null;
       stashPsk: string | null;
+      stashReceiveOnly: boolean;
     }[],
   };
   private handlers: Record<string, (e: unknown) => void> = {};
@@ -156,9 +157,15 @@ class FakeNativeModule {
   async setDeliveryConfig(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    stashReceiveOnly?: boolean
   ) {
-    this.calls.setDeliveryConfig.push({ peerTickets, stashBaseUrl, stashPsk });
+    this.calls.setDeliveryConfig.push({
+      peerTickets,
+      stashBaseUrl,
+      stashPsk,
+      stashReceiveOnly: stashReceiveOnly ?? false,
+    });
   }
   trailFixes: { author: string; seq: number; fix: FakeFix }[] = [];
   trailNulls: { author: string; seq: number; ts: number; kind: 'null'; fix?: undefined }[] = [];
@@ -553,7 +560,7 @@ describe('LocationSharingService — durable trail wiring', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
     await svc.syncTrail(123);
 
@@ -793,7 +800,7 @@ describe('LocationSharingService — native delivery targets', () => {
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.peerTickets).toContain('ticket-b');
   });
 
-  it('sends the stash URL only once it is opted into, and the ticket leads', async () => {
+  it('sends the official repeater URL only once it is used, and the ticket leads', async () => {
     // Gated on the opt-in rather than on the stash being built into this bundle: uploading for a
     // user who switched it off would PUT sealed envelopes into a namespace nothing registered.
     mockHolder.stashConfig = {
@@ -807,7 +814,7 @@ describe('LocationSharingService — native delivery targets', () => {
 
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashBaseUrl).toBeNull();
 
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBe('https://stash.example.com');
@@ -839,7 +846,7 @@ describe('LocationSharingService — native delivery targets', () => {
     };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
     expect(grants).toBeGreaterThan(0);
@@ -861,14 +868,14 @@ describe('LocationSharingService — native delivery targets', () => {
     };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
     expect(registered).toContain('doc-self');
     expect(registered).toContain('doc-b');
   });
 
-  it('stops naming the stash when the user switches back to peer-only relay', async () => {
+  it('stops naming the official repeater when the user turns it off', async () => {
     mockHolder.stashConfig = {
       baseUrl: 'https://stash.example.com',
       ticket: 'ticket-stash',
@@ -877,17 +884,16 @@ describe('LocationSharingService — native delivery targets', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
-    await svc.setDeliveryMode('mutual');
+    await svc.setOfficialRepeaterUse('carry');
+    await svc.setOfficialRepeaterUse('off');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBeNull();
     expect(latest?.peerTickets).not.toContain('ticket-stash');
   });
 
-  it('does not upload to the stash when the route chosen is peer-only relay', async () => {
-    // `mutual` keeps pushing to every pool member and stops at the server. A three-way choice
-    // must not collapse into "stash or not", or picking it would quietly keep using the stash.
+  it('does not upload to the official repeater when it is off', async () => {
+    // `off` keeps pushing to every pool member and stops at the server.
     mockHolder.stashConfig = {
       baseUrl: 'https://stash.example.com',
       ticket: 'ticket-stash',
@@ -896,7 +902,7 @@ describe('LocationSharingService — native delivery targets', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('mutual');
+    await svc.setOfficialRepeaterUse('off');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBeNull();
@@ -914,13 +920,60 @@ describe('LocationSharingService — native delivery targets', () => {
     const snapshots: SharingSnapshot[] = [];
     svc.onChange((snapshot) => snapshots.push(snapshot));
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
-    const delivery = snapshots.at(-1)!.delivery;
-    expect(delivery.mode).toBe('stash');
-    expect(delivery.effectiveMode).toBe('mutual');
-    expect(delivery.stashConfigured).toBe(false);
+    const official = snapshots.at(-1)!.officialRepeater;
+    expect(official.use).toBe('carry');
+    expect(official.effectiveUse).toBe('off');
+    expect(official.configured).toBe(false);
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashBaseUrl).toBeNull();
+  });
+
+  it('reads from the official repeater without carrying our trail on it', async () => {
+    // The receive-only half: friends who can only be reached there are still pulled from it, and
+    // the native drain is told not to push or upload to it, nor grant it our own namespace.
+    mockHolder.stashConfig = {
+      baseUrl: 'https://stash.example.com',
+      ticket: 'ticket-stash',
+      psk: null,
+    };
+    const registered: string[] = [];
+    const stash = {
+      configured: true,
+      registerNamespace: async ({ readTicket }: { readTicket: string }) => {
+        registered.push(readTicket);
+      },
+    };
+    const svc = makeService({ stash });
+    await svc.init('@me', 'mothman');
+    await svc.setOfficialRepeaterUse('read');
+    await svc.addFriend(friend);
+
+    const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
+    expect(latest?.peerTickets[0]).toBe('ticket-stash');
+    expect(latest?.stashBaseUrl).toBe('https://stash.example.com');
+    expect(latest?.stashReceiveOnly).toBe(true);
+
+    await svc.syncTrail(0);
+    expect(mockHolder.mod.calls.syncLatest.at(-1)?.peerTickets).toContain('ticket-stash');
+
+    // The HTTP fallback grants friends' namespaces and never ours.
+    expect(registered).toContain('doc-b');
+    expect(registered).not.toContain('doc-self');
+  });
+
+  it('carrying on the official repeater is not receive-only', async () => {
+    mockHolder.stashConfig = {
+      baseUrl: 'https://stash.example.com',
+      ticket: 'ticket-stash',
+      psk: null,
+    };
+    const stash = { configured: true, registerNamespace: async () => {} };
+    const svc = makeService({ stash });
+    await svc.init('@me', 'mothman');
+    await svc.setOfficialRepeaterUse('carry');
+
+    expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashReceiveOnly).toBe(false);
   });
 
   it('tolerates a binary built before the native push path existed', async () => {

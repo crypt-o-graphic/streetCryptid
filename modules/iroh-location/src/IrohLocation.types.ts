@@ -132,6 +132,12 @@ export interface NativeLocationFix {
    * which is why one number could never separate "stopped moving" from "stopped running".
    */
   publishedDeltaS?: number;
+  /**
+   * `LIMIT_*` bits: what the SENDER knew was wrong on its side when it sealed this envelope
+   * (location only while its app is open, a low battery, approximate location). Absent ⇒ nothing,
+   * or a sender that predates the field. Present only on RECEIVED fixes.
+   */
+  limits?: number;
 }
 
 /** Key material returned by `createNode`; persist the secrets in the OS secure store. */
@@ -215,6 +221,8 @@ export interface DeliveryConfig {
   stashBaseUrl?: string | null;
   /** Pre-shared key for that API, when the deployment requires one. */
   stashPsk?: string | null;
+  /** Read friends from the stash without pushing or uploading our own trail to it. */
+  stashReceiveOnly?: boolean;
 }
 
 /**
@@ -606,6 +614,12 @@ export interface IrohLocationApi {
    */
   setTransportConfig?(config?: TransportConfig): Promise<void>;
   /** See {@link DataMode}. Remembered natively. OPTIONAL: absent on binaries before 2026-11-22. */
+  /**
+   * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (`features/social/core/types.ts`):
+   * foreground-only and approximate. Stamped onto every envelope it seals, so friends' maps can
+   * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
+   */
+  setSharingLimits?(bits: number): Promise<void>;
   setDataMode?(mode: DataMode): Promise<void>;
   /** The data mode in force. Throws without a node. OPTIONAL, like {@link setDataMode}. */
   dataMode?(): DataMode;
@@ -925,7 +939,9 @@ export interface IrohLocationApi {
   setDeliveryConfig?(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    /** Pull from the stash (first in `peerTickets`) but never push to it or upload. */
+    stashReceiveOnly?: boolean
   ): Promise<void>;
   /**
    * When the native drain last accepted a fix, published, and pushed (ms since epoch, or null).

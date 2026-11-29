@@ -33,6 +33,7 @@ fn fix(ts: u64) -> LocationFix {
         ts,
         state: Some(1),
         published_delta_s: Some(0),
+        limits: None,
     }
 }
 

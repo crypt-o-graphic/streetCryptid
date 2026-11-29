@@ -91,6 +91,7 @@ private fun fixToMap(fix: LocationFix): Map<String, Any> = buildMap {
   put("ts", fix.ts.toLong())
   fix.state?.let { put("state", it.toInt()) }
   fix.publishedDeltaS?.let { put("publishedDeltaS", it.toLong()) }
+  fix.limits?.let { put("limits", it.toInt()) }
 }
 
 // ── JS-facing conversions: byte arrays → lowercase hex, U64 → JS number ──────────────────────
@@ -715,6 +716,15 @@ class IrohLocationModule : Module() {
       Unit
     }
 
+    /**
+     * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
+     * approximate). Stamped onto every envelope from now on and remembered for every later start.
+     */
+    AsyncFunction("setSharingLimits") Coroutine { bits: Int ->
+      requireNode().setSharingLimits(bits.coerceIn(0, 255).toUByte())
+      Unit
+    }
+
     Function("dataMode") {
       when (requireNode().dataMode()) {
         DataMode.SAVER -> "saver"
@@ -922,9 +932,13 @@ class IrohLocationModule : Module() {
     /// Record where a drained envelope must be SENT to leave the device. The companion to
     /// `setSharingRecipients`: that one says who to seal for, this one says who to hand the sealed
     /// bytes to. Without it the drain publishes into a local replica nothing reconciles with.
+    /// `stashReceiveOnly`: read friends from the official repeater without carrying our trail on it.
     AsyncFunction("setDeliveryConfig") Coroutine
-      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String? ->
-        requireNode().setDeliveryConfig(DeliveryConfig(peerTickets, stashBaseUrl, stashPsk))
+      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String?, stashReceiveOnly: Boolean? ->
+        requireNode()
+          .setDeliveryConfig(
+            DeliveryConfig(peerTickets, stashBaseUrl, stashPsk, stashReceiveOnly ?: false)
+          )
         Unit
       }
 

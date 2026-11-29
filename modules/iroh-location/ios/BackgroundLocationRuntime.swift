@@ -412,6 +412,15 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   /// Floor between heartbeats driven by redeliveries — a clock, not a reason to spin.
   private static let redeliveryHeartbeatFloor: TimeInterval = 60
 
+  /// When a coarse delivery in `stopped` last drove a parked heartbeat. See `didUpdateLocations`.
+  private var lastParkedTickAt: Date?
+
+  /// Floor between parked-tick heartbeats. Each one takes a background assertion and queues behind
+  /// the drain lock, and the heartbeat is idempotent per slot, so a burst of deliveries buys nothing
+  /// but expiries: on 2026-11-27 84f86b144a was handed ~200 coarse deliveries in 22 s just after a
+  /// visit parked it, and ~150 parked-tick assertions expired in the same second.
+  private static let parkedTickFloor: TimeInterval = 60
+
   /// `location.runtime` spans. See `LocationRuntimeReporter`.
   private var reporter: LocationRuntimeReporter!
 
@@ -1675,6 +1684,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
       // fix too coarse to publish can still be good enough to prove we are nowhere near the anchor.
       if considerDeparture(from: location) { return }
       note(.periodic)
+      let now = Date()
+      if let last = lastParkedTickAt, now.timeIntervalSince(last) < Self.parkedTickFloor { return }
+      lastParkedTickAt = now
       publish(.parkedTick) { await self.heartbeat(battery: battery, parked: true, under: $0) }
     }
   }

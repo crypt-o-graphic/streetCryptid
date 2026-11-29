@@ -2277,7 +2277,7 @@ impl TrailDocs {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub async fn sync_all(&self, peers: Vec<EndpointAddr>) -> Result<Vec<([u8; 32], [u8; 32])>> {
         Ok(self
-            .sync_all_until(peers, HashMap::new(), None)
+            .sync_all_until(peers, HashMap::new(), None, &[])
             .await?
             .delivered)
     }
@@ -2291,13 +2291,19 @@ impl TrailDocs {
     ///
     /// `extra_peers` adds targets for one namespace only: the repeaters carrying that friend's
     /// trail (`repeater::pull_plan`). Never ours to push to, never asked about anyone else's.
+    ///
+    /// `withhold_own` are peers our OWN namespace is not reconciled with: a read-only stash
+    /// (`DeliveryConfig::stash_receive_only`) serves our friends' namespaces and must not be handed
+    /// ours, which a reconciliation would do in the same breath as reading.
     pub async fn sync_all_until(
         &self,
         peers: Vec<EndpointAddr>,
         extra_peers: HashMap<[u8; 32], Vec<EndpointAddr>>,
         deadline: Option<Instant>,
+        withhold_own: &[iroh::EndpointId],
     ) -> Result<SyncPass> {
         let namespaces = self.namespaces().await;
+        let own = self.own_namespace();
         // CONCURRENTLY, not one after another. Every namespace that nobody answers for costs the
         // full `SYNC_FIRST_EVENT_TIMEOUT_SECS`, and a serial loop multiplied that by the friend
         // count: measured 2026-09-10, a phone with six namespaces spent 150s inside a single
@@ -2305,7 +2311,10 @@ impl TrailDocs {
         // pocket. The namespaces are independent replicas reconciled against the same peer set —
         // there is no ordering between them — so the pass now costs ONE timeout, not N.
         let results = join_all(namespaces.iter().map(|ns| {
-            let peers = namespace_peers(&peers, extra_peers.get(&ns.to_bytes()));
+            let mut peers = namespace_peers(&peers, extra_peers.get(&ns.to_bytes()));
+            if *ns == own {
+                peers.retain(|peer| !withhold_own.contains(&peer.id));
+            }
             async move { (*ns, self.sync_ns(*ns, peers, deadline).await) }
         }))
         .await;
@@ -3449,7 +3458,7 @@ pub(crate) mod tests {
         let extras = HashMap::from([(ns.to_bytes(), vec![carrier_endpoint.addr()])]);
         let deadline = Instant::now() + Duration::from_secs(5);
         reader
-            .sync_all_until(Vec::new(), extras, Some(deadline))
+            .sync_all_until(Vec::new(), extras, Some(deadline), &[])
             .await?;
 
         let entry = reader

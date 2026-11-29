@@ -18,7 +18,14 @@ import {
   fixTransportBadge,
   fixTransportDescription,
 } from '../core/fix-transport';
-import { describePresence, formatAge, formatDistance, type FriendPresence } from '../core/presence';
+import {
+  describePresence,
+  formatAge,
+  formatDistance,
+  presenceWarning,
+  type FriendPresence,
+} from '../core/presence';
+import { PresenceWarningGlyph } from './presence-warning-glyph';
 import { telemetryInstanceId } from '../core/telemetry-id';
 import type { Friend, RatchetActivity } from '../core/types';
 import { isNavigationDestination, openNavigation } from '../net/open-navigation';
@@ -146,6 +153,7 @@ export function FriendDetailIsland({
     friendHandles,
     stashEndpointId,
   });
+  const warning = presenceWarning(presence);
   const subLine = [
     describePresence(presence).toUpperCase(),
     distance?.replace(' away', '').toUpperCase(),
@@ -218,7 +226,7 @@ export function FriendDetailIsland({
         <View
           accessible
           accessibilityRole="summary"
-          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.`}
+          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.${warning ? ` ${warning.label}.` : ''}`}
           style={styles.hero}
         >
           <CryptidAvatar
@@ -228,15 +236,23 @@ export function FriendDetailIsland({
             style={styles.avatar}
           />
           <View style={styles.heroCopy}>
-            <Text style={[styles.handle, { color: signalColor }]} numberOfLines={1}>
-              {presence.friend.handle}
-            </Text>
+            <View style={styles.handleRow}>
+              <Text style={[styles.handle, { color: signalColor }]} numberOfLines={1}>
+                {presence.friend.handle}
+              </Text>
+              {warning ? <PresenceWarningGlyph color={chrome.amber} size={15} /> : null}
+            </View>
             <Text style={[styles.place, { color: chrome.ink }]} numberOfLines={1}>
               {placeName ?? '—'}
             </Text>
             <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
               {subLine}
             </Text>
+            {warning ? (
+              <Text style={[styles.warning, { color: chrome.amber }]} numberOfLines={2}>
+                {warning.label.toUpperCase()}
+              </Text>
+            ) : null}
           </View>
         </View>
 
@@ -639,9 +655,15 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   handle: {
+    flexShrink: 1,
     fontFamily: 'Rajdhani_700Bold',
     fontSize: 22,
     lineHeight: 25,
+  },
+  handleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
   },
   place: {
     fontFamily: 'Rajdhani_700Bold',
@@ -653,6 +675,12 @@ const styles = StyleSheet.create({
     fontSize: 9,
     letterSpacing: 1,
     paddingTop: 2,
+  },
+  warning: {
+    fontFamily: 'IBMPlexMono_500Medium',
+    fontSize: 10,
+    lineHeight: 13,
+    paddingTop: 4,
   },
   details: {
     paddingTop: Spacing.two,

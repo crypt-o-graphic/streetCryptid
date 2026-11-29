@@ -901,6 +901,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_set_repeater_invi
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_set_repeater_policy(
 ): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_set_sharing_limits(
+): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_set_sharing_recipients(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_set_transport_config(
@@ -1160,6 +1162,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_set_repeater_carried(`p
 external fun uniffi_iroh_location_fn_method_locationnode_set_repeater_inviter(`ptr`: Long,`rosterId`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,`inviter`: Byte,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_set_repeater_policy(`ptr`: Long,`rosterId`: RustBuffer.ByValue,`open`: Byte,
+): Long
+external fun uniffi_iroh_location_fn_method_locationnode_set_sharing_limits(`ptr`: Long,`bits`: Byte,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_set_sharing_recipients(`ptr`: Long,`recipientEndpoints`: RustBuffer.ByValue,`watcherEndpoints`: RustBuffer.ByValue,
 ): Long
@@ -1714,6 +1718,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_set_repeater_policy() != 53777) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_set_sharing_limits() != 53299) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_set_sharing_recipients() != 14453) {
@@ -3331,6 +3338,14 @@ public interface LocationNodeInterface {
      * Nobody already carried is dropped.
      */
     suspend fun `setRepeaterPolicy`(`rosterId`: kotlin.String, `open`: kotlin.Boolean)
+    
+    /**
+     * What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+     * `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+     * envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+     * builds stamps it too. The app calls it whenever its read of the OS permission changes.
+     */
+    suspend fun `setSharingLimits`(`bits`: kotlin.UByte)
     
     /**
      * Replace the set of friends this device seals location envelopes for.
@@ -5569,6 +5584,34 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
 
     
     /**
+     * What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+     * `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+     * envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+     * builds stamps it too. The app calls it whenever its read of the OS permission changes.
+     */
+    @Throws(LocationException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `setSharingLimits`(`bits`: kotlin.UByte) {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_set_sharing_limits(
+                uniffiHandle,
+                FfiConverterUByte.lower(`bits`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
+        // Error FFI converter
+        LocationException.ErrorHandler,
+    )
+    }
+
+    
+    /**
      * Replace the set of friends this device seals location envelopes for.
      *
      * Both lists, one call: a friend belongs to exactly one of them and they change together, so
@@ -7464,6 +7507,17 @@ data class DeliveryConfig (
      * `stash_base_url` and always written with it.
      */
     var `stashPsk`: kotlin.String?
+    , 
+    /**
+     * Read friends from the official repeater (the stash) without carrying our own trail on it.
+     *
+     * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+     * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+     * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+     * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+     * that config meant.
+     */
+    var `stashReceiveOnly`: kotlin.Boolean
     
 ){
     
@@ -7483,19 +7537,22 @@ public object FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer<DeliveryCon
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: DeliveryConfig) = (
             FfiConverterSequenceString.allocationSize(value.`peerTickets`) +
             FfiConverterOptionalString.allocationSize(value.`stashBaseUrl`) +
-            FfiConverterOptionalString.allocationSize(value.`stashPsk`)
+            FfiConverterOptionalString.allocationSize(value.`stashPsk`) +
+            FfiConverterBoolean.allocationSize(value.`stashReceiveOnly`)
     )
 
     override fun write(value: DeliveryConfig, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`peerTickets`, buf)
             FfiConverterOptionalString.write(value.`stashBaseUrl`, buf)
             FfiConverterOptionalString.write(value.`stashPsk`, buf)
+            FfiConverterBoolean.write(value.`stashReceiveOnly`, buf)
     }
 }
 
@@ -8125,6 +8182,19 @@ data class LocationFix (
      * republishes an hours-old position from a process that is alive right now.
      */
     var `publishedDeltaS`: kotlin.UInt?
+    , 
+    /**
+     * What the SENDER knows is wrong on its side, as a set of `LIMIT_*` bits, stamped at seal
+     * time: the app's permission read ([`LocationNode::set_sharing_limits`]) plus what the core
+     * sees itself (a low battery). `None` means nothing, or a sender that predates the field; a
+     * reader treats both the same way, and ignores bits it does not know.
+     *
+     * It exists so a friend's map can say "location only while the app is open" or "battery low"
+     * instead of "out of contact", which was all it could say on 2026-11-29 about two iPhones
+     * whose owners had answered iOS's background-location reminder with "While Using". Last on
+     * purpose: the wire is append-only (see [`decode_fix_payload`]).
+     */
+    var `limits`: kotlin.UByte? = null 
     
 ){
     
@@ -8148,6 +8218,7 @@ public object FfiConverterTypeLocationFix: FfiConverterRustBuffer<LocationFix> {
             FfiConverterULong.read(buf),
             FfiConverterOptionalUByte.read(buf),
             FfiConverterOptionalUInt.read(buf),
+            FfiConverterOptionalUByte.read(buf),
         )
     }
 
@@ -8158,7 +8229,8 @@ public object FfiConverterTypeLocationFix: FfiConverterRustBuffer<LocationFix> {
             FfiConverterDouble.allocationSize(value.`headingDeg`) +
             FfiConverterULong.allocationSize(value.`ts`) +
             FfiConverterOptionalUByte.allocationSize(value.`state`) +
-            FfiConverterOptionalUInt.allocationSize(value.`publishedDeltaS`)
+            FfiConverterOptionalUInt.allocationSize(value.`publishedDeltaS`) +
+            FfiConverterOptionalUByte.allocationSize(value.`limits`)
     )
 
     override fun write(value: LocationFix, buf: ByteBuffer) {
@@ -8169,6 +8241,7 @@ public object FfiConverterTypeLocationFix: FfiConverterRustBuffer<LocationFix> {
             FfiConverterULong.write(value.`ts`, buf)
             FfiConverterOptionalUByte.write(value.`state`, buf)
             FfiConverterOptionalUInt.write(value.`publishedDeltaS`, buf)
+            FfiConverterOptionalUByte.write(value.`limits`, buf)
     }
 }
 

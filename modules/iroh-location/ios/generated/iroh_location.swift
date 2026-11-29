@@ -1464,6 +1464,14 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func setRepeaterPolicy(rosterId: String, `open`: Bool) async throws 
     
     /**
+     * What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+     * `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+     * envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+     * builds stamps it too. The app calls it whenever its read of the OS permission changes.
+     */
+    func setSharingLimits(bits: UInt8) async throws 
+    
+    /**
      * Replace the set of friends this device seals location envelopes for.
      *
      * Both lists, one call: a friend belongs to exactly one of them and they change together, so
@@ -3396,6 +3404,29 @@ open func setRepeaterPolicy(rosterId: String, `open`: Bool)async throws   {
 }
     
     /**
+     * What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+     * `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+     * envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+     * builds stamps it too. The app calls it whenever its read of the OS permission changes.
+     */
+open func setSharingLimits(bits: UInt8)async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_set_sharing_limits(
+                    self.uniffiCloneHandle(),
+                    FfiConverterUInt8.lower(bits)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_void,
+            completeFunc: ffi_iroh_location_rust_future_complete_void,
+            freeFunc: ffi_iroh_location_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
      * Replace the set of friends this device seals location envelopes for.
      *
      * Both lists, one call: a friend belongs to exactly one of them and they change together, so
@@ -4838,6 +4869,16 @@ public struct DeliveryConfig: Equatable, Hashable {
      * `stash_base_url` and always written with it.
      */
     public var stashPsk: String?
+    /**
+     * Read friends from the official repeater (the stash) without carrying our own trail on it.
+     *
+     * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+     * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+     * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+     * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+     * that config meant.
+     */
+    public var stashReceiveOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4854,10 +4895,20 @@ public struct DeliveryConfig: Equatable, Hashable {
         /**
          * Pre-shared key for that API, when the deployment requires one. Meaningless without
          * `stash_base_url` and always written with it.
-         */stashPsk: String?) {
+         */stashPsk: String?, 
+        /**
+         * Read friends from the official repeater (the stash) without carrying our own trail on it.
+         *
+         * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+         * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+         * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+         * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+         * that config meant.
+         */stashReceiveOnly: Bool) {
         self.peerTickets = peerTickets
         self.stashBaseUrl = stashBaseUrl
         self.stashPsk = stashPsk
+        self.stashReceiveOnly = stashReceiveOnly
     }
 
     
@@ -4878,7 +4929,8 @@ public struct FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer {
             try DeliveryConfig(
                 peerTickets: FfiConverterSequenceString.read(from: &buf), 
                 stashBaseUrl: FfiConverterOptionString.read(from: &buf), 
-                stashPsk: FfiConverterOptionString.read(from: &buf)
+                stashPsk: FfiConverterOptionString.read(from: &buf), 
+                stashReceiveOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4886,6 +4938,7 @@ public struct FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.peerTickets, into: &buf)
         FfiConverterOptionString.write(value.stashBaseUrl, into: &buf)
         FfiConverterOptionString.write(value.stashPsk, into: &buf)
+        FfiConverterBool.write(value.stashReceiveOnly, into: &buf)
     }
 }
 
@@ -5714,6 +5767,18 @@ public struct LocationFix: Equatable, Hashable {
      * republishes an hours-old position from a process that is alive right now.
      */
     public var publishedDeltaS: UInt32?
+    /**
+     * What the SENDER knows is wrong on its side, as a set of `LIMIT_*` bits, stamped at seal
+     * time: the app's permission read ([`LocationNode::set_sharing_limits`]) plus what the core
+     * sees itself (a low battery). `None` means nothing, or a sender that predates the field; a
+     * reader treats both the same way, and ignores bits it does not know.
+     *
+     * It exists so a friend's map can say "location only while the app is open" or "battery low"
+     * instead of "out of contact", which was all it could say on 2026-11-29 about two iPhones
+     * whose owners had answered iOS's background-location reminder with "While Using". Last on
+     * purpose: the wire is append-only (see [`decode_fix_payload`]).
+     */
+    public var limits: UInt8?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -5732,7 +5797,18 @@ public struct LocationFix: Equatable, Hashable {
          * three bytes where an absolute epoch-ms is six. The receiver reads liveness as
          * `ts + published_delta_s * 1000`, which is a different clock from `ts` itself: a parked phone
          * republishes an hours-old position from a process that is alive right now.
-         */publishedDeltaS: UInt32?) {
+         */publishedDeltaS: UInt32?, 
+        /**
+         * What the SENDER knows is wrong on its side, as a set of `LIMIT_*` bits, stamped at seal
+         * time: the app's permission read ([`LocationNode::set_sharing_limits`]) plus what the core
+         * sees itself (a low battery). `None` means nothing, or a sender that predates the field; a
+         * reader treats both the same way, and ignores bits it does not know.
+         *
+         * It exists so a friend's map can say "location only while the app is open" or "battery low"
+         * instead of "out of contact", which was all it could say on 2026-11-29 about two iPhones
+         * whose owners had answered iOS's background-location reminder with "While Using". Last on
+         * purpose: the wire is append-only (see [`decode_fix_payload`]).
+         */limits: UInt8? = nil) {
         self.lat = lat
         self.lon = lon
         self.accuracyM = accuracyM
@@ -5740,6 +5816,7 @@ public struct LocationFix: Equatable, Hashable {
         self.ts = ts
         self.state = state
         self.publishedDeltaS = publishedDeltaS
+        self.limits = limits
     }
 
     
@@ -5764,7 +5841,8 @@ public struct FfiConverterTypeLocationFix: FfiConverterRustBuffer {
                 headingDeg: FfiConverterDouble.read(from: &buf), 
                 ts: FfiConverterUInt64.read(from: &buf), 
                 state: FfiConverterOptionUInt8.read(from: &buf), 
-                publishedDeltaS: FfiConverterOptionUInt32.read(from: &buf)
+                publishedDeltaS: FfiConverterOptionUInt32.read(from: &buf), 
+                limits: FfiConverterOptionUInt8.read(from: &buf)
         )
     }
 
@@ -5776,6 +5854,7 @@ public struct FfiConverterTypeLocationFix: FfiConverterRustBuffer {
         FfiConverterUInt64.write(value.ts, into: &buf)
         FfiConverterOptionUInt8.write(value.state, into: &buf)
         FfiConverterOptionUInt32.write(value.publishedDeltaS, into: &buf)
+        FfiConverterOptionUInt8.write(value.limits, into: &buf)
     }
 }
 
@@ -11277,6 +11356,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_set_repeater_policy() != 53777) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_set_sharing_limits() != 53299) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_set_sharing_recipients() != 14453) {

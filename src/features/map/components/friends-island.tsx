@@ -6,6 +6,7 @@ import { Spacing } from '@/constants/theme';
 import { CryptidAvatar } from '@/features/account/components/cryptid-avatar';
 import { formatDistanceValue, type DistanceUnit } from '@/features/settings/core/distance-units';
 import { useDisplayPreferences } from '@/features/settings/hooks/use-display-preferences';
+import { PresenceWarningGlyph } from '@/features/social/components/presence-warning-glyph';
 
 import { islandBody } from './island-body';
 
@@ -21,6 +22,11 @@ export interface MapRosterFriend {
   readonly distanceM: number | null;
   /** Uppercase status line, e.g. `UPDATED 4 MIN AGO`. */
   readonly status: string;
+  /**
+   * What the friend's own phone said is wrong on its side (`presenceWarning`), e.g. `Low battery`.
+   * Present ⇒ a triangle beside the name.
+   */
+  readonly warning?: string;
   /** Live presence — offline rows dim rather than disappear. */
   readonly online: boolean;
   /**
@@ -177,7 +183,7 @@ function FriendRow({
         accessibilityHint={
           friend.locatable ? 'Centers the map on them and shows their trail' : undefined
         }
-        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${friend.status.toLowerCase()}.`}
+        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${friend.status.toLowerCase()}.${friend.warning ? ` ${friend.warning}.` : ''}`}
         accessibilityRole="button"
         accessibilityState={{ disabled: !friend.locatable }}
         disabled={!friend.locatable}
@@ -194,9 +200,12 @@ function FriendRow({
           style={styles.avatar}
         />
         <View style={styles.copy}>
-          <Text numberOfLines={1} style={[styles.handle, { color: friend.color }]}>
-            {friend.handle}
-          </Text>
+          <View style={styles.handleRow}>
+            <Text numberOfLines={1} style={[styles.handle, { color: friend.color }]}>
+              {friend.handle}
+            </Text>
+            {friend.warning ? <PresenceWarningGlyph color={chrome.amber} /> : null}
+          </View>
           <Text numberOfLines={1} style={[styles.status, { color: chrome.steel }]}>
             {friend.status}
           </Text>
@@ -308,9 +317,15 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   handle: {
+    flexShrink: 1,
     fontFamily: 'Rajdhani_700Bold',
     fontSize: 20,
     lineHeight: 23,
+  },
+  handleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
   },
   status: {
     fontFamily: 'IBMPlexMono_500Medium',

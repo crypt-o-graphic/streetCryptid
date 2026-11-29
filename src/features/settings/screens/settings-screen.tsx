@@ -3,7 +3,6 @@ import { type Href, useFocusEffect } from 'expo-router';
 
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { CryptidThemes } from '@/constants/theme';
-import { DELIVERY_MODE_COPY } from '@/features/social/core/delivery-mode';
 import { useMapColorScheme } from '@/features/map/hooks/use-map-color-scheme';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
 import { offeredCount, repeatersSummary } from '@/features/repeaters/core/repeaters';
@@ -25,8 +24,8 @@ import { SettingsPage, SettingsSection } from '../components/settings-page';
  * The two sections are the app's own distinction, not a filing convention: SHARING is
  * everything that changes what your friends receive, THIS PHONE is everything that changes
  * nothing outside this install. Display preferences really are local-only (see
- * `core/display-preferences.ts`), which is why Appearance sits below the line and Delivery
- * sits above it.
+ * `core/display-preferences.ts`), which is why Appearance sits below the line and Repeaters
+ * (the official one included) sits above it.
  *
  * The pages themselves live in `../screens/`, mounted at `src/app/settings/*`. There is no
  * tab bar and no native header anywhere in the sheet, so every page draws its own
@@ -48,13 +47,6 @@ export default function SettingsScreen() {
       void refreshPairing();
     }, [refreshPairing])
   );
-
-  // The EFFECTIVE route, not the stored one: the menu is a summary of what is happening, and a
-  // build with no stash deployed uses mutual friends whatever the preference still says. When
-  // the two disagree the readout goes amber, because "we are not doing what you asked for" is
-  // the one thing about delivery a menu row can usefully raise on its own.
-  const delivery = snapshot?.delivery.effectiveMode ?? 'mutual';
-  const deliveryHonoured = snapshot ? snapshot.delivery.mode === delivery : true;
 
   const friends = snapshot?.friends.length ?? 0;
   const transports = snapshot?.transports ?? { relay: true, ip: true, ble: true };
@@ -79,12 +71,6 @@ export default function SettingsScreen() {
 
       <SettingsSection label="Sharing">
         <SettingsMenuRow
-          href="/settings/delivery"
-          label="Delivery"
-          value={DELIVERY_MODE_COPY[delivery].title}
-          accent={deliveryHonoured ? chrome.green : chrome.amber}
-        />
-        <SettingsMenuRow
           // Pushed inside this sheet: the root `/pairing` route would present as a second modal
           // stacked over it, and read the window's insets instead of the sheet's.
           href={'/settings/pairing' as Href}
@@ -95,11 +81,11 @@ export default function SettingsScreen() {
               : `${friends} ${friends === 1 ? 'friend' : 'friends'}`
           }
         />
-        {repeaters.status === 'unsupported' ? null : (
+        {repeaters.status === 'unsupported' && !snapshot?.officialRepeater.configured ? null : (
           <SettingsMenuRow
             href={'/settings/repeaters' as Href}
             label="Repeaters"
-            value={repeatersSummary(repeaters.sections)}
+            value={repeatersSummary(repeaters.sections, snapshot?.officialRepeater.effectiveUse)}
             badge={offeredCount(repeaters.sections)}
             badgeColor={chrome.green}
           />

@@ -4,7 +4,7 @@ import { SymbolView } from 'expo-symbols';
 
 import { ThemedText } from '@/components/themed-text';
 import { SettingsPage } from '@/features/settings/components/settings-page';
-import { STASH_RETENTION_MS } from '@/features/social/core/delivery-mode';
+import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -18,24 +18,28 @@ import {
   RowSwitch,
 } from '../components/grouped-list';
 import { useRepeaterChrome } from '../components/repeater-chrome';
-import { retentionWords, rosterRowDetail, type RosterView } from '../core/repeaters';
+import { rosterRowDetail, type RosterView } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
 
 /**
  * Settings → Repeaters (REPEATERS.md §4.4): everything that may keep your sealed location for
  * friends while your phone sleeps, one row each, in the order a person decides about them.
  *
- * - WHO CARRIES YOUR LOCATION: the stash (its switch is the delivery mode, so this page and
- *   Settings → Delivery are one setting), your own roster (opening Your repeaters, where its
- *   machines, policy and people live), and every other roster that carries you. Off is a Withdraw.
+ * - OFFICIAL REPEATER: the first-party hosted one (the trail stash, in code). Two switches, because
+ *   sending and receiving are separate there: carry your trail on it, and read friends from it.
+ *   Carrying implies reading. Turning carrying off leaves reading on — most friends are reachable
+ *   only there — and a phone that carries itself on its own repeater can stop at that.
+ * - WHO CARRIES YOUR LOCATION: your own roster (opening Your repeaters, where its machines, policy
+ *   and people live), and every other roster that carries you. Off is a Withdraw.
  * - OFFERED: rosters on friends' cards (§4.2) or offered at pairing. On asks first, in a sheet that
  *   says what enrolling means. One offered at pairing that is invite-only and not yet invited has
  *   a switch too: on is a yes that enrolls the moment the invite arrives. Any other invite-only
  *   roster nobody invited you to shows a lock instead of a switch.
  * - KNOWN TO THIS PHONE: everything else it has heard of.
  *
- * Nothing here gates reading: any phone may pull from any repeater (§2.1). What you opt into is
- * carrying. A scanned claim link no longer lands here — it opens the claim screen.
+ * Nothing here gates reading from a roster: any phone may pull from any repeater (§2.1). What you
+ * opt into is carrying. The official repeater is the exception, because it is a third party's
+ * server rather than a friend's machine, so reading from it is a switch too. A scanned claim link no longer lands here — it opens the claim screen.
  */
 export default function RepeatersScreen() {
   const { chrome } = useRepeaterChrome();
@@ -44,8 +48,8 @@ export default function RepeatersScreen() {
   const repeaters = useRepeaters({ refreshNames: true });
   const { status, sections, error, busyRoster } = repeaters;
   const [actionError, setActionError] = useState<string | null>(null);
-  const { snapshot, setDeliveryMode } = useLocationSharing();
-  const [stashBusy, setStashBusy] = useState(false);
+  const { snapshot, setOfficialRepeaterUse } = useLocationSharing();
+  const [officialBusy, setOfficialBusy] = useState(false);
   const [asking, setAsking] = useState<RosterView | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
 
@@ -69,29 +73,47 @@ export default function RepeatersScreen() {
   const people = (rosterId: string) =>
     router.push(`/settings/repeaters/people?roster=${encodeURIComponent(rosterId)}` as Href);
 
-  const stashRow = snapshot?.delivery.stashConfigured ? (
-    <GroupRow
-      first
-      title="Official hosted repeater"
-      detail={`Keeps your latest location for up to ${retentionWords(STASH_RETENTION_MS)}`}
-      right={
-        <RowSwitch
-          value={snapshot.delivery.mode === 'stash'}
-          accent={chrome.green}
-          disabled={stashBusy}
-          accessibilityLabel="Carry my location on the official hosted repeater"
-          onChange={(carry) => {
-            setStashBusy(true);
-            void run(
-              setDeliveryMode(carry ? 'stash' : 'mutual').then(
-                () => null,
-                () => 'Couldn’t change that. Try again.'
-              )
-            ).finally(() => setStashBusy(false));
-          }}
+  const official = snapshot?.officialRepeater;
+  const setOfficial = (use: OfficialRepeaterUse) => {
+    setOfficialBusy(true);
+    void run(
+      setOfficialRepeaterUse(use).then(
+        () => null,
+        () => 'Couldn’t change that. Try again.'
+      )
+    ).finally(() => setOfficialBusy(false));
+  };
+  const officialGroup = official?.configured ? (
+    <Group label="Official repeater">
+      <GroupCard>
+        <GroupRow
+          first
+          title="Carry my location"
+          right={
+            <RowSwitch
+              value={official.use === 'carry'}
+              accent={chrome.green}
+              disabled={officialBusy}
+              accessibilityLabel="Carry my location on the official repeater"
+              // Off keeps reading: most friends can only be reached there.
+              onChange={(carry) => setOfficial(carry ? 'carry' : 'read')}
+            />
+          }
         />
-      }
-    />
+        <GroupRow
+          title="Get friends’ locations"
+          right={
+            <RowSwitch
+              value={official.use !== 'off'}
+              accent={chrome.green}
+              disabled={officialBusy || official.use === 'carry'}
+              accessibilityLabel="Get friends’ locations from the official repeater"
+              onChange={(read) => setOfficial(read ? 'read' : 'off')}
+            />
+          }
+        />
+      </GroupCard>
+    </Group>
   ) : null;
 
   const addCard = (
@@ -103,11 +125,7 @@ export default function RepeatersScreen() {
   if (status === 'unsupported') {
     return (
       <SettingsPage title="Repeaters">
-        {stashRow ? (
-          <Group label="Who carries your location">
-            <GroupCard>{stashRow}</GroupCard>
-          </Group>
-        ) : null}
+        {officialGroup}
         <ThemedText type="small" themeColor="textSecondary">
           Repeaters need the installed app, on a build that has them.
         </ThemedText>
@@ -175,13 +193,14 @@ export default function RepeatersScreen() {
         </ThemedText>
       ) : null}
 
-      {stashRow || mine || sections.carryingMe.length > 0 ? (
+      {officialGroup}
+
+      {mine || sections.carryingMe.length > 0 ? (
         <Group label="Who carries your location">
           <GroupCard>
-            {stashRow}
             {mine ? (
               <GroupRow
-                first={!stashRow}
+                first
                 title="Your repeaters"
                 detail={rosterRowDetail(mine)}
                 onPress={() => router.push('/settings/repeaters/mine' as Href)}
@@ -191,7 +210,7 @@ export default function RepeatersScreen() {
             {sections.carryingMe.map((r, i) => (
               <GroupRow
                 key={r.rosterId}
-                first={!stashRow && !mine && i === 0}
+                first={!mine && i === 0}
                 title={r.ownerLabel}
                 detail={rosterRowDetail(r)}
                 right={

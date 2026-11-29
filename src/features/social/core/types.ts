@@ -36,6 +36,19 @@ export const FIX_STATE_PARKED = 2;
  */
 export const FIX_STATE_NO_FIX = 3;
 
+/**
+ * `LocationFix.limits` bits: what the SENDER knew was wrong on its side when it sealed an
+ * envelope. Mirrors `LIMIT_*` in `rust/src/lib.rs`, which is the source of truth. Unknown bits from
+ * a newer peer are ignored.
+ *
+ * Location only while the sender's app is open (iOS "While Using", Android "Only while using").
+ */
+export const LIMIT_FOREGROUND_ONLY = 1 << 0;
+/** The sender's battery was low and not charging. Below 5% it stops publishing altogether. */
+export const LIMIT_LOW_BATTERY = 1 << 1;
+/** The sender's OS gives the app approximate location only. */
+export const LIMIT_APPROXIMATE = 1 << 2;
+
 export interface LocationFix {
   lat: number;
   lon: number;
@@ -53,6 +66,8 @@ export interface LocationFix {
   state?: number;
   /** Seconds between {@link ts} and the moment the sender sealed the envelope. */
   publishedDeltaS?: number;
+  /** `LIMIT_*` bits. Absent ⇒ nothing was wrong, or the sender predates the field. */
+  limits?: number;
 }
 
 /**

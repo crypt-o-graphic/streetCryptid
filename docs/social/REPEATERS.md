@@ -708,13 +708,18 @@ but it answers to an owner and keeps what it carries until they release it. So t
 app carries a deliberate **carve-out** for it:
 
 - **Identification** is by configuration, as now: the stash is the endpoint in
-  `EXPO_PUBLIC_TRAIL_STASH_TICKET`, first in the delivery list when opted into
+  `EXPO_PUBLIC_TRAIL_STASH_TICKET`, first in the delivery list whenever it is read from
   (`DeliveryConfig`). It is never looked for in a roster and never appears on a card.
-- **Settings → Repeaters** shows it first, as "streetCryptid stash · hosted, owned by nobody ·
-  keeps only your latest sealed fix, for at most 48 hours, in memory", with a carry switch that
-  _is_ the delivery mode, so this page and Settings → Delivery are one setting (built,
-  `stash-card.tsx`). The 48 hours is `STASH_RETENTION_MS`, which must match the deployed
-  `retentionHours`; it said 30 minutes until this change.
+- **Settings → Repeaters** shows it first, as the "Official repeater", with two switches, because
+  sending and receiving are separate there (`core/official-repeater.ts`): **carry my location**
+  and **get friends' locations**. Carrying implies reading; turning carrying off leaves reading on.
+  Read-only is `DeliveryConfig::stash_receive_only`: the drain neither pushes nor uploads to it,
+  a pull withholds our own namespace from it, and it is granted friends' namespaces only. It still
+  sees this phone's endpoint id and which friends it reads, and a friend who carries on it may
+  register our namespace there from their side. There is no Settings → Delivery page and no
+  onboarding step any more; a new install carries. The 48 hours is
+  `OFFICIAL_REPEATER_RETENTION_MS`, which must match the deployed `retentionHours`; it said 30
+  minutes until this change.
 - **Telemetry** keeps `contact.role = stash` and `fix.source = stash`, checked before repeaters.
 - **Isolation** still counts only the stash's silence (§5).
 

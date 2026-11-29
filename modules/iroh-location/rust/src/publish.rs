@@ -482,6 +482,9 @@ pub struct DrainEngine<'a, S: PublishSink> {
     pub lock: &'a DrainLock,
     /// What a seal is stamped from. See [`WallClock`].
     pub clock: &'a dyn WallClock,
+    /// The app's `LIMIT_*` bits, stamped onto every envelope this engine seals, with
+    /// `LIMIT_LOW_BATTERY` added from the battery the caller passed (`LocationFix::limits`).
+    pub app_limits: u8,
 }
 
 impl<S: PublishSink> DrainEngine<'_, S> {
@@ -664,7 +667,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // half-way, and re-running these slots on the next wake would double-publish them.
         self.gate.set(state);
 
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, Some(&battery)).await?;
         Ok((
             self.outcome(
                 rejection,
@@ -827,7 +830,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // earlier failed drain would then go out stamped `live` from a phone that is parked.
         self.gate.set(state);
 
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, Some(&battery)).await?;
         Ok((
             self.outcome(
                 None,
@@ -876,7 +879,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
             return Ok(self.outcome(None, 0, Drained::default(), 0, 0, false));
         };
         let overflow_dropped = self.queue.enqueue(known)?.overflow_dropped;
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, None).await?;
         Ok(self.outcome(None, 1, drained, 0, overflow_dropped, false))
     }
 
@@ -892,11 +895,16 @@ impl<S: PublishSink> DrainEngine<'_, S> {
     pub async fn drain(&self, now_ms: u64) -> Result<Drained, PublishError> {
         let clock = self.call_clock(now_ms);
         let _run = self.serialize().await;
-        self.drain_held(clock).await
+        self.drain_held(clock, None).await
     }
 
     /// [`drain`](Self::drain) for a caller that already holds the run lock.
-    async fn drain_held(&self, clock: CallClock) -> Result<Drained, PublishError> {
+    /// `battery` is the caller's reading, when it has one; it decides `LIMIT_LOW_BATTERY`.
+    async fn drain_held(
+        &self,
+        clock: CallClock,
+        battery: Option<&BatteryState>,
+    ) -> Result<Drained, PublishError> {
         let recipients = self.recipients.get();
         let watchers = self.recipients.watchers();
         let mut published = 0u32;
@@ -907,6 +915,11 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // circumstances, whether it fills the current slot or backfills five that came due while
         // the process was suspended.
         let state_stamp = self.gate.get().last_state;
+        let limits = self.app_limits
+            | match battery {
+                Some(battery) if gate::battery_low(battery) => crate::LIMIT_LOW_BATTERY,
+                _ => 0,
+            };
 
         while let Some(mut fix) = self.queue.peek() {
             // A counter that cannot persist DOES stop us: handing out a seq we failed to record
@@ -924,6 +937,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
             // And "when" is read now, per envelope, not when the call began: the process may have
             // been suspended inside the lock wait or the previous envelope's send. See `WallClock`.
             fix.state = state_stamp;
+            fix.limits = Some(limits).filter(|bits| *bits != 0);
             fix.published_delta_s = Some(
                 clock
                     .at(self.clock)

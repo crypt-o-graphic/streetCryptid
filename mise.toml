@@ -9,6 +9,7 @@ node = "24"           # scripts/*.mjs and Expo's CLI; bun is still the package m
 "aqua:wasm-bindgen/wasm-pack" = "0.15.0"
 "npm:eas-cli" = "21.0.3"   # EAS_CLI_VERSION in release.yml / pr-development-builds.yml
 "aqua:WebAssembly/binaryen" = "version_117"      # wasm-opt, for `just build-wasm`
+java = "temurin-17.0.21.1+2"  # Gradle for `eas build --local` / `just test-android` (CI runners use 17)
 
 [env]
 # macOS 27's `strip` (CLT/Xcode 27.2) leaves proc-macro dylibs dyld refuses to load
@@ -23,6 +24,7 @@ run = [
   "rustup show active-toolchain || rustup toolchain install",
   "rustup component add rustfmt",
   "rustup target add wasm32-unknown-unknown aarch64-apple-darwin x86_64-apple-darwin",
+  "rustup target add aarch64-apple-ios aarch64-apple-ios-sim aarch64-linux-android armv7-linux-androideabi x86_64-linux-android",
   "bun install --frozen-lockfile",
 ]
 

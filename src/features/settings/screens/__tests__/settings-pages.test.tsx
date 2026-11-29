@@ -2,14 +2,12 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { SettingsMenuRow } from '../../components/settings-menu-row';
 import { SettingsPage, SettingsSection } from '../../components/settings-page';
-import { DeliveryOptions } from '../../components/delivery-options';
 import { FriendConnectionDetailsRow } from '../../components/friend-connection-details-row';
 import { OnboardingReplayRow } from '../../components/onboarding-replay-row';
 import AdvancedScreen from '../advanced-screen';
 import AppearanceScreen from '../appearance-screen';
 import AppDataScreen from '../app-data-screen';
 import DebugScreen from '../debug-screen';
-import DeliveryScreen from '../delivery-screen';
 import TransportsScreen from '../transports-screen';
 
 jest.mock('@/global.css', () => ({}));
@@ -26,7 +24,6 @@ jest.mock('@/features/map/hooks/use-exploration-backup', () => ({
 }));
 jest.mock('../../components/map-color-scheme-row', () => ({ MapColorSchemeRow: () => null }));
 jest.mock('../../components/distance-units-row', () => ({ DistanceUnitsRow: () => null }));
-jest.mock('../../components/delivery-options', () => ({ DeliveryOptions: () => null }));
 jest.mock('../../components/debug-location-controls', () => ({
   DebugLocationControls: () => null,
 }));
@@ -36,13 +33,11 @@ jest.mock('../../components/friend-connection-details-row', () => ({
 jest.mock('../../components/event-log-panel', () => ({ EventLogPanel: () => null }));
 jest.mock('../../components/onboarding-replay-row', () => ({ OnboardingReplayRow: () => null }));
 
-const mockSetDelivery = jest.fn().mockResolvedValue(undefined);
 jest.mock('@/features/social/hooks/use-location-sharing', () => ({
   useLocationSharing: () => ({
-    snapshot: { delivery: { mode: 'mutual', stashConfigured: true } },
+    snapshot: { officialRepeater: { use: 'off', effectiveUse: 'off', configured: true } },
     transportReport: { rows: [], error: null, updatedAt: null },
     refreshTransportDiagnostics: jest.fn(),
-    setDeliveryMode: mockSetDelivery,
     disclosureStatus: 'accepted',
     acknowledgeLocationDisclosure: jest.fn(),
     forceLocationPush: jest.fn(),
@@ -106,17 +101,5 @@ describe('settings pages', () => {
     });
     expect(renderer.root.findAllByType(FriendConnectionDetailsRow)).toHaveLength(1);
     expect(renderer.root.findAllByType(OnboardingReplayRow)).toHaveLength(1);
-  });
-
-  it('changes delivery without exposing or changing the underlying cadence', async () => {
-    act(() => {
-      renderer = create(<DeliveryScreen />);
-    });
-    expect(renderer.root.findByType(SettingsPage).props.subtitle).toBeUndefined();
-    expect(
-      renderer.root.findAllByType(SettingsSection).map((section) => section.props.label)
-    ).toEqual(['ACCESS']);
-    await act(async () => renderer.root.findByType(DeliveryOptions).props.onSelect('stash'));
-    expect(mockSetDelivery).toHaveBeenCalledWith('stash');
   });
 });

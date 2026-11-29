@@ -98,6 +98,16 @@ fn haversine_metres(a: &LocationFix, b: &LocationFix) -> f64 {
     2.0 * R * h.sqrt().min(1.0).asin()
 }
 
+/// Below this, and not charging, envelopes carry `LIMIT_LOW_BATTERY` so friends are warned before
+/// [`SUSPEND_BELOW_LEVEL`] stops publishing. Well above it on purpose: a parked iPhone publishes on
+/// OS-granted wakes, and the last one before the stop has to fall inside the warning band.
+pub const LOW_BATTERY_WARN_LEVEL: f64 = 0.15;
+
+/// Whether friends should be told the battery is low (`LIMIT_LOW_BATTERY`).
+pub fn battery_low(battery: &BatteryState) -> bool {
+    battery.level < LOW_BATTERY_WARN_LEVEL && !battery.charging
+}
+
 /// Whether the charge level suspends publishing: a hard stop rather than a slow-down.
 pub fn critically_low(battery: &BatteryState) -> bool {
     battery.level < SUSPEND_BELOW_LEVEL && !battery.charging
