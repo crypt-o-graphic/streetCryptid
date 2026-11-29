@@ -1386,20 +1386,27 @@ impl LocationNode {
                     return;
                 }
                 self.stash_grant_at.store(now, Ordering::Relaxed);
+                // A read-only stash is granted our friends' namespaces and never our own: it serves
+                // what our friends carry on it, and is not asked to carry us.
+                let carrying = config.stash_carrying().is_some();
                 let mut tickets = Vec::new();
-                match live.trail.read_ticket(live.trail.own_namespace()).await {
-                    Ok(own) => tickets.push(own),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "stash grant: no ticket for our trail")
+                if carrying {
+                    match live.trail.read_ticket(live.trail.own_namespace()).await {
+                        Ok(own) => tickets.push(own),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "stash grant: no ticket for our trail")
+                        }
                     }
                 }
                 tickets.extend(live.trail.friend_tickets());
                 // Profiles too: sealed, so the stash holds them blind and serves them while their
                 // owners' phones sleep (`profile_seal`).
-                match live.profile.ticket().await {
-                    Ok(own) => tickets.push(own),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "stash grant: no ticket for our profile")
+                if carrying {
+                    match live.profile.ticket().await {
+                        Ok(own) => tickets.push(own),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "stash grant: no ticket for our profile")
+                        }
                     }
                 }
                 tickets.extend(live.profile.friend_tickets());
@@ -3736,7 +3743,9 @@ impl LocationNode {
         config: delivery::DeliveryConfig,
     ) -> Result<(), LocationError> {
         let store = self.delivery_store().await?;
-        let stash_changed = store.get().stash_base_url != config.stash_base_url;
+        let before = store.get();
+        let stash_changed = before.stash_base_url != config.stash_base_url
+            || before.stash_receive_only != config.stash_receive_only;
         store
             .set(config)
             .map_err(|e| LocationError::Network(e.to_string()))?;
@@ -5181,8 +5190,19 @@ impl LocationNode {
                     let _ = tokio::time::timeout(remaining, self.read_repeater_cards()).await;
                 }
             };
+            // A read-only stash is read from and never handed our own namespace.
+            let withhold_own: Vec<EndpointId> = match self.delivery_config().await {
+                Ok(config) if config.stash_carrying().is_none() => self
+                    .peer_roles()
+                    .await
+                    .stash()
+                    .and_then(|stash| EndpointId::from_bytes(stash).ok())
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            };
             let (pass, ()) = tokio::join!(
-                trail.sync_all_until(peers, repeater_peers, deadline),
+                trail.sync_all_until(peers, repeater_peers, deadline, &withhold_own),
                 profile_refresh
             );
             let pass = pass.map_err(|e| {
@@ -5651,8 +5671,8 @@ fn peer_roles_from(
     };
     // The stash goes FIRST in the delivery list when it is opted into (`DeliveryConfig`), and
     // only then; `PeerRoles::new` still lets a friend's recipient record win that position.
-    let stash = delivery.and_then(|store| {
-        let config = store.get();
+    let config = delivery.map(|store| store.get());
+    let stash = config.as_ref().and_then(|config| {
         config
             .stash_base_url
             .as_ref()
@@ -5660,6 +5680,12 @@ fn peer_roles_from(
             .and_then(|ticket| ticket.parse::<EndpointTicket>().ok())
             .map(|ticket| *ticket.endpoint_addr().id.as_bytes())
     });
+    // Only a stash that carries our trail lets the gate hold back pushes to friends' phones; a
+    // read-only one serves THEIR trails and does nothing for ours.
+    let stash_carries = stash.is_some()
+        && config
+            .as_ref()
+            .is_some_and(|config| config.stash_carrying().is_some());
     // Every repeater in every roster this phone knows, with its roster's owner, so a fix a
     // repeater handed over can say whose repeater it was.
     let repeaters: Vec<([u8; 32], [u8; 32])> = rosters
@@ -5673,7 +5699,7 @@ fn peer_roles_from(
     // The gate needs the same answer, and this is where it is computed.
     dial_gate::set_friends(
         friends.iter().copied(),
-        stash.is_some() || !repeaters.is_empty(),
+        stash_carries || !repeaters.is_empty(),
     );
     contact::PeerRoles::new(friends, stash).with_repeaters(repeaters)
 }
@@ -6286,7 +6312,7 @@ impl publish::PublishSink for NodeSink<'_> {
             tracing::info_span!(
                 "trail.push.deferred",
                 push.budget_ms = budget.as_millis() as u64,
-                sync.peers_requested = config.peer_tickets.len(),
+                sync.peers_requested = config.push_tickets().len(),
             )
             .in_scope(|| {});
             return Ok(publish::FlushOutcome::Deferred);
@@ -6295,9 +6321,9 @@ impl publish::PublishSink for NodeSink<'_> {
         // in one HTTPS request, instead of a QUIC sync and a QUIC fetch-back (~60 KB a publish,
         // 2026-11-21). It answers with whatever friends published since, for free. Friends that
         // look awake and our repeaters are still reached by the push below, without the stash.
-        let mut tickets = config.peer_tickets.clone();
+        let mut tickets = config.push_tickets();
         let mut batched = false;
-        if let Some((base_url, psk)) = config.stash() {
+        if let Some((base_url, psk)) = config.stash_carrying() {
             let timeout = budget.min(std::time::Duration::from_secs(15));
             if node
                 // Friends' news rides along only when a background pull is due anyway: every
@@ -6351,7 +6377,7 @@ impl publish::PublishSink for NodeSink<'_> {
         //
         // Under a deadline it gets whatever the push left, and is skipped when that is nothing:
         // the push is what the friend's map reads, and the stash reports a missing blob itself.
-        if let Some((base_url, psk)) = config.stash().filter(|_| !batched) {
+        if let Some((base_url, psk)) = config.stash_carrying().filter(|_| !batched) {
             let upload = node.upload_trail_content(base_url.to_string(), psk);
             let result = match self.deadline {
                 None => Some(upload.await),

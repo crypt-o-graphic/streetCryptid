@@ -91,7 +91,7 @@ function withinRoot(root: string, urlPath: string): string | null {
  * Serve a `bunx expo export -p web` output directory as a single-page app.
  *
  * `app.json` sets `web.output: "single"`, so anything that is not a real file
- * has to fall back to `index.html`; without that, `/settings/delivery` 404s and
+ * has to fall back to `index.html`; without that, `/settings/repeaters` 404s and
  * the screenshot is of an error page rather than the screen.
  */
 export async function serveWebBuild(dir: string): Promise<StaticServer> {

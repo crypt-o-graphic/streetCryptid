@@ -14,7 +14,7 @@ import { AppState, Platform } from 'react-native';
 import { getTelemetry } from '@/features/dev/telemetry';
 import { useCryptidProfile } from '@/features/account/hooks/use-cryptid-profile';
 import { runDevCommand as runDevCommandImpl } from '@/features/dev/commands/dev-commands';
-import type { DeliveryMode } from '@/features/social/core/delivery-mode';
+import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 import { withFixtureFriends, withFixtureTrail } from '@/features/dev/fixtures';
 import {
   resolveLocationStatus,
@@ -116,8 +116,8 @@ interface LocationSharingContextValue {
   toggleShare(endpointId: string, on: boolean): Promise<void>;
   removeFriend(endpointId: string): Promise<void>;
   retryLocation(): Promise<void>;
-  /** Choose how sealed envelopes leave this phone: direct, via mutuals, or via the stash. */
-  setDeliveryMode(mode: DeliveryMode): Promise<void>;
+  /** Choose how the official repeater is used: carry our trail, only read friends, or neither. */
+  setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void>;
   /** Enable or disable one native endpoint transport. */
   setTransportEnabled(transport: keyof TransportPreferences, enabled: boolean): Promise<void>;
   /**
@@ -661,12 +661,12 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
     () => run((service) => service.refreshTransportDiagnostics()),
     [run]
   );
-  const setDeliveryMode = useCallback(async (mode: DeliveryMode) => {
+  const setOfficialRepeaterUse = useCallback(async (use: OfficialRepeaterUse) => {
     const service = serviceRef.current;
-    if (!service) throw new Error('Delivery settings are not ready. Try again.');
+    if (!service) throw new Error('Repeater settings are not ready. Try again.');
     setServiceError(null);
     try {
-      await service.setDeliveryMode(mode);
+      await service.setOfficialRepeaterUse(use);
     } catch (error: unknown) {
       setServiceError(errorMessage(error));
       throw error;
@@ -1016,7 +1016,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       toggleShare,
       removeFriend,
       retryLocation,
-      setDeliveryMode,
+      setOfficialRepeaterUse,
       setTransportEnabled,
       locateNow,
       forceLocationPush,
@@ -1054,7 +1054,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       toggleShare,
       removeFriend,
       retryLocation,
-      setDeliveryMode,
+      setOfficialRepeaterUse,
       setTransportEnabled,
       locateNow,
       forceLocationPush,

@@ -75,16 +75,17 @@ The full, plain-language version is [docs/privacy-policy.md](docs/privacy-policy
 
 ## How your location travels
 
-You choose the route in **Settings → Delivery system**, and the app tells you what each one costs
-you in plain words:
+Every route moves only sealed envelopes, and you choose them in **Settings → Repeaters**:
 
-| Route              | What happens                                                                                                                                     |
-| ------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------ |
-| **Direct**         | Phone to phone over QUIC — on the same Wi-Fi, or across the internet with a relay used only for NAT traversal, which cannot read the connection. |
-| **Via mutuals**    | Friends you have in common carry sealed updates for you, so you can catch up from any of them. They hold a read ticket, not a key.               |
-| **Via your stash** | An always-on, ciphertext-blind replica holds sealed updates so a friend receives your trail even when your phones are never online together.     |
+| Route                     | What happens                                                                                                                                     |
+| ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------ |
+| **Direct**                | Phone to phone over QUIC — on the same Wi-Fi, or across the internet with a relay used only for NAT traversal, which cannot read the connection. |
+| **Via mutuals**           | Friends you have in common carry sealed updates for you, so you can catch up from any of them. They hold a read ticket, not a key.               |
+| **Your own repeater**     | A computer you run keeps your sealed trail for friends while your phone sleeps.                                                                  |
+| **The official repeater** | Our hosted, ciphertext-blind one. Carrying your trail on it and reading friends from it are separate switches.                                   |
 
-Offline delivery through a stash is opt-in and off until you turn it on. The architecture contract
+A new install carries on the official repeater; turn carrying off and keep reading, if your own
+repeater carries you and your friends are only reachable there. The architecture contract
 for all of it — identities, the per-recipient envelope, gossip vs. durable reconciliation — is
 [docs/social/ARCHITECTURE.md](docs/social/ARCHITECTURE.md).
 

@@ -221,6 +221,8 @@ export interface DeliveryConfig {
   stashBaseUrl?: string | null;
   /** Pre-shared key for that API, when the deployment requires one. */
   stashPsk?: string | null;
+  /** Read friends from the stash without pushing or uploading our own trail to it. */
+  stashReceiveOnly?: boolean;
 }
 
 /**
@@ -937,7 +939,9 @@ export interface IrohLocationApi {
   setDeliveryConfig?(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    /** Pull from the stash (first in `peerTickets`) but never push to it or upload. */
+    stashReceiveOnly?: boolean
   ): Promise<void>;
   /**
    * When the native drain last accepted a fix, published, and pushed (ms since epoch, or null).

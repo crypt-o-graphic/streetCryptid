@@ -4869,6 +4869,16 @@ public struct DeliveryConfig: Equatable, Hashable {
      * `stash_base_url` and always written with it.
      */
     public var stashPsk: String?
+    /**
+     * Read friends from the official repeater (the stash) without carrying our own trail on it.
+     *
+     * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+     * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+     * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+     * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+     * that config meant.
+     */
+    public var stashReceiveOnly: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -4885,10 +4895,20 @@ public struct DeliveryConfig: Equatable, Hashable {
         /**
          * Pre-shared key for that API, when the deployment requires one. Meaningless without
          * `stash_base_url` and always written with it.
-         */stashPsk: String?) {
+         */stashPsk: String?, 
+        /**
+         * Read friends from the official repeater (the stash) without carrying our own trail on it.
+         *
+         * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+         * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+         * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+         * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+         * that config meant.
+         */stashReceiveOnly: Bool) {
         self.peerTickets = peerTickets
         self.stashBaseUrl = stashBaseUrl
         self.stashPsk = stashPsk
+        self.stashReceiveOnly = stashReceiveOnly
     }
 
     
@@ -4909,7 +4929,8 @@ public struct FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer {
             try DeliveryConfig(
                 peerTickets: FfiConverterSequenceString.read(from: &buf), 
                 stashBaseUrl: FfiConverterOptionString.read(from: &buf), 
-                stashPsk: FfiConverterOptionString.read(from: &buf)
+                stashPsk: FfiConverterOptionString.read(from: &buf), 
+                stashReceiveOnly: FfiConverterBool.read(from: &buf)
         )
     }
 
@@ -4917,6 +4938,7 @@ public struct FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer {
         FfiConverterSequenceString.write(value.peerTickets, into: &buf)
         FfiConverterOptionString.write(value.stashBaseUrl, into: &buf)
         FfiConverterOptionString.write(value.stashPsk, into: &buf)
+        FfiConverterBool.write(value.stashReceiveOnly, into: &buf)
     }
 }
 

@@ -1,4 +1,5 @@
 import type { NativeRepeaterRoster } from 'iroh-location';
+import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 
 /**
  * What Settings → Repeaters shows, derived from the rosters the core knows
@@ -307,8 +308,15 @@ export function offeredCount(sections: RosterSections): number {
 }
 
 /** The Settings menu's one-line answer to "what do repeaters do for me right now". */
-export function repeatersSummary(sections: RosterSections): string {
-  const carriers = (sections.mine?.carriesMe ? 1 : 0) + sections.carryingMe.length;
+export function repeatersSummary(
+  sections: RosterSections,
+  /** How the official repeater is used; carrying on it counts as one more carrier. */
+  official: OfficialRepeaterUse = 'off'
+): string {
+  const carriers =
+    (official === 'carry' ? 1 : 0) +
+    (sections.mine?.carriesMe ? 1 : 0) +
+    sections.carryingMe.length;
   const machines = sections.mine?.machines.length ?? 0;
   const parts: string[] = [];
   if (machines > 0) parts.push(`${machines} ${machines === 1 ? 'machine' : 'machines'}`);

@@ -932,9 +932,13 @@ class IrohLocationModule : Module() {
     /// Record where a drained envelope must be SENT to leave the device. The companion to
     /// `setSharingRecipients`: that one says who to seal for, this one says who to hand the sealed
     /// bytes to. Without it the drain publishes into a local replica nothing reconciles with.
+    /// `stashReceiveOnly`: read friends from the official repeater without carrying our trail on it.
     AsyncFunction("setDeliveryConfig") Coroutine
-      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String? ->
-        requireNode().setDeliveryConfig(DeliveryConfig(peerTickets, stashBaseUrl, stashPsk))
+      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String?, stashReceiveOnly: Boolean? ->
+        requireNode()
+          .setDeliveryConfig(
+            DeliveryConfig(peerTickets, stashBaseUrl, stashPsk, stashReceiveOnly ?: false)
+          )
         Unit
       }
 

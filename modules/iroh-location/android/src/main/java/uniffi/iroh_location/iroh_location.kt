@@ -7507,6 +7507,17 @@ data class DeliveryConfig (
      * `stash_base_url` and always written with it.
      */
     var `stashPsk`: kotlin.String?
+    , 
+    /**
+     * Read friends from the official repeater (the stash) without carrying our own trail on it.
+     *
+     * The stash stays first in `peer_tickets`, because that list is also the pull list and the
+     * stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+     * leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+     * written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+     * that config meant.
+     */
+    var `stashReceiveOnly`: kotlin.Boolean
     
 ){
     
@@ -7526,19 +7537,22 @@ public object FfiConverterTypeDeliveryConfig: FfiConverterRustBuffer<DeliveryCon
             FfiConverterSequenceString.read(buf),
             FfiConverterOptionalString.read(buf),
             FfiConverterOptionalString.read(buf),
+            FfiConverterBoolean.read(buf),
         )
     }
 
     override fun allocationSize(value: DeliveryConfig) = (
             FfiConverterSequenceString.allocationSize(value.`peerTickets`) +
             FfiConverterOptionalString.allocationSize(value.`stashBaseUrl`) +
-            FfiConverterOptionalString.allocationSize(value.`stashPsk`)
+            FfiConverterOptionalString.allocationSize(value.`stashPsk`) +
+            FfiConverterBoolean.allocationSize(value.`stashReceiveOnly`)
     )
 
     override fun write(value: DeliveryConfig, buf: ByteBuffer) {
             FfiConverterSequenceString.write(value.`peerTickets`, buf)
             FfiConverterOptionalString.write(value.`stashBaseUrl`, buf)
             FfiConverterOptionalString.write(value.`stashPsk`, buf)
+            FfiConverterBoolean.write(value.`stashReceiveOnly`, buf)
     }
 }
 
