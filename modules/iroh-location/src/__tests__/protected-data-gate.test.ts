@@ -40,6 +40,21 @@ function body(source: string, signature: string): string {
 const firstStatement = (text: string) => text.trim().split('\n')[0].trim();
 
 describe('protected data gate (iOS)', () => {
+  /**
+   * `isProtectedDataAvailable` is the `complete` class: false ~10 s after every lock, not only
+   * before the first unlock. Asking it trapped every pocketed relaunch from v4.5.1 to v4.10.0
+   * (`locked=` on phones up for two weeks). The gate asks the files' own class instead.
+   */
+  it('judges availability by the first unlock, never by the lock state', () => {
+    for (const source of [GATE, RUNTIME, BOOTSTRAP, REFRESH]) {
+      expect(source).not.toContain('isProtectedDataAvailable');
+    }
+    expect(body(GATE, 'static var isAvailable: Bool')).toContain('FirstUnlock.passed()');
+    expect(body(GATE, 'private static func probe()')).toContain(
+      '.completeFileProtectionUntilFirstUserAuthentication'
+    );
+  });
+
   it('restores persisted state only once data is readable', () => {
     const init = body(RUNTIME, 'private override init()');
     expect(init).toMatch(/ProtectedDataGate\.whenAvailable\s*\{[^}]*restorePersistedState\(\)/);

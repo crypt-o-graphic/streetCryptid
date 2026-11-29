@@ -508,6 +508,12 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   report itself; the first `started` after it does (`bg=`, `reboot=`, `wait_ms=`, `locked=` in
   `location.detail`, see `infra/otel/README.md`). Anything new that reads or writes app data at
   launch goes behind the gate.
+  **"Locked" means before the FIRST unlock, never "locked now".** `isProtectedDataAvailable`
+  is the `complete` class and goes false ~10 s after every lock; the gate asked it from v4.5.1 to
+  v4.10.0, so every relaunch that found the phone in a pocket deferred until the next unlock and
+  usually died first (`locked=` on phones up two weeks; 84f86b144a parked at home through two drives
+  on 2026-11-28). `FirstUnlock` probes a `completeUntilFirstUserAuthentication` sentinel instead,
+  and `protected-data-gate.test.ts` fails if `isProtectedDataAvailable` returns to the module.
 - **`start()` claims every durable store before it touches the network, and must keep doing so.**
   Until 2026-09-28 the native runtime's node had never started on either platform: `start_stored`
   read its config from a store only `start` opens, so it was `NotStarted` on every fresh node and

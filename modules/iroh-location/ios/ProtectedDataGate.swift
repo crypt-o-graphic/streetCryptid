@@ -82,10 +82,20 @@ enum ProtectedDataGate {
     flagLock.unlock()
   }
 
-  /// Whether app data can be read right now.
+  /// Whether app data can be read right now: the phone has been unlocked once since it booted.
+  ///
+  /// NOT `UIApplication.isProtectedDataAvailable`. That reports the `complete` class, which goes
+  /// unavailable about ten seconds after EVERY lock, while everything this app keeps is
+  /// `untilFirstUserAuthentication` and stays readable from the first unlock to the next reboot.
+  /// From v4.5.1 to v4.10.0 the gate asked the wrong question, so every location relaunch that
+  /// found the phone in a pocket — the normal case — deferred the whole launch until the owner next
+  /// unlocked it, and was usually suspended and killed first. `location.runtime{event=started}`
+  /// counted it: 27 starts in the week to 2026-11-29 reported `locked=` on phones up for 1-14 days,
+  /// and 84f86b144a sat parked at home through two drives on 2026-11-28 with two such launches
+  /// dead behind it. See `FirstUnlock`.
   static var isAvailable: Bool {
     dispatchPrecondition(condition: .onQueue(.main))
-    return UIApplication.shared.isProtectedDataAvailable
+    return FirstUnlock.passed()
   }
 
   /// Runs `work` now if app data is readable, otherwise once it is. Work queued earlier always runs
@@ -93,7 +103,7 @@ enum ProtectedDataGate {
   @discardableResult
   static func whenAvailable(_ work: @escaping () -> Void) -> Bool {
     dispatchPrecondition(condition: .onQueue(.main))
-    if UIApplication.shared.isProtectedDataAvailable {
+    if FirstUnlock.passed() {
       if !deferred.isEmpty { drain(via: "next_call") }
       work()
       return true
@@ -116,7 +126,7 @@ enum ProtectedDataGate {
   static func poll(via: String) {
     dispatchPrecondition(condition: .onQueue(.main))
     guard !deferred.isEmpty else { return }
-    guard UIApplication.shared.isProtectedDataAvailable else {
+    guard FirstUnlock.passed() else {
       // Still locked: a wake that could not do anything. Counted so the next start can say so.
       LockedLaunchLog.note(via)
       NSLog("[iroh-location] wake via=\(via) while protected data is unavailable")
@@ -184,6 +194,48 @@ enum ProtectedDataGate {
     guard assertion != .invalid else { return }
     UIApplication.shared.endBackgroundTask(assertion)
     assertion = .invalid
+  }
+}
+
+/// Whether the phone has been unlocked since it booted, answered by the files themselves.
+///
+/// A one-byte sentinel written `completeUntilFirstUserAuthentication`, the class the app's data
+/// has: before the first unlock it can be neither read nor created (the class key does not exist
+/// yet), and from then until the next reboot it can be both, locked or not. Once true it stays
+/// true for the life of the process, since only a reboot takes the key away and a reboot ends the
+/// process. Safe from any thread.
+enum FirstUnlock {
+  private static let lock = NSLock()
+  private static var passedFlag = false
+
+  private static var url: URL? {
+    FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask).first?
+      .appendingPathComponent("sc-first-unlock", isDirectory: false)
+  }
+
+  static func passed() -> Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    if passedFlag { return true }
+    passedFlag = probe()
+    return passedFlag
+  }
+
+  private static func probe() -> Bool {
+    guard let url else { return false }
+    if (try? Data(contentsOf: url)) != nil { return true }
+    // Missing (first launch of this build) or unreadable. Creating it needs the same class key, so
+    // a write that succeeds is the answer too, and one that fails before the first unlock leaves
+    // nothing behind (`.atomic` writes a temporary file first).
+    do {
+      try FileManager.default.createDirectory(
+        at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+      try Data([1]).write(
+        to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+      return true
+    } catch {
+      return false
+    }
   }
 }
 
