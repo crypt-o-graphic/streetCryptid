@@ -54,6 +54,8 @@ import {
   isPresenceOnline,
   isPresenceStale,
 } from '@/features/social/core/presence';
+import { RepeatersIntroBanner } from '@/features/repeaters/components/repeaters-intro-banner';
+import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
 import type { LocationFix } from '@/features/social/core/types';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
@@ -87,6 +89,7 @@ export default function MapScreenBody() {
   const theme = useMapTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const repeatersIntro = useRepeatersIntro();
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
@@ -674,6 +677,22 @@ export default function MapScreenBody() {
           style={[styles.bannerLayer, sides, { top: insets.top + Spacing.five + Spacing.three }]}
         >
           <SharingMutedBanner theme={theme} />
+        </View>
+      ) : repeatersIntro.visible ? (
+        // News waits behind the muted banner rather than stacking under it.
+        <View
+          pointerEvents="box-none"
+          style={[styles.bannerLayer, sides, { top: insets.top + Spacing.five + Spacing.three }]}
+        >
+          <RepeatersIntroBanner
+            theme={theme}
+            onDismiss={repeatersIntro.dismiss}
+            onOpenSettings={() => {
+              repeatersIntro.dismiss();
+              closeLayers();
+              router.push('/settings/repeaters' as Href);
+            }}
+          />
         </View>
       ) : null}
       {rail && !island.column ? controls : null}
