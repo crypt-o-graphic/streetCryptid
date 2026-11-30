@@ -1,4 +1,10 @@
-import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  type Href,
+  useFocusEffect,
+  useIsFocused,
+  useLocalSearchParams,
+  useRouter,
+} from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
@@ -54,7 +60,6 @@ import {
   isPresenceOnline,
   isPresenceStale,
 } from '@/features/social/core/presence';
-import { RepeatersIntroBanner } from '@/features/repeaters/components/repeaters-intro-banner';
 import { RepeatersIntroSheet } from '@/features/repeaters/components/repeaters-intro-sheet';
 import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
@@ -91,7 +96,7 @@ export default function MapScreenBody() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const repeatersIntro = useRepeatersIntro();
-  const [repeatersIntroOpen, setRepeatersIntroOpen] = useState(false);
+  const focused = useIsFocused();
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
@@ -680,32 +685,18 @@ export default function MapScreenBody() {
         >
           <SharingMutedBanner theme={theme} />
         </View>
-      ) : repeatersIntro.visible ? (
-        // News waits behind the muted banner rather than stacking under it.
-        <View
-          pointerEvents="box-none"
-          style={[styles.bannerLayer, sides, { top: insets.top + Spacing.five + Spacing.three }]}
-        >
-          <RepeatersIntroBanner
-            theme={theme}
-            onDismiss={repeatersIntro.dismiss}
-            onOpen={() => {
-              closeLayers();
-              setRepeatersIntroOpen(true);
-            }}
-          />
-        </View>
       ) : null}
-      {/* Outside the banner's condition: closing the sheet spends the banner, and the sheet must
-          still be mounted to fade out. */}
+      {/* The repeaters announcement opens by itself, once per install, on a map that is in front and
+          past startup. The muted banner goes first: this waits for as long as that applies. */}
       <RepeatersIntroSheet
-        visible={repeatersIntroOpen}
-        onDismiss={() => {
-          setRepeatersIntroOpen(false);
-          repeatersIntro.dismiss();
-        }}
+        visible={
+          repeatersIntro.visible &&
+          focused &&
+          locationStatus !== 'starting' &&
+          locationStatus !== 'permission-denied'
+        }
+        onDismiss={repeatersIntro.dismiss}
         onOpenSettings={() => {
-          setRepeatersIntroOpen(false);
           repeatersIntro.dismiss();
           router.push('/settings/repeaters' as Href);
         }}

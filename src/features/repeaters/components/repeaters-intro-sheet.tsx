@@ -32,9 +32,10 @@ export const REPEATERS_INTRO_ROWS: readonly { readonly title: string; readonly t
 ];
 
 /**
- * The repeaters announcement itself, opened from {@link RepeatersIntroBanner}. Built from the same
- * island panel as `EnrollSheet`, so the first thing someone learns about repeaters looks like the
- * rest of them. Every way out (the scrim, NOT NOW, the back gesture, REPEATER SETTINGS) spends it.
+ * The one-off repeaters announcement: a sheet the map opens by itself, once per install
+ * (`useRepeatersIntro`). Built from the same island panel as `EnrollSheet`, so the first thing
+ * someone learns about repeaters looks like the rest of them. Every way out (the scrim, NOT NOW,
+ * the back gesture, REPEATER SETTINGS) spends it.
  */
 export function RepeatersIntroSheet({
   visible,
@@ -62,12 +63,7 @@ export function RepeatersIntroSheet({
           onPress={onDismiss}
           style={StyleSheet.absoluteFill}
         />
-        <IslandPanel
-          chrome={chrome}
-          status="NEW! · REPEATERS"
-          detail="Servers you can host yourself."
-          marginBottom={Math.max(insets.bottom, Spacing.two)}
-        >
+        <IslandPanel chrome={chrome} marginBottom={Math.max(insets.bottom, Spacing.two)}>
           <PanelRow>
             <Text style={[styles.title, { color: chrome.ink }]}>Introducing repeaters</Text>
             {REPEATERS_INTRO_ROWS.map((row, i) => (

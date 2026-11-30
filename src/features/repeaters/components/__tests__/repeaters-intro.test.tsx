@@ -1,7 +1,6 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { Text } from 'react-native';
 
-import { CryptidThemes } from '@/constants/cryptid-theme';
 import { InMemoryKV } from '@/features/social/net/background/persistent-kv';
 
 import {
@@ -10,7 +9,6 @@ import {
   markRepeatersIntroSeen,
   useRepeatersIntro,
 } from '../../hooks/use-repeaters-intro';
-import { RepeatersIntroBanner } from '../repeaters-intro-banner';
 import { REPEATERS_INTRO_ROWS, RepeatersIntroSheet } from '../repeaters-intro-sheet';
 
 jest.mock('@/global.css', () => ({}));
@@ -75,28 +73,6 @@ describe('repeaters intro', () => {
       renderer = create(<Probe kv={kv} onIntro={(i) => (intro = i)} />);
     });
     expect(intro?.visible).toBe(false);
-  });
-
-  it('opens from the strip, and the cross dismisses without opening', () => {
-    const onDismiss = jest.fn();
-    const onOpen = jest.fn();
-    act(() => {
-      renderer = create(
-        <RepeatersIntroBanner
-          theme={CryptidThemes.daybreak}
-          onDismiss={onDismiss}
-          onOpen={onOpen}
-        />
-      );
-    });
-    const root = renderer!.root;
-    expect(textOf(root)).toContain('NEW! · REPEATERS');
-
-    act(() => root.findByProps({ testID: 'repeaters-intro-dismiss' }).props.onPress());
-    expect(onDismiss).toHaveBeenCalledTimes(1);
-    expect(onOpen).not.toHaveBeenCalled();
-    act(() => root.findByProps({ testID: 'repeaters-intro-open' }).props.onPress());
-    expect(onOpen).toHaveBeenCalledTimes(1);
   });
 
   it('shows every row in the sheet, and routes NOT NOW and REPEATER SETTINGS', () => {
