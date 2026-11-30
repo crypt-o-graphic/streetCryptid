@@ -15,15 +15,11 @@ import {
 export const REPEATERS_INTRO_ROWS: readonly { readonly title: string; readonly text: string }[] = [
   {
     title: 'Your hardware, your control',
-    text: 'A repeater does what the stash does, on a computer you run.',
+    text: 'A repeater does what the stash does, on a computer you run. Run as many as you want.',
   },
   {
     title: 'Open to your friends',
     text: 'Invite friends to use your repeaters too.',
-  },
-  {
-    title: 'As many as you like',
-    text: 'Run several for a stronger mesh, or use the official repeater.',
   },
   {
     title: 'The official repeater, your way',
