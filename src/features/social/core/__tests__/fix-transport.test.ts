@@ -38,7 +38,7 @@ describe('describeDelivery', () => {
   it('names a mutual who served the fix', () => {
     const result = describe_();
     expect(result.kind).toBe('friend');
-    expect(result.headline).toBe('Served by @owlbear');
+    expect(result.headline).toBe('Delivered by @owlbear');
     // No id for someone we can name — the handle is the identity that matters.
     expect(result.peerId).toBeUndefined();
   });
@@ -52,7 +52,7 @@ describe('describeDelivery', () => {
   it('recognises the stash rather than calling it a stranger', () => {
     const result = describe_({ viaPeer: STASH });
     expect(result.kind).toBe('stash');
-    expect(result.headline).toBe('Served by the official hosted repeater');
+    expect(result.headline).toBe('Delivered by the official hosted repeater');
   });
 
   /**
@@ -62,7 +62,7 @@ describe('describeDelivery', () => {
   it('shows an unpaired server as a short id and no name', () => {
     const result = describe_({ viaPeer: STRANGER });
     expect(result.kind).toBe('stranger');
-    expect(result.headline).toBe("Served by a device you haven't paired with");
+    expect(result.headline).toBe("Delivered by a device you haven't paired with");
     expect(result.peerId).toBe('3f9c1a…');
   });
 
@@ -94,7 +94,7 @@ describe('describeDelivery', () => {
     // rather than falling back to the friendlier-sounding "straight from her phone".
     const result = describe_({ viaPeer: undefined });
     expect(result.kind).toBe('unknown');
-    expect(result.headline).toBe('Server not recorded');
+    expect(result.headline).toBe('Delivery not recorded');
     expect(result.peerId).toBeUndefined();
   });
 

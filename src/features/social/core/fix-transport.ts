@@ -50,7 +50,7 @@ export type DeliveryPeerKind =
 
 export interface DeliveryProvenance {
   readonly kind: DeliveryPeerKind;
-  /** One line naming the server, e.g. `Served by @owlbear`. */
+  /** One line naming the server, e.g. `Delivered by @owlbear`. */
   readonly headline: string;
   /** Short endpoint id, present only for a `stranger` — the one case with no name to show. */
   readonly peerId?: string;
@@ -110,7 +110,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (!peer) {
     return {
       kind: 'unknown',
-      headline: 'Server not recorded',
+      headline: 'Delivery not recorded',
     };
   }
 
@@ -118,7 +118,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (stash && peer === stash) {
     return {
       kind: 'stash',
-      headline: 'Served by the official hosted repeater',
+      headline: 'Delivered by the official hosted repeater',
     };
   }
 
@@ -146,13 +146,13 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (handle) {
     return {
       kind: 'friend',
-      headline: `Served by ${handle}`,
+      headline: `Delivered by ${handle}`,
     };
   }
 
   return {
     kind: 'stranger',
-    headline: "Served by a device you haven't paired with",
+    headline: "Delivered by a device you haven't paired with",
     peerId: shortEndpoint(peer),
   };
 }
