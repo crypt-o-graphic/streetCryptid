@@ -138,7 +138,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
         shortEndpoint(normalise(repeater.owner)));
     return {
       kind: 'repeater',
-      headline: owner ? `Delivered by ${owner} — repeater` : 'Delivered by your repeater',
+      headline: owner ? `Delivered by ${owner}'s repeater` : 'Delivered by your repeater',
     };
   }
 

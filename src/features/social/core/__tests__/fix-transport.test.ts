@@ -69,7 +69,7 @@ describe('describeDelivery', () => {
   it("names a friend's repeater by its owner instead of calling it unpaired", () => {
     const result = describe_({ viaPeer: PC });
     expect(result.kind).toBe('repeater');
-    expect(result.headline).toBe('Delivered by @owlbear — repeater');
+    expect(result.headline).toBe("Delivered by @owlbear's repeater");
     expect(result.peerId).toBeUndefined();
   });
 
@@ -82,7 +82,7 @@ describe('describeDelivery', () => {
   it("gives a stranger's repeater its owner's short id, never a name", () => {
     const result = describe_({ viaPeer: THEIR_BOX });
     expect(result.kind).toBe('repeater');
-    expect(result.headline).toBe('Delivered by 7a2b9c… — repeater');
+    expect(result.headline).toBe("Delivered by 7a2b9c…'s repeater");
   });
 
   it('falls back to an unpaired device when the roster book is not read yet', () => {

@@ -259,7 +259,7 @@ function throughFriend(roster: RosterView): boolean {
 
 /**
  * Every repeater machine this phone knows, by lower-cased endpoint id, with the roster it belongs
- * to: what lets a friend's card say a fix was delivered by `@owner — repeater` instead of by an
+ * to: what lets a friend's card say a fix was delivered by `@owner's repeater` instead of by an
  * unpaired device. A machine in two rosters keeps the first; ours is listed first so it wins.
  */
 export function repeatersByMachine(
