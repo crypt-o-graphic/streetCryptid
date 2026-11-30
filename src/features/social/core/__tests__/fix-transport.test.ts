@@ -17,9 +17,9 @@ const STRANGER_OWNER = '7a2b9c' + '00'.repeat(29);
 
 const pool = new Map([[OWLBEAR, '@owlbear']]);
 const repeaters = new Map([
-  [PC, { owner: OWLBEAR, mine: false, name: 'Living room PC' }],
-  [MY_BOX, { owner: 'ab'.repeat(32), mine: true, name: null }],
-  [THEIR_BOX, { owner: STRANGER_OWNER, mine: false, name: null }],
+  [PC, { owner: OWLBEAR, mine: false }],
+  [MY_BOX, { owner: 'ab'.repeat(32), mine: true }],
+  [THEIR_BOX, { owner: STRANGER_OWNER, mine: false }],
 ]);
 
 function describe_(overrides: Partial<Parameters<typeof describeDelivery>[0]> = {}) {
@@ -39,7 +39,6 @@ describe('describeDelivery', () => {
     const result = describe_();
     expect(result.kind).toBe('friend');
     expect(result.headline).toBe('Served by @owlbear');
-    expect(result.detail).toContain("copy of @maya's location");
     // No id for someone we can name — the handle is the identity that matters.
     expect(result.peerId).toBeUndefined();
   });
@@ -65,14 +64,12 @@ describe('describeDelivery', () => {
     expect(result.kind).toBe('stranger');
     expect(result.headline).toBe("Served by a device you haven't paired with");
     expect(result.peerId).toBe('3f9c1a…');
-    expect(result.detail).not.toContain('@owlbear');
   });
 
   it("names a friend's repeater by its owner instead of calling it unpaired", () => {
     const result = describe_({ viaPeer: PC });
     expect(result.kind).toBe('repeater');
     expect(result.headline).toBe('Delivered by @owlbear — repeater');
-    expect(result.detail).toContain("Living room PC (@owlbear's repeater)");
     expect(result.peerId).toBeUndefined();
   });
 
@@ -80,7 +77,6 @@ describe('describeDelivery', () => {
     const result = describe_({ viaPeer: MY_BOX.toUpperCase() });
     expect(result.kind).toBe('repeater');
     expect(result.headline).toBe('Delivered by your repeater');
-    expect(result.detail).toMatch(/^Your repeater held @maya's/);
   });
 
   it("gives a stranger's repeater its owner's short id, never a name", () => {
@@ -99,7 +95,6 @@ describe('describeDelivery', () => {
     const result = describe_({ viaPeer: undefined });
     expect(result.kind).toBe('unknown');
     expect(result.headline).toBe('Server not recorded');
-    expect(result.detail).toContain("this phone's own copy");
     expect(result.peerId).toBeUndefined();
   });
 

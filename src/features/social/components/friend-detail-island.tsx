@@ -552,7 +552,6 @@ function SignalPathRow({
           {delivery.peerId ? (
             <Text style={[styles.pathId, { color: chrome.steel }]}>{delivery.peerId}</Text>
           ) : null}
-          <Text style={[styles.pathCopy, { color: chrome.steel }]}>{delivery.detail}</Text>
         </View>
       ) : null}
     </View>
@@ -728,11 +727,6 @@ const styles = StyleSheet.create({
   pathId: {
     fontFamily: 'IBMPlexMono_400Regular',
     fontSize: 10,
-  },
-  pathCopy: {
-    fontFamily: 'IBMPlexMono_400Regular',
-    fontSize: 11,
-    lineHeight: 15,
   },
   sharing: {
     alignItems: 'center',

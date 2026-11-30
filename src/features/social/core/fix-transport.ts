@@ -52,8 +52,6 @@ export interface DeliveryProvenance {
   readonly kind: DeliveryPeerKind;
   /** One line naming the server, e.g. `Served by @owlbear`. */
   readonly headline: string;
-  /** One sentence saying what that means for this fix. */
-  readonly detail: string;
   /** Short endpoint id, present only for a `stranger` — the one case with no name to show. */
   readonly peerId?: string;
 }
@@ -64,8 +62,6 @@ export interface KnownRepeater {
   readonly owner: string;
   /** This phone owns the roster. */
   readonly mine: boolean;
-  /** What the machine was called at its console ("Living room PC"), or null. */
-  readonly name: string | null;
 }
 
 export interface DeliveryProvenanceInput {
@@ -73,7 +69,7 @@ export interface DeliveryProvenanceInput {
   readonly viaPeer: string | undefined;
   /** The fix's author — the friend whose profile this is. */
   readonly author: string;
-  /** That friend's handle, for the sentences that name them. */
+  /** That friend's handle, for the headline that names them. */
   readonly authorHandle: string;
   /** Endpoint id → handle for every friend in the pool. */
   readonly friendHandles: ReadonlyMap<string, string>;
@@ -89,10 +85,6 @@ export interface DeliveryProvenanceInput {
 /** Endpoint ids are 64 hex chars; six is enough to tell two peers apart at a glance. */
 export function shortEndpoint(endpointId: string): string {
   return `${endpointId.slice(0, 6)}…`;
-}
-
-function capitalise(s: string): string {
-  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function normalise(endpointId: string): string {
@@ -119,7 +111,6 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
     return {
       kind: 'unknown',
       headline: 'Server not recorded',
-      detail: `This location was read back from this phone's own copy, so nothing recorded who served ${authorHandle}'s update.`,
     };
   }
 
@@ -128,7 +119,6 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
     return {
       kind: 'stash',
       headline: 'Served by the official hosted repeater',
-      detail: `The repeater held ${authorHandle}'s sealed location until this phone asked for it. It couldn't read it.`,
     };
   }
 
@@ -136,7 +126,6 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
     return {
       kind: 'author',
       headline: `Straight from ${authorHandle}'s phone`,
-      detail: 'No other device carried this one. It came from the phone that made it.',
     };
   }
 
@@ -147,12 +136,9 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
       : (input.friendHandles.get(normalise(repeater.owner)) ??
         // An owner who is not our friend has no name here; their short id stands in.
         shortEndpoint(normalise(repeater.owner)));
-    const whose = owner ? `${owner}'s repeater` : 'your repeater';
-    const carrier = repeater.name ? `${repeater.name} (${whose})` : capitalise(whose);
     return {
       kind: 'repeater',
       headline: owner ? `Delivered by ${owner} — repeater` : 'Delivered by your repeater',
-      detail: `${carrier} held ${authorHandle}'s sealed location until this phone asked for it. It couldn't read it.`,
     };
   }
 
@@ -161,14 +147,12 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
     return {
       kind: 'friend',
       headline: `Served by ${handle}`,
-      detail: `Passed along from ${handle}'s copy of ${authorHandle}'s location. Sealed the whole way, so ${handle} couldn't read it.`,
     };
   }
 
   return {
     kind: 'stranger',
     headline: "Served by a device you haven't paired with",
-    detail: `Another of ${authorHandle}'s friends served this from their copy. Sealed the whole way, so they couldn't read it.`,
     peerId: shortEndpoint(peer),
   };
 }

@@ -268,11 +268,10 @@ export function repeatersByMachine(
   const out = new Map<string, KnownRepeater>();
   const ordered = [...rosters.filter((r) => r.mine), ...rosters.filter((r) => !r.mine)];
   for (const r of ordered) {
-    r.repeaters.forEach((id, i) => {
+    for (const id of r.repeaters) {
       const key = id.trim().toLowerCase();
-      if (out.has(key)) return;
-      out.set(key, { owner: r.owner, mine: r.mine, name: r.repeaterNames?.[i]?.trim() || null });
-    });
+      if (!out.has(key)) out.set(key, { owner: r.owner, mine: r.mine });
+    }
   }
   return out;
 }

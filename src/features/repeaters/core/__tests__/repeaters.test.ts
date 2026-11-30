@@ -391,11 +391,11 @@ describe('repeatersByMachine', () => {
     const box = 'AA'.repeat(32);
     const pc = 'bb'.repeat(32);
     const machines = repeatersByMachine([
-      roster({ owner: SAM, repeaters: [box, pc], repeaterNames: ['', ' Living room PC '] }),
+      roster({ owner: SAM, repeaters: [box, pc] }),
       roster({ owner: ME, mine: true, repeaters: [box] }),
     ]);
-    expect(machines.get(box.toLowerCase())).toEqual({ owner: ME, mine: true, name: null });
-    expect(machines.get(pc)).toEqual({ owner: SAM, mine: false, name: 'Living room PC' });
+    expect(machines.get(box.toLowerCase())).toEqual({ owner: ME, mine: true });
+    expect(machines.get(pc)).toEqual({ owner: SAM, mine: false });
     expect(machines.size).toBe(2);
   });
 });
