@@ -9,6 +9,7 @@ import {
   isWebClaimLink,
   pairingOffers,
   repeaterErrorCopy,
+  repeatersByMachine,
   repeatersSummary,
   retentionWords,
   rosterLine,
@@ -382,5 +383,19 @@ describe('retentionWords', () => {
     expect(retentionWords(48 * 3_600_000)).toBe('48 hours');
     expect(retentionWords(3_600_000)).toBe('1 hour');
     expect(retentionWords(30 * 60_000)).toBe('30 minutes');
+  });
+});
+
+describe('repeatersByMachine', () => {
+  it('maps each machine to its roster owner, lower-cased, ours winning a shared machine', () => {
+    const box = 'AA'.repeat(32);
+    const pc = 'bb'.repeat(32);
+    const machines = repeatersByMachine([
+      roster({ owner: SAM, repeaters: [box, pc], repeaterNames: ['', ' Living room PC '] }),
+      roster({ owner: ME, mine: true, repeaters: [box] }),
+    ]);
+    expect(machines.get(box.toLowerCase())).toEqual({ owner: ME, mine: true, name: null });
+    expect(machines.get(pc)).toEqual({ owner: SAM, mine: false, name: 'Living room PC' });
+    expect(machines.size).toBe(2);
   });
 });

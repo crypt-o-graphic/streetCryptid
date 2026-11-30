@@ -10,7 +10,17 @@ const OWLBEAR = 'bb'.repeat(32);
 const STASH = 'cc'.repeat(32);
 const STRANGER = '3f9c1a' + 'dd'.repeat(29) + 'dd';
 
+const PC = 'ee'.repeat(32);
+const MY_BOX = 'ff'.repeat(32);
+const THEIR_BOX = '12'.repeat(32);
+const STRANGER_OWNER = '7a2b9c' + '00'.repeat(29);
+
 const pool = new Map([[OWLBEAR, '@owlbear']]);
+const repeaters = new Map([
+  [PC, { owner: OWLBEAR, mine: false, name: 'Living room PC' }],
+  [MY_BOX, { owner: 'ab'.repeat(32), mine: true, name: null }],
+  [THEIR_BOX, { owner: STRANGER_OWNER, mine: false, name: null }],
+]);
 
 function describe_(overrides: Partial<Parameters<typeof describeDelivery>[0]> = {}) {
   return describeDelivery({
@@ -19,6 +29,7 @@ function describe_(overrides: Partial<Parameters<typeof describeDelivery>[0]> = 
     authorHandle: '@maya',
     friendHandles: pool,
     stashEndpointId: STASH,
+    repeaters,
     ...overrides,
   });
 }
@@ -55,6 +66,31 @@ describe('describeDelivery', () => {
     expect(result.headline).toBe("Served by a device you haven't paired with");
     expect(result.peerId).toBe('3f9c1a…');
     expect(result.detail).not.toContain('@owlbear');
+  });
+
+  it("names a friend's repeater by its owner instead of calling it unpaired", () => {
+    const result = describe_({ viaPeer: PC });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe('Delivered by @owlbear — repeater');
+    expect(result.detail).toContain("Living room PC (@owlbear's repeater)");
+    expect(result.peerId).toBeUndefined();
+  });
+
+  it('recognises our own repeater', () => {
+    const result = describe_({ viaPeer: MY_BOX.toUpperCase() });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe('Delivered by your repeater');
+    expect(result.detail).toMatch(/^Your repeater held @maya's/);
+  });
+
+  it("gives a stranger's repeater its owner's short id, never a name", () => {
+    const result = describe_({ viaPeer: THEIR_BOX });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe('Delivered by 7a2b9c… — repeater');
+  });
+
+  it('falls back to an unpaired device when the roster book is not read yet', () => {
+    expect(describe_({ viaPeer: PC, repeaters: undefined }).kind).toBe('stranger');
   });
 
   it('never invents a delivery when no peer was recorded', () => {

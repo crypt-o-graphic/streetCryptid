@@ -1,4 +1,5 @@
 import type { NativeRepeaterRoster } from 'iroh-location';
+import type { KnownRepeater } from '@/features/social/core/fix-transport';
 import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 
 /**
@@ -254,6 +255,26 @@ export function rosterSections(
 
 function throughFriend(roster: RosterView): boolean {
   return roster.vouchers.length > 0 || roster.offeredBy.length > 0 || roster.wanted;
+}
+
+/**
+ * Every repeater machine this phone knows, by lower-cased endpoint id, with the roster it belongs
+ * to: what lets a friend's card say a fix was delivered by `@owner — repeater` instead of by an
+ * unpaired device. A machine in two rosters keeps the first; ours is listed first so it wins.
+ */
+export function repeatersByMachine(
+  rosters: readonly NativeRepeaterRoster[]
+): Map<string, KnownRepeater> {
+  const out = new Map<string, KnownRepeater>();
+  const ordered = [...rosters.filter((r) => r.mine), ...rosters.filter((r) => !r.mine)];
+  for (const r of ordered) {
+    r.repeaters.forEach((id, i) => {
+      const key = id.trim().toLowerCase();
+      if (out.has(key)) return;
+      out.set(key, { owner: r.owner, mine: r.mine, name: r.repeaterNames?.[i]?.trim() || null });
+    });
+  }
+  return out;
 }
 
 /** Friends who could be invited to `roster`: not its owner, not in it, not already invited. */

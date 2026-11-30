@@ -41,6 +41,8 @@ export type DeliveryPeerKind =
   | 'friend'
   /** The configured trail stash. */
   | 'stash'
+  /** A repeater machine in a roster this phone knows. Named by its owner. */
+  | 'repeater'
   /** A device we have never paired with — another holder of the author's namespace. */
   | 'stranger'
   /** Nobody was recorded serving it (read back from the replica), or the binary predates this. */
@@ -56,6 +58,16 @@ export interface DeliveryProvenance {
   readonly peerId?: string;
 }
 
+/** A repeater machine this phone knows of, from the roster book. */
+export interface KnownRepeater {
+  /** The roster owner's endpoint id. */
+  readonly owner: string;
+  /** This phone owns the roster. */
+  readonly mine: boolean;
+  /** What the machine was called at its console ("Living room PC"), or null. */
+  readonly name: string | null;
+}
+
 export interface DeliveryProvenanceInput {
   /** Raw endpoint id of the serving device, as recorded with the fix. */
   readonly viaPeer: string | undefined;
@@ -67,11 +79,20 @@ export interface DeliveryProvenanceInput {
   readonly friendHandles: ReadonlyMap<string, string>;
   /** Endpoint id of the configured trail stash, when it is known. */
   readonly stashEndpointId?: string | null;
+  /**
+   * Machine endpoint id → its roster, for every repeater this phone knows (its own, and the ones
+   * friends' cards and offers listed). Keys lower-cased.
+   */
+  readonly repeaters?: ReadonlyMap<string, KnownRepeater>;
 }
 
 /** Endpoint ids are 64 hex chars; six is enough to tell two peers apart at a glance. */
 export function shortEndpoint(endpointId: string): string {
   return `${endpointId.slice(0, 6)}…`;
+}
+
+function capitalise(s: string): string {
+  return s.charAt(0).toUpperCase() + s.slice(1);
 }
 
 function normalise(endpointId: string): string {
@@ -116,6 +137,22 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
       kind: 'author',
       headline: `Straight from ${authorHandle}'s phone`,
       detail: 'No other device carried this one. It came from the phone that made it.',
+    };
+  }
+
+  const repeater = input.repeaters?.get(peer);
+  if (repeater) {
+    const owner = repeater.mine
+      ? null
+      : (input.friendHandles.get(normalise(repeater.owner)) ??
+        // An owner who is not our friend has no name here; their short id stands in.
+        shortEndpoint(normalise(repeater.owner)));
+    const whose = owner ? `${owner}'s repeater` : 'your repeater';
+    const carrier = repeater.name ? `${repeater.name} (${whose})` : capitalise(whose);
+    return {
+      kind: 'repeater',
+      headline: owner ? `Delivered by ${owner} — repeater` : 'Delivered by your repeater',
+      detail: `${carrier} held ${authorHandle}'s sealed location until this phone asked for it. It couldn't read it.`,
     };
   }
 
