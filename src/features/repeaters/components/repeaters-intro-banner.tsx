@@ -5,7 +5,8 @@ import { Spacing } from '@/constants/theme';
 import { PressableAction } from '@/features/social/components/pressable-action';
 
 /**
- * The one-off "what's new" for repeaters, in the map's banner slot.
+ * The one-off "what's new" for repeaters, in the map's banner slot. Tapping it opens
+ * {@link RepeatersIntroSheet}; the cross spends it without opening anything.
  *
  * It borrows `SharingMutedBanner`'s shape on purpose, and differs from it in the two ways that
  * matter: it is green rather than amber, because it is news rather than trouble, and it can be
@@ -14,90 +15,72 @@ import { PressableAction } from '@/features/social/components/pressable-action';
  */
 export function RepeatersIntroBanner({
   theme,
-  onOpenSettings,
+  onOpen,
   onDismiss,
 }: {
   readonly theme: CryptidTheme;
-  readonly onOpenSettings: () => void;
+  readonly onOpen: () => void;
   readonly onDismiss: () => void;
 }) {
   const { chrome } = theme;
   return (
-    <View
-      accessibilityRole="summary"
+    <PressableAction
+      accessibilityHint="Shows what repeaters are."
+      accessibilityLabel="New: repeaters, servers you can host yourself."
+      accessibilityRole="button"
+      haptic="tap"
+      onPress={onOpen}
       style={[styles.banner, { backgroundColor: chrome.island, borderColor: chrome.green }]}
+      testID="repeaters-intro-open"
     >
-      <View style={styles.head}>
-        <View style={[styles.pip, { backgroundColor: chrome.green }]} />
-        <Text style={[styles.label, { color: chrome.green }]} numberOfLines={1}>
-          NEW! · REPEATERS
+      <View style={styles.copy}>
+        <View style={styles.head}>
+          <View style={[styles.pip, { backgroundColor: chrome.green }]} />
+          <Text style={[styles.label, { color: chrome.green }]} numberOfLines={1}>
+            NEW! · REPEATERS
+          </Text>
+        </View>
+        <Text style={[styles.detail, { color: chrome.ink }]} numberOfLines={2}>
+          Introducing repeaters, servers you can host yourself. Tap to see what’s new.
         </Text>
-        <Pressable
-          accessibilityLabel="Dismiss"
-          accessibilityRole="button"
-          hitSlop={12}
-          onPress={onDismiss}
-          style={styles.close}
-          testID="repeaters-intro-dismiss"
-        >
-          <Text style={[styles.closeGlyph, { color: chrome.steel }]}>✕</Text>
-        </Pressable>
       </View>
-      <Text style={[styles.title, { color: chrome.ink }]}>Host your own repeaters</Text>
-      <Text style={[styles.detail, { color: chrome.ink }]}>
-        Repeaters do what the stash did, on your own hardware and under your control. Invite friends
-        to yours, run as many as you like for a stronger mesh, or keep using the official one.
-      </Text>
-      <Text style={[styles.detail, { color: chrome.steel }]}>
-        The official repeater (formerly the stash) now lets you choose separately whether it sends
-        your location and whether it gets friends’ locations.
-      </Text>
-      <PressableAction
-        accessibilityHint="Opens Settings, Repeaters."
+      <Pressable
+        accessibilityLabel="Dismiss"
         accessibilityRole="button"
-        haptic="tap"
-        onPress={onOpenSettings}
-        style={[styles.button, { backgroundColor: chrome.green }]}
-        testID="repeaters-intro-open"
+        hitSlop={12}
+        onPress={onDismiss}
+        style={styles.close}
+        testID="repeaters-intro-dismiss"
       >
-        {/* Ink on daybreak's green: white on it is ~3.4:1, too little for 10px text. */}
-        <Text
-          style={[
-            styles.buttonLabel,
-            { color: theme.scheme === 'dark' ? chrome.panel : chrome.ink },
-          ]}
-        >
-          REPEATER SETTINGS
-        </Text>
-      </PressableAction>
-    </View>
+        <Text style={[styles.closeGlyph, { color: chrome.steel }]}>✕</Text>
+      </Pressable>
+    </PressableAction>
   );
 }
 
 const styles = StyleSheet.create({
   banner: {
+    alignItems: 'flex-start',
     borderRadius: Spacing.two,
     borderWidth: 1,
-    gap: Spacing.one,
+    flexDirection: 'row',
+    gap: Spacing.two,
     paddingLeft: Spacing.three,
     paddingRight: Spacing.two,
     paddingVertical: Spacing.two,
   },
-  head: {
-    alignItems: 'center',
-    flexDirection: 'row',
-    gap: Spacing.one,
-  },
-  pip: {
-    borderRadius: 3,
-    height: 6,
-    width: 6,
-  },
+  copy: { flex: 1, gap: Spacing.half, minWidth: 0 },
+  head: { alignItems: 'center', flexDirection: 'row', gap: Spacing.one },
+  pip: { borderRadius: 3, height: 6, width: 6 },
   label: {
-    flex: 1,
     fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 10,
     letterSpacing: 1.2,
+  },
+  detail: {
+    fontFamily: 'IBMPlexMono_400Regular',
+    fontSize: 12,
+    lineHeight: 16,
   },
   close: {
     alignItems: 'center',
@@ -105,30 +88,5 @@ const styles = StyleSheet.create({
     justifyContent: 'center',
     width: 24,
   },
-  closeGlyph: {
-    fontSize: 14,
-  },
-  title: {
-    fontFamily: 'Rajdhani_700Bold',
-    fontSize: 20,
-    lineHeight: 22,
-  },
-  detail: {
-    fontFamily: 'IBMPlexMono_400Regular',
-    fontSize: 12,
-    lineHeight: 16,
-    paddingRight: Spacing.one,
-  },
-  button: {
-    alignSelf: 'flex-start',
-    borderRadius: 6,
-    marginTop: Spacing.one,
-    paddingHorizontal: Spacing.three,
-    paddingVertical: Spacing.two,
-  },
-  buttonLabel: {
-    fontFamily: 'IBMPlexMono_500Medium',
-    fontSize: 10,
-    letterSpacing: 1.2,
-  },
+  closeGlyph: { fontSize: 14 },
 });

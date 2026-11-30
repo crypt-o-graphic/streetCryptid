@@ -11,10 +11,14 @@ import {
   useRepeatersIntro,
 } from '../../hooks/use-repeaters-intro';
 import { RepeatersIntroBanner } from '../repeaters-intro-banner';
+import { REPEATERS_INTRO_ROWS, RepeatersIntroSheet } from '../repeaters-intro-sheet';
 
 jest.mock('@/global.css', () => ({}));
 jest.mock('@/features/social/components/pressable-action', () => ({
   PressableAction: jest.requireActual('react-native').Pressable,
+}));
+jest.mock('react-native-safe-area-context', () => ({
+  useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
 jest.mock('@/features/social/net/persistence', () => ({
   createPersistentKV: () => {
@@ -73,30 +77,54 @@ describe('repeaters intro', () => {
     expect(intro?.visible).toBe(false);
   });
 
-  it('routes the close and the settings button', () => {
+  it('opens from the strip, and the cross dismisses without opening', () => {
     const onDismiss = jest.fn();
-    const onOpenSettings = jest.fn();
+    const onOpen = jest.fn();
     act(() => {
       renderer = create(
         <RepeatersIntroBanner
           theme={CryptidThemes.daybreak}
           onDismiss={onDismiss}
-          onOpenSettings={onOpenSettings}
+          onOpen={onOpen}
         />
       );
     });
     const root = renderer!.root;
-    const text = root
-      .findAllByType(Text)
-      .map((t) => t.props.children)
-      .flat()
-      .join(' ');
-    expect(text).toContain('NEW! · REPEATERS');
-    expect(text).toContain('REPEATER SETTINGS');
+    expect(textOf(root)).toContain('NEW! · REPEATERS');
 
     act(() => root.findByProps({ testID: 'repeaters-intro-dismiss' }).props.onPress());
     expect(onDismiss).toHaveBeenCalledTimes(1);
+    expect(onOpen).not.toHaveBeenCalled();
     act(() => root.findByProps({ testID: 'repeaters-intro-open' }).props.onPress());
+    expect(onOpen).toHaveBeenCalledTimes(1);
+  });
+
+  it('shows every row in the sheet, and routes NOT NOW and REPEATER SETTINGS', () => {
+    const onDismiss = jest.fn();
+    const onOpenSettings = jest.fn();
+    act(() => {
+      renderer = create(
+        <RepeatersIntroSheet visible onDismiss={onDismiss} onOpenSettings={onOpenSettings} />
+      );
+    });
+    const root = renderer!.root;
+    const text = textOf(root);
+    for (const row of REPEATERS_INTRO_ROWS) {
+      expect(text).toContain(row.title);
+      expect(text).toContain(row.text);
+    }
+
+    act(() => root.findByProps({ accessibilityLabel: 'not now' }).props.onPress());
+    expect(onDismiss).toHaveBeenCalledTimes(1);
+    act(() => root.findByProps({ testID: 'repeaters-intro-settings' }).props.onPress());
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
   });
 });
+
+function textOf(root: ReactTestRenderer['root']): string {
+  return root
+    .findAllByType(Text)
+    .map((t) => t.props.children)
+    .flat()
+    .join(' ');
+}

@@ -55,6 +55,7 @@ import {
   isPresenceStale,
 } from '@/features/social/core/presence';
 import { RepeatersIntroBanner } from '@/features/repeaters/components/repeaters-intro-banner';
+import { RepeatersIntroSheet } from '@/features/repeaters/components/repeaters-intro-sheet';
 import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
 import type { LocationFix } from '@/features/social/core/types';
@@ -90,6 +91,7 @@ export default function MapScreenBody() {
   const insets = useSafeAreaInsets();
   const router = useRouter();
   const repeatersIntro = useRepeatersIntro();
+  const [repeatersIntroOpen, setRepeatersIntroOpen] = useState(false);
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
@@ -687,14 +689,27 @@ export default function MapScreenBody() {
           <RepeatersIntroBanner
             theme={theme}
             onDismiss={repeatersIntro.dismiss}
-            onOpenSettings={() => {
-              repeatersIntro.dismiss();
+            onOpen={() => {
               closeLayers();
-              router.push('/settings/repeaters' as Href);
+              setRepeatersIntroOpen(true);
             }}
           />
         </View>
       ) : null}
+      {/* Outside the banner's condition: closing the sheet spends the banner, and the sheet must
+          still be mounted to fade out. */}
+      <RepeatersIntroSheet
+        visible={repeatersIntroOpen}
+        onDismiss={() => {
+          setRepeatersIntroOpen(false);
+          repeatersIntro.dismiss();
+        }}
+        onOpenSettings={() => {
+          setRepeatersIntroOpen(false);
+          repeatersIntro.dismiss();
+          router.push('/settings/repeaters' as Href);
+        }}
+      />
       {rail && !island.column ? controls : null}
       {island.column ? (
         <>
