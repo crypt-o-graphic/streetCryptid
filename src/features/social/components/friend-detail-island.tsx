@@ -11,6 +11,7 @@ import { CryptidAvatar } from '@/features/account/components/cryptid-avatar';
 import { useGlassAvailable } from '@/features/map/components/glass-surface';
 import type { DrawerDetent } from '@/features/map/components/map-drawer';
 import { formatColor, parseColor } from '@/features/map/theme/derive-chrome';
+import { useKnownRepeaters } from '@/features/repeaters/hooks/use-known-repeaters';
 import { useDisplayPreferences } from '@/features/settings/hooks/use-display-preferences';
 
 import {
@@ -146,12 +147,14 @@ export function FriendDetailIsland({
   const friendHandles = new Map(
     (peers ?? []).map((peer) => [peer.endpointId.trim().toLowerCase(), peer.handle])
   );
+  const repeaters = useKnownRepeaters();
   const delivery = describeDelivery({
     viaPeer: presence.viaPeer,
     author: endpointId,
     authorHandle: presence.friend.handle,
     friendHandles,
     stashEndpointId,
+    repeaters,
   });
   const warning = presenceWarning(presence);
   const subLine = [
@@ -549,7 +552,6 @@ function SignalPathRow({
           {delivery.peerId ? (
             <Text style={[styles.pathId, { color: chrome.steel }]}>{delivery.peerId}</Text>
           ) : null}
-          <Text style={[styles.pathCopy, { color: chrome.steel }]}>{delivery.detail}</Text>
         </View>
       ) : null}
     </View>
@@ -725,11 +727,6 @@ const styles = StyleSheet.create({
   pathId: {
     fontFamily: 'IBMPlexMono_400Regular',
     fontSize: 10,
-  },
-  pathCopy: {
-    fontFamily: 'IBMPlexMono_400Regular',
-    fontSize: 11,
-    lineHeight: 15,
   },
   sharing: {
     alignItems: 'center',
