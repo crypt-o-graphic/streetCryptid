@@ -61,7 +61,7 @@ jobs:
             base="$PR_BASE_SHA"
           else
             base="$(bash scripts/ci-last-green.sh "$GITHUB_REPOSITORY")"
-            printf 'Lanes chosen against the last green commit on main: `%s`\n' \
+            printf 'Lanes chosen against the last green commit on main: %s\n' \
               "${base:-none found, every lane runs}" >> "$GITHUB_STEP_SUMMARY"
           fi
           bash scripts/ci-changes.sh "$base" HEAD | tee -a "$GITHUB_OUTPUT"
