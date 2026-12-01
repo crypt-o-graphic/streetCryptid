@@ -120,6 +120,19 @@ describe('repeater installer', () => {
     }
   });
 
+  test('the Docker tab runs the published image as a repeater, on a volume', () => {
+    const start = guide.indexOf('id="os-docker"');
+    expect(start).toBeGreaterThan(0);
+    const docker = guide.slice(start, guide.indexOf('</section>', start));
+    // release-repeater-server.yml publishes this name for amd64 and arm64.
+    expect(docker).toContain('ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest');
+    // Without the data directory the image runs as the in-memory hosted stash, not a repeater;
+    // the volume must be mounted where the directory points, or the identity dies with the container.
+    expect(docker).toContain('TRAIL_STASH_DATA_DIR=/var/lib/repeater');
+    expect(docker).toContain('streetcryptid-repeater:/var/lib/repeater');
+    expect(docker).toContain('docker logs -f streetcryptid-repeater');
+  });
+
   test('the script is ASCII, so Windows PowerShell 5.1 reads it the same as pwsh', () => {
     expect(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(script)).toBe(true);
   });
