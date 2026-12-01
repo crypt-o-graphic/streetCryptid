@@ -1012,6 +1012,11 @@ void uniffi_iroh_location_fn_func_record_location_runtime(RustBuffer event, Rust
 void uniffi_iroh_location_fn_func_record_network_health(RustBuffer trigger, RustBuffer context, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_PROCESS_FOOTPRINT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_PROCESS_FOOTPRINT
+void uniffi_iroh_location_fn_func_record_process_footprint(RustBuffer sample, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_PROCESS_MEMORY
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_PROCESS_MEMORY
 void uniffi_iroh_location_fn_func_record_process_memory(RustBuffer sample, RustCallStatus *_Nonnull out_status
@@ -1416,6 +1421,12 @@ uint16_t uniffi_iroh_location_checksum_func_record_location_runtime(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_NETWORK_HEALTH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_NETWORK_HEALTH
 uint16_t uniffi_iroh_location_checksum_func_record_network_health(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_PROCESS_FOOTPRINT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_PROCESS_FOOTPRINT
+uint16_t uniffi_iroh_location_checksum_func_record_process_footprint(void
     
 );
 #endif

@@ -54,6 +54,11 @@ export class RegionRenderCache<Value> {
     return entry.value;
   }
 
+  /** Every cached value, oldest first. For `map.memory`. */
+  values(): Value[] {
+    return this.entries.map((entry) => entry.value);
+  }
+
   /** Insert `value`, returning the value it pushed out (the caller owns releasing it). */
   set(region: MapRegion, themeKey: unknown, layerKey: string, value: Value): Value | undefined {
     this.entries.push({ region, themeKey, layerKey, value });

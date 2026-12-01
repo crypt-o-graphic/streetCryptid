@@ -7,6 +7,7 @@ import { runOnUI } from 'react-native-worklets';
 
 import type { MapPalette } from '../core/types';
 import type { MapRegion } from '../engine/map-engine';
+import { imageBytes, registerMapMemory } from '../perf/map-memory';
 import {
   emitMapPerfEvent,
   isMapPerfRunEnabled,
@@ -96,6 +97,33 @@ export function useRegionBundle(
    * retired value is only released once it is neither — see the sweep below.
    */
   const retired = useRef(new Set<RegionImages>());
+  /** What is on screen and the outgoing layer, for `map.memory` (set by the sweep below). */
+  const onScreen = useRef<readonly RegionBundle[]>([]);
+  // `map.memory`: the region bitmaps this map holds, cached, retired-but-still-drawn, and shown.
+  // Distinct images only — a cached bundle is usually also the one on screen.
+  useEffect(
+    () =>
+      registerMapMemory('regions', () => {
+        const images = new Set<SkImage>();
+        const add = (value: RegionImages) => {
+          if (value.image) images.add(value.image);
+          if (value.cellImage) images.add(value.cellImage);
+        };
+        const cached = cache.values();
+        cached.forEach(add);
+        retired.current.forEach(add);
+        onScreen.current.forEach(add);
+        let bytes = 0;
+        for (const image of images) bytes += imageBytes(image);
+        return {
+          cached: cached.length,
+          retired: retired.current.size,
+          images: images.size,
+          bytes,
+        };
+      }),
+    [cache]
+  );
   const [rendered, setRendered] = useState<RegionBundle | null>(null);
   /** Bumped by every new input: work still queued for an older one drops itself. */
   const generation = useRef(0);
@@ -232,6 +260,7 @@ export function useRegionBundle(
       retired.current.delete(value);
       disposeImages(value);
     }
+    onScreen.current = [newest, previous.current].filter((b): b is RegionBundle => b !== null);
     previous.current = newest;
   }, [newest]);
 

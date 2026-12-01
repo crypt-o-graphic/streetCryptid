@@ -61,6 +61,10 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     //    `BackgroundLocationRuntime.shared`.
     _ = BackgroundLocationRuntime.shared
 
+    // 2a. Memory footprint at the moments a jetsam kill is decided (`process.footprint`): going off
+    //     screen, coming back, a memory warning. Observers only; nothing is sampled here.
+    ProcessFootprintSampler.install()
+
     // 3. Everything that depends on whether this is a background launch. See the type docs.
     IrohLaunchClassifier.begin(locationLaunch: launchOptions?[.location] != nil)
 

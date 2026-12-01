@@ -23,9 +23,11 @@ import { CryptidAccountGate } from '@/features/account/components/cryptid-accoun
 import { CryptidProfileProvider } from '@/features/account/hooks/use-cryptid-profile';
 import {
   beginTelemetryRun,
+  DEV_TELEMETRY_ENABLED,
   installConsoleTelemetryBridge,
   startUiLivenessProbe,
 } from '@/features/dev/telemetry';
+import { startMapMemoryProbe } from '@/features/map/perf/map-memory-probe';
 import { PairingOverlays } from '@/features/social/components/pairing-overlays';
 import { PermissionsGate } from '@/features/social/components/permissions-gate';
 import { LocationSharingProvider } from '@/features/social/hooks/use-location-sharing';
@@ -40,6 +42,10 @@ void beginTelemetryRun();
 // Watch whether frames are still reaching the screen, so a frozen app is distinguishable from a
 // dead one rather than both being a hole in the data.
 startUiLivenessProbe();
+// What the map and the JS heap hold when the app goes off screen, is warned, or every five minutes
+// on screen (`map.memory`), beside iOS's `process.footprint`. Only where telemetry is compiled in:
+// a stripped build would pay for the listeners and ship nothing.
+if (DEV_TELEMETRY_ENABLED) startMapMemoryProbe();
 
 SplashScreen.preventAutoHideAsync();
 

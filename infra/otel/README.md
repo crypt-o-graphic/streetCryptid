@@ -844,7 +844,7 @@ replica, recorded as `trail.refresh.native_pull` with `recovered`.
 
 A Pixel 10 was killed by the low-memory killer at 3.5 GB on 2026-10-21, and nothing in the telemetry
 said so. The platform runtime now samples its own process on the five-minute `location.runtime`
-pulse (Android only so far; `process_memory.rs`, `ProcessMemorySampler.kt`). On the map-leak fix
+pulse (Android; iOS reports `process.footprint` instead, below; `process_memory.rs`, `ProcessMemorySampler.kt`). On the map-leak fix
 the Pixel stayed under 1 GB for 36 h, but `memory.native_heap_bytes` still climbed ~5 MB/h in the
 background. The fields below exist to say whose that growth is:
 
@@ -923,6 +923,66 @@ whole life, to the ledger and `RelayTap` too.
 ```traceql
 # One phone's memory over time.
 { name = "process.memory" && resource.service.instance.id = "cd736d206b" } | select(span.memory.uptime_ms, span.memory.native_heap_bytes, span.memory.rust_live_bytes, span.memory.open_span_events, span.memory.heaviest_open_span, span.memory.graphics_bytes)
+```
+
+### iOS: `process.footprint`
+
+iOS kills a backgrounded app by its **footprint** (`phys_footprint`) against a limit it lowers off
+screen, and until 2026-12 nothing on an iPhone reported either. MetricKit only says, a day late, how
+often it happened: 84f86b144a was killed in the background for memory pressure 7-11 times a day
+from 2026-11-25 to 12-01 (`metric.bg_exit_memory_pressure`, peak 1.1-1.5 GB). On 2026-11-30 one of
+those kills, never followed by a relaunch, left her parked dot at a place she had left for a day.
+`process.memory` is at tracing's 32-field limit, so iOS reports on a span of its own
+(`ProcessFootprintSampler.swift`, `record_process_footprint`):
+
+| `memory.trigger`     | When                                                                 |
+| -------------------- | -------------------------------------------------------------------- |
+| `pulse`              | the five-minute `location.runtime` pulse, while sharing runs         |
+| `started`            | the location runtime starting                                        |
+| `background`         | the app going off screen                                             |
+| `background_settled` | 15 s later, still off screen: what going off screen gave back        |
+| `foreground`         | coming back                                                          |
+| `memory_warning`     | `didReceiveMemoryWarning`, the last word a process killed for memory |
+
+`memory.footprint_bytes` is the number jetsam uses; `memory.available_bytes`
+(`os_proc_available_memory`) is how far it is from the limit, and `memory.limit_bytes` is their
+sum. `memory.rust_live_bytes` is Rust's share of the footprint, `memory.app_state` UIKit's last
+word, `memory.footprint_peak_bytes` the process's high-water mark. Read `background` against
+`background_settled` to see what the app keeps once it is in a pocket, and a `memory_warning` with
+no later span from that `sc.run_id` as the kill.
+
+```traceql
+# One iPhone's footprint, and how close it ran to the limit.
+{ name = "process.footprint" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.available_bytes, span.memory.rust_live_bytes)
+```
+
+### Whose memory it is: `map.memory`
+
+Android's `process.memory` on cd736d206b (2026-11-29..12-01) says the footprint is the UI's, not
+Rust's: the native heap levels off at ~470 MB once the map is up with Rust at ~30 MB of it, beside
+~550 MB of graphics, while a process with no app mounted sits near 200 MB. `map.memory`
+(`src/features/map/perf/map-memory-probe.ts`) names the owners, from JS, on both platforms, at the
+same triggers as `process.footprint` (`pulse` here is five minutes while ON SCREEN only; off screen
+nothing ticks but the one settle timer):
+
+| attribute                                                                                  | what                                                              |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `map.mounted`                                                                              | cache reporters registered (0: no map mounted)                    |
+| `map.tiles.entries` / `.capacity` / `.in_flight`                                           | decoded tiles in the memory LRU (`CachedGeometrySource`)          |
+| `map.tiles.bytes`                                                                          | the buffers behind those tiles' typed arrays, each counted once   |
+| `map.regions.cached` / `.retired` / `.images`                                              | region bitmaps cached, waiting to be released, and distinct alive |
+| `map.regions.bytes`                                                                        | those bitmaps at RGBA (CPU copies; Skia's own caches are extra)   |
+| `hermes.heap_bytes` / `.allocated_bytes` / `.malloc_estimate_bytes` / `.va_bytes` / `.gcs` | the JS heap, from `HermesInternal.getInstrumentedStats`           |
+
+Caches register while mounted (`registerMapMemory`) and are summed per owner. Read
+`map.*.bytes + hermes.heap_bytes` against `process.footprint`'s `footprint_bytes` (iOS) or
+`process.memory`'s native heap and graphics (Android) at the same trigger: what the map accounts for
+is what freeing it on backgrounding would give back, and the rest is Skia's GPU resources, React
+Native and Rust. Only in builds with `EXPO_PUBLIC_DEV_TELEMETRY=1`.
+
+```traceql
+# The map's caches and the JS heap at each transition, one phone.
+{ name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
 ```
 
 ## Is the network healthy? (`net.health`)

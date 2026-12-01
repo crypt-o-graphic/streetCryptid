@@ -7131,6 +7131,129 @@ public func FfiConverterTypePeerTransportDiagnostic_lower(_ value: PeerTransport
 
 
 /**
+ * One iOS sample of what jetsam judges the process by. See [`record_process_footprint`].
+ */
+public struct ProcessFootprintSample: Equatable, Hashable {
+    /**
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
+     * `memory_warning`.
+     */
+    public var trigger: String
+    /**
+     * `active` / `inactive` / `background`, as UIKit last reported it.
+     */
+    public var appState: String?
+    /**
+     * `task_vm_info.phys_footprint`: the number jetsam compares against the limit.
+     */
+    public var footprintBytes: UInt64?
+    /**
+     * `task_vm_info.ledger_phys_footprint_peak`: the highest footprint this process has reached.
+     */
+    public var footprintPeakBytes: UInt64?
+    /**
+     * `os_proc_available_memory()`: how far the process is from its jetsam limit right now.
+     * Footprint plus this is the limit, which iOS lowers for a process in the background.
+     */
+    public var availableBytes: UInt64?
+    /**
+     * `task_vm_info.resident_size`, for comparison with Android's RSS.
+     */
+    public var residentBytes: UInt64?
+    /**
+     * Since the process started.
+     */
+    public var uptimeMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
+         * `memory_warning`.
+         */trigger: String, 
+        /**
+         * `active` / `inactive` / `background`, as UIKit last reported it.
+         */appState: String?, 
+        /**
+         * `task_vm_info.phys_footprint`: the number jetsam compares against the limit.
+         */footprintBytes: UInt64?, 
+        /**
+         * `task_vm_info.ledger_phys_footprint_peak`: the highest footprint this process has reached.
+         */footprintPeakBytes: UInt64?, 
+        /**
+         * `os_proc_available_memory()`: how far the process is from its jetsam limit right now.
+         * Footprint plus this is the limit, which iOS lowers for a process in the background.
+         */availableBytes: UInt64?, 
+        /**
+         * `task_vm_info.resident_size`, for comparison with Android's RSS.
+         */residentBytes: UInt64?, 
+        /**
+         * Since the process started.
+         */uptimeMs: UInt64?) {
+        self.trigger = trigger
+        self.appState = appState
+        self.footprintBytes = footprintBytes
+        self.footprintPeakBytes = footprintPeakBytes
+        self.availableBytes = availableBytes
+        self.residentBytes = residentBytes
+        self.uptimeMs = uptimeMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension ProcessFootprintSample: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> ProcessFootprintSample {
+        return
+            try ProcessFootprintSample(
+                trigger: FfiConverterString.read(from: &buf), 
+                appState: FfiConverterOptionString.read(from: &buf), 
+                footprintBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                footprintPeakBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                availableBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                residentBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                uptimeMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: ProcessFootprintSample, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.trigger, into: &buf)
+        FfiConverterOptionString.write(value.appState, into: &buf)
+        FfiConverterOptionUInt64.write(value.footprintBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.footprintPeakBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.availableBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.residentBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.uptimeMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProcessFootprintSample_lift(_ buf: RustBuffer) throws -> ProcessFootprintSample {
+    return try FfiConverterTypeProcessFootprintSample.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeProcessFootprintSample_lower(_ value: ProcessFootprintSample) -> RustBuffer {
+    return FfiConverterTypeProcessFootprintSample.lower(value)
+}
+
+
+/**
  * One sample. Every field is optional because each platform can read a different subset.
  */
 public struct ProcessMemorySample: Equatable, Hashable {
@@ -10949,6 +11072,24 @@ public func recordNetworkHealth(trigger: String, context: NetworkContext?)  {try
 }
 }
 /**
+ * Record one iOS footprint sample as a `process.footprint` span.
+ *
+ * ## Why a span of its own
+ * MetricKit reported iPhones killed in the background for memory pressure 7-11 times a day
+ * (84f86b144a, 2026-11-25..12-01, peak footprint 1.1-1.5 GB), and on 2026-11-30 one such kill
+ * left a parked dot at a place its owner had already left for a day. iOS never recorded
+ * [`record_process_memory`], and that span is at tracing's 32-field limit, so the numbers jetsam
+ * actually uses live here: the footprint, how far it is from the limit, and Rust's share of it.
+ * `trigger=background` against `background_settled` says what going off screen gives back, and a
+ * `memory_warning` is the last word a process killed for memory gets to say.
+ */
+public func recordProcessFootprint(sample: ProcessFootprintSample)  {try! rustCall() {
+    uniffi_iroh_location_fn_func_record_process_footprint(
+        FfiConverterTypeProcessFootprintSample_lower(sample),$0
+    )
+}
+}
+/**
  * Record one sample as a `process.memory` span. Cheap and synchronous, like `location.runtime`.
  */
 public func recordProcessMemory(sample: ProcessMemorySample)  {try! rustCall() {
@@ -11104,6 +11245,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_record_process_footprint() != 2981) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_record_process_memory() != 12906) {

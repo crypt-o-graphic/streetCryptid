@@ -180,9 +180,93 @@ pub fn record_process_memory(sample: ProcessMemorySample) {
     drop(span.entered());
 }
 
+/// One iOS sample of what jetsam judges the process by. See [`record_process_footprint`].
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct ProcessFootprintSample {
+    /// What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
+    /// `memory_warning`.
+    pub trigger: String,
+    /// `active` / `inactive` / `background`, as UIKit last reported it.
+    pub app_state: Option<String>,
+    /// `task_vm_info.phys_footprint`: the number jetsam compares against the limit.
+    pub footprint_bytes: Option<u64>,
+    /// `task_vm_info.ledger_phys_footprint_peak`: the highest footprint this process has reached.
+    pub footprint_peak_bytes: Option<u64>,
+    /// `os_proc_available_memory()`: how far the process is from its jetsam limit right now.
+    /// Footprint plus this is the limit, which iOS lowers for a process in the background.
+    pub available_bytes: Option<u64>,
+    /// `task_vm_info.resident_size`, for comparison with Android's RSS.
+    pub resident_bytes: Option<u64>,
+    /// Since the process started.
+    pub uptime_ms: Option<u64>,
+}
+
+/// Record one iOS footprint sample as a `process.footprint` span.
+///
+/// ## Why a span of its own
+/// MetricKit reported iPhones killed in the background for memory pressure 7-11 times a day
+/// (84f86b144a, 2026-11-25..12-01, peak footprint 1.1-1.5 GB), and on 2026-11-30 one such kill
+/// left a parked dot at a place its owner had already left for a day. iOS never recorded
+/// [`record_process_memory`], and that span is at tracing's 32-field limit, so the numbers jetsam
+/// actually uses live here: the footprint, how far it is from the limit, and Rust's share of it.
+/// `trigger=background` against `background_settled` says what going off screen gives back, and a
+/// `memory_warning` is the last word a process killed for memory gets to say.
+#[uniffi::export]
+pub fn record_process_footprint(sample: ProcessFootprintSample) {
+    let span = tracing::info_span!(
+        "process.footprint",
+        memory.trigger = sample.trigger.as_str(),
+        memory.app_state = tracing::field::Empty,
+        memory.footprint_bytes = tracing::field::Empty,
+        memory.footprint_peak_bytes = tracing::field::Empty,
+        memory.available_bytes = tracing::field::Empty,
+        memory.limit_bytes = tracing::field::Empty,
+        memory.resident_bytes = tracing::field::Empty,
+        memory.uptime_ms = tracing::field::Empty,
+        memory.rust_live_bytes = tracing::field::Empty,
+        memory.open_span_events = tracing::field::Empty,
+    );
+    if let Some(state) = &sample.app_state {
+        span.record("memory.app_state", state.as_str());
+    }
+    let limit = sample
+        .footprint_bytes
+        .zip(sample.available_bytes)
+        .map(|(footprint, available)| footprint.saturating_add(available));
+    let rust = crate::alloc_stats::snapshot();
+    let ledger = crate::telemetry::ledger::snapshot();
+    let u64s = [
+        ("memory.footprint_bytes", sample.footprint_bytes),
+        ("memory.footprint_peak_bytes", sample.footprint_peak_bytes),
+        ("memory.available_bytes", sample.available_bytes),
+        ("memory.limit_bytes", limit),
+        ("memory.resident_bytes", sample.resident_bytes),
+        ("memory.uptime_ms", sample.uptime_ms),
+        ("memory.rust_live_bytes", rust.map(|r| r.live_bytes)),
+        ("memory.open_span_events", Some(ledger.open_span_events)),
+    ];
+    for (field, value) in u64s {
+        if let Some(value) = value {
+            span.record(field, value);
+        }
+    }
+    drop(span.entered());
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn records_a_footprint_sample_without_panicking() {
+        record_process_footprint(ProcessFootprintSample {
+            trigger: "memory_warning".into(),
+            app_state: Some("background".into()),
+            footprint_bytes: Some(1_100_000_000),
+            available_bytes: Some(50_000_000),
+            ..Default::default()
+        });
+    }
 
     #[test]
     fn records_a_partial_sample_without_panicking() {

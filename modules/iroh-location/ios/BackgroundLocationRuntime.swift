@@ -631,6 +631,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
       detail: BootReport.detail(
         background: Self.launchedInBackground, unlock: ProtectedDataGate.takeUnlockReport(),
         armedMismatch: armedMismatch))
+    ProcessFootprintSampler.sample(trigger: "started")
   }
 
   // MARK: - Why there is no CLBackgroundActivitySession
