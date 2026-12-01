@@ -1,4 +1,10 @@
-import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  type Href,
+  useFocusEffect,
+  useIsFocused,
+  useLocalSearchParams,
+  useRouter,
+} from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
@@ -54,6 +60,8 @@ import {
   isPresenceOnline,
   isPresenceStale,
 } from '@/features/social/core/presence';
+import { RepeatersIntroSheet } from '@/features/repeaters/components/repeaters-intro-sheet';
+import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
 import type { LocationFix } from '@/features/social/core/types';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
@@ -87,6 +95,8 @@ export default function MapScreenBody() {
   const theme = useMapTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const repeatersIntro = useRepeatersIntro();
+  const focused = useIsFocused();
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
@@ -676,6 +686,21 @@ export default function MapScreenBody() {
           <SharingMutedBanner theme={theme} />
         </View>
       ) : null}
+      {/* The repeaters announcement opens by itself, once per install, on a map that is in front and
+          past startup. The muted banner goes first: this waits for as long as that applies. */}
+      <RepeatersIntroSheet
+        visible={
+          repeatersIntro.visible &&
+          focused &&
+          locationStatus !== 'starting' &&
+          locationStatus !== 'permission-denied'
+        }
+        onDismiss={repeatersIntro.dismiss}
+        onOpenSettings={() => {
+          repeatersIntro.dismiss();
+          router.push('/settings/repeaters' as Href);
+        }}
+      />
       {rail && !island.column ? controls : null}
       {island.column ? (
         <>
