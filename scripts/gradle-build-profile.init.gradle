@@ -26,7 +26,10 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
     // killer, a JVM crash) runs no listener at all, so on 2026-12-01 three failed builds left a
     // task log whose last row named nothing that failed. The difference between the two files is
     // what was in flight. scripts/build-report.sh renders it.
-    def started = new File(dir as String, 'gradle-started.tsv')
+    // Not `started`: afterTask below already has a local of that name, and Groovy refuses to
+    // compile a script that declares one twice. An init script that does not compile fails the
+    // build before any task runs, try/catch included -- which is how this went out the first time.
+    def startedFile = new File(dir as String, 'gradle-started.tsv')
     out.parentFile.mkdirs()
 
     def starts = new ConcurrentHashMap<String, Long>()
@@ -50,7 +53,7 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
       try {
         starts.put(task.path, System.nanoTime())
         synchronized (starts) {
-          started.append("${task.path}\n")
+          startedFile.append("${task.path}\n")
         }
       } catch (Throwable ignored) {
       }
