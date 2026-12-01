@@ -214,6 +214,21 @@ if [[ -s "$crate_file" ]]; then
   printf 'artifact on this run._\n\n' "$platform"
 fi
 
+# Shared by every reader of a Gradle task path: the task log, the started list and the failed tasks
+# sc_failure_collect pulled out of the daemon log. Mirrors sc_profile_task_path_ok.
+# shellcheck disable=SC2016 # awk source, expanded by awk
+ok_path_awk='
+  function ok_path(p,   n, parts, i) {
+    if (p !~ /^:/) return 0
+    n = split(substr(p, 2), parts, ":")
+    if (n < 1 || n > 8) return 0
+    for (i = 1; i <= n; i++) {
+      if (parts[i] !~ /^[A-Za-z][A-Za-z0-9_.-]{0,39}(\[[A-Za-z0-9_-]{1,20}\])?$/) return 0
+    }
+    return 1
+  }
+'
+
 gradle_file="$profile_dir/gradle-tasks.tsv"
 if [[ -s "$gradle_file" ]]; then
   # Task paths and outcomes are Gradle's, so they are held to a shape before being printed. The
@@ -224,16 +239,7 @@ if [[ -s "$gradle_file" ]]; then
   # A segment may end in one bracketed ABI, as CMake tasks do (`buildCMakeRelWithDebInfo[arm64-v8a]`);
   # rejecting those dropped every native compile from the report.
   gradle_rows="$(
-    awk -F'\t' '
-      function ok_path(p,   n, parts, i) {
-        if (p !~ /^:/) return 0
-        n = split(substr(p, 2), parts, ":")
-        if (n < 1 || n > 8) return 0
-        for (i = 1; i <= n; i++) {
-          if (parts[i] !~ /^[A-Za-z][A-Za-z0-9_.-]{0,39}(\[[A-Za-z0-9_-]{1,20}\])?$/) return 0
-        }
-        return 1
-      }
+    awk -F'\t' "$ok_path_awk"'
       ok_path($1) && $2 ~ /^[A-Z][A-Z-]{0,19}$/ && $3 ~ /^[0-9]{1,12}$/ {
         print $1 "\t" $2 "\t" $3
       }
@@ -263,6 +269,60 @@ if [[ -s "$gradle_file" ]]; then
     printf '_`FROM-CACHE` is the build cache doing its job. A large `EXECUTED` total next to a hit '
     printf 'on the Gradle cache means the tasks are not cacheable, not that the cache is cold._\n\n'
   fi
+fi
+
+# --- Why the build stopped ----------------------------------------------------
+#
+# Written by sc_failure_collect only when the build failed, plus the tasks Gradle started and never
+# finished, which is what a killed daemon leaves behind. Every word is re-checked here: signals
+# against the collector's closed vocabulary, task paths against the same shape as the task log.
+failure_rows="$(sanitize "$profile_dir/failure.tsv" "$SC_FAILURE_VALUE_RE")"
+failed_task_rows=''
+if [[ -s "$profile_dir/gradle-failed.tsv" ]]; then
+  failed_task_rows="$(awk "$ok_path_awk"'NF == 1 && ok_path($1) { print $1 }' \
+    "$profile_dir/gradle-failed.tsv" | sort -u)"
+fi
+unfinished_rows=''
+if [[ -s "$profile_dir/gradle-started.tsv" ]]; then
+  # A started task with no row in the (validated) task log never reached afterTask.
+  unfinished_rows="$(
+    {
+      printf '%s\n' "$gradle_rows" | awk -F'\t' 'NF == 3 { print "done\t" $1 }'
+      awk "$ok_path_awk"'NF == 1 && ok_path($1) { print "started\t" $1 }' \
+        "$profile_dir/gradle-started.tsv"
+    } | awk -F'\t' '
+      $1 == "done" { done[$2] = 1; next }
+      $1 == "started" && !($2 in seen) { seen[$2] = 1; order[++n] = $2 }
+      END { for (i = 1; i <= n; i++) if (!(order[i] in done)) print order[i] }
+    '
+  )"
+fi
+if [[ -n "$failure_rows" || -n "$failed_task_rows" || -n "$unfinished_rows" ]]; then
+  printf '### Why the build stopped\n\n'
+  if [[ -n "$failure_rows" ]]; then
+    printf '| Signal | Value |\n|---|---|\n'
+    while IFS=$'\t' read -r key value; do
+      printf '| `%s` | `%s` |\n' "$key" "$value"
+    done <<< "$failure_rows"
+    printf '\n'
+  fi
+  if [[ -n "$failed_task_rows" ]]; then
+    printf 'Gradle reported these tasks as failed:\n\n'
+    while IFS= read -r task; do
+      printf -- '- `%s`\n' "$task"
+    done <<< "$failed_task_rows"
+    printf '\n'
+  fi
+  if [[ -n "$unfinished_rows" ]]; then
+    printf 'Started and never finished (running when the build ended):\n\n'
+    printf '%s\n' "$unfinished_rows" | awk 'NR <= 20' | while IFS= read -r task; do
+      printf -- '- `%s`\n' "$task"
+    done
+    printf '\n'
+  fi
+  printf '_`kernel_oom_kills` above zero means the runner ran out of memory and the kernel killed '
+  printf '`oom_killed`. Unfinished tasks with no failed task usually mean the Gradle daemon itself '
+  printf 'died._\n\n'
 fi
 
 # Xcode's own per-phase timing, from `-showBuildTimingSummary` (injected through GYM_XCARGS,
@@ -357,6 +417,15 @@ if [[ -n "${SC_PROFILE_BUNDLE_DIR:-}" ]]; then
     fi
     if [[ -n "$sample_rows" ]]; then
       printf '%s\n' "$sample_rows" > "$SC_PROFILE_BUNDLE_DIR/sampled-tools.tsv"
+    fi
+    if [[ -n "$failure_rows" ]]; then
+      printf '%s\n' "$failure_rows" > "$SC_PROFILE_BUNDLE_DIR/failure.tsv"
+    fi
+    if [[ -n "$failed_task_rows" ]]; then
+      printf '%s\n' "$failed_task_rows" > "$SC_PROFILE_BUNDLE_DIR/gradle-failed.tsv"
+    fi
+    if [[ -n "$unfinished_rows" ]]; then
+      printf '%s\n' "$unfinished_rows" > "$SC_PROFILE_BUNDLE_DIR/gradle-unfinished.tsv"
     fi
   fi
 fi

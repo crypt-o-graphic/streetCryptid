@@ -386,6 +386,30 @@ jobs:
           bash scripts/test-eas-ci-log-isolation.sh
           bash scripts/test-build-profile-isolation.sh
 
+      # On 2026-12-01 three arm64-only builds in a row died mid-Gradle with several tasks started
+      # and none finished, which is how a killed daemon looks. The 30 s resource lines never caught
+      # memory low, but they cannot see a peak between samples, and the image's own 3 GB of swap is
+      # little room for one: Gradle's 5 GB heap, the Kotlin daemon, Metro, Hermes and four compilers
+      # share a 16 GB runner. The release build has added swap since 2026-11-15 for the same reason.
+      # If the failures continue with swap in place, the "Why the build stopped" section of
+      # the build profile (scripts/build-profile.sh, sc_failure_collect) says what memory had to do
+      # with it.
+      - name: Add swap for the native build
+        run: |
+          set -euo pipefail
+          # ubuntu-24.04 images from 2026-11 have no separate /mnt disk; fall back to the root disk.
+          swap_dir=/
+          if mountpoint -q /mnt; then
+            swap_dir=/mnt
+          fi
+          swap_file="${swap_dir%/}/sc-build.swap"
+          sudo fallocate -l 8G "$swap_file"
+          sudo chmod 600 "$swap_file"
+          sudo mkswap "$swap_file" > /dev/null
+          sudo swapon "$swap_file"
+          swapon --show
+          free -m
+
       # `eas build --local` invokes Gradle itself, so there is no command line of ours to add
       # --profile to. Gradle applies every *.gradle in ~/.gradle/init.d automatically, which is the
       # one hook available. The script no-ops unless SC_GRADLE_PROFILE is set.

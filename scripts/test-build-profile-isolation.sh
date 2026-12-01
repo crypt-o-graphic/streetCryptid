@@ -302,6 +302,69 @@ EOF
 awk 'BEGIN { for (i = 1; i <= 5000; i++) printf "FillerPhase%05d (2 tasks) | 0.%03d seconds\n", i, i % 1000 }' \
   >> "$test_root/xcode-buildlog/streetCryptid-streetCryptid.log"
 
+# Gradle's FAILED outcome, and the tasks it started: one finished, one never did, one hostile.
+printf ':app:packageRelease\tFAILED\t900\n' >> "$SC_BUILD_PROFILE_DIR/gradle-tasks.tsv"
+{
+  printf ':app:compileReleaseKotlin\n'
+  printf ':react-native-reanimated:buildCMakeRelWithDebInfo[arm64-v8a]\n'
+  printf ':app:%s\n' "$sentinel"
+  printf '::error::%s\n' "$sentinel"
+} > "$SC_BUILD_PROFILE_DIR/gradle-started.tsv"
+
+# --- 3c. Why a failed build stopped ---------------------------------------------
+#
+# sc_failure_collect reads two things that can hold anything: the kernel's ring buffer (process
+# names) and the Gradle daemon's log (the whole build's output, signing included). Both are faked
+# with the sentinel all over them, and only the collector's own words and a shape-checked task path
+# may come out -- on stderr, which is the failed step's public log, and in the files it writes.
+cat > "$test_root/bin/sudo" << EOF
+#!/usr/bin/env bash
+cat <<'DMESG'
+[ 812.1] Out of memory: Killed process 4242 (java) total-vm:9000000kB
+[ 813.5] Out of memory: Killed process 77 ($sentinel) total-vm:1kB
+[ 814.0] Killed process 78 (::error::spoofed) total-vm:1kB
+DMESG
+EOF
+chmod 700 "$test_root/bin/sudo"
+
+export GRADLE_USER_HOME="$test_root/gradle-home"
+mkdir -p "$GRADLE_USER_HOME/daemon/9.1"
+sc_failure_begin
+# -newer is strict, and a fast machine writes the log within the marker's timestamp.
+touch -t 202001010000 "$(sc_failure_marker)"
+cat > "$GRADLE_USER_HOME/daemon/9.1/daemon-4242.out.log" << EOF
+signingConfig storePassword=$sentinel keyAlias=$sentinel
+::error::$sentinel
+Expiring Daemon because JVM heap space is exhausted
+Execution failed for task ':app:buildCMakeRelWithDebInfo[arm64-v8a]'.
+Execution failed for task ':app:x; echo $sentinel'.
+Execution failed for task '$sentinel'.
+EOF
+failure_err="$test_root/failure.err"
+sc_failure_collect 2> "$failure_err"
+
+grep -Fq "$sentinel" "$failure_err" && fail "the failure collector printed the sentinel to the step log"
+grep -q '::error::' "$failure_err" && fail "the failure collector could forge a workflow command"
+grep -Fq "$sentinel" "$(sc_failure_file)" "$(sc_failure_tasks_file)" &&
+  fail "the failure collector wrote the sentinel to its files"
+grep -q '^build stopped: gradle_signal=heap-exhausted$' "$failure_err" ||
+  fail "the failure collector missed the Gradle heap signal — the assertions above proved nothing"
+grep -Fq 'build stopped: failed_task=:app:buildCMakeRelWithDebInfo[arm64-v8a]' "$failure_err" ||
+  fail "the failure collector missed the failed task"
+grep -q '^build stopped: oom_killed=gradle$' "$failure_err" ||
+  fail "the failure collector missed the OOM-killed JVM"
+grep -q '^build stopped: oom_killed=other$' "$failure_err" ||
+  fail "an unrecognized OOM-killed process was not reported as other"
+grep -q '^build stopped: gradle_daemon_logs=1$' "$failure_err" ||
+  fail "the failure collector did not count the daemon log it read"
+unset GRADLE_USER_HOME
+
+# ...and the renderer must not trust the collector either.
+printf 'gradle_signal\t%s\n' "$sentinel" >> "$(sc_failure_file)"
+printf '%s\tjava-oom\n' "$sentinel" >> "$(sc_failure_file)"
+printf ':app:%s\n' "$sentinel" >> "$(sc_failure_tasks_file)"
+printf '::error::%s\n' "$sentinel" >> "$(sc_failure_tasks_file)"
+
 report="$test_root/report.md"
 report_err="$test_root/report.err"
 SC_BUILD_SECONDS=1277 \
@@ -343,6 +406,17 @@ grep -q '21m 17s' "$report" || fail "the report did not format the build duratio
 grep -q 'iroh' "$report" || fail "the report lost the cargo timings"
 grep -q 'FROM-CACHE' "$report" || fail "the report lost the Gradle task outcomes"
 grep -q 'compileReleaseKotlin' "$report" || fail "the report lost the slowest Gradle task"
+
+# ...and why the build stopped.
+grep -q 'Why the build stopped' "$report" || fail "the report lost the failure section"
+grep -q 'heap-exhausted' "$report" || fail "the report lost the Gradle heap signal"
+grep -Fq ':app:buildCMakeRelWithDebInfo[arm64-v8a]' "$report" || fail "the report lost the failed task"
+grep -Fq ':react-native-reanimated:buildCMakeRelWithDebInfo[arm64-v8a]' "$report" ||
+  fail "the report lost the task that started and never finished"
+grep -q '`FAILED`' "$report" || fail "the report lost the FAILED task outcome"
+unfinished_section="$(awk '/never finished/ { on = 1 } on' "$report")"
+grep -q 'compileReleaseKotlin' <<< "$unfinished_section" &&
+  fail "a task that finished was listed as unfinished"
 
 # --- 4. The iOS report, where Xcode's build log is read ----------------------
 
@@ -389,7 +463,8 @@ if grep -rFq "$sentinel" "$bundle" 2> /dev/null; then
 fi
 [[ -f "$bundle/cargo-timing.html" ]] &&
   fail "raw cargo output was copied into the uploaded bundle"
-for expected in phases.tsv crates.tsv gradle-tasks.tsv xcode-phases.tsv; do
+for expected in phases.tsv crates.tsv gradle-tasks.tsv xcode-phases.tsv failure.tsv \
+  gradle-failed.tsv gradle-unfinished.tsv; do
   [[ -s "$bundle/$expected" ]] ||
     fail "the bundle is missing $expected — the assertions above proved nothing"
 done

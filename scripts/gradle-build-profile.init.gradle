@@ -21,6 +21,12 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
     def home = System.getProperty('user.home')
     def dir = System.getenv('SC_BUILD_PROFILE_DIR') ?: "${home}/.cache/streetcryptid/build-profile"
     def out = new File(dir as String, 'gradle-tasks.tsv')
+    // Every task that STARTED, by path. A task that started and never reached afterTask is one
+    // that was running when the build died: a Gradle daemon that is killed (the kernel's OOM
+    // killer, a JVM crash) runs no listener at all, so on 2026-12-01 three failed builds left a
+    // task log whose last row named nothing that failed. The difference between the two files is
+    // what was in flight. scripts/build-report.sh renders it.
+    def started = new File(dir as String, 'gradle-started.tsv')
     out.parentFile.mkdirs()
 
     def starts = new ConcurrentHashMap<String, Long>()
@@ -43,6 +49,9 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
     gradle.taskGraph.beforeTask { task ->
       try {
         starts.put(task.path, System.nanoTime())
+        synchronized (starts) {
+          started.append("${task.path}\n")
+        }
       } catch (Throwable ignored) {
       }
     }
@@ -62,7 +71,11 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
         // fallback -- losing the distinction is acceptable, throwing is not.
         def outcome = 'EXECUTED'
         def state = task.state
-        if (state.skipped) {
+        if (state.failure != null) {
+          // A task that threw. Only the path and this word are recorded, never the failure's
+          // message: it is Gradle's output, and this pipeline publishes none of that.
+          outcome = 'FAILED'
+        } else if (state.skipped) {
           outcome = 'SKIPPED'
           try {
             def message = state.skipMessage
