@@ -21,7 +21,12 @@ workspace-wide build unify across all of it. `just server::<recipe>` wraps these
 - `cargo test -p trail-stash --features otel` — `live` + developer telemetry (also runs the live
   two-node integration test).
 - The Docker image (`Dockerfile`, built from the repository root) ships `--features live,otel`
-  under the workspace's `server-release` profile.
+  under the workspace's `server-release` profile. It is published as
+  `ghcr.io/crypt-o-graphic/streetcryptid-repeater` for amd64 and arm64 (each built on its own
+  native runner, never QEMU), with every tag mirrored to `trail-stash`, which production and the
+  chart's default still pull. `TRAIL_STASH_DATA_DIR` is what makes it a repeater, so it must never
+  be set in the image. The Docker repeater's user guide is the Docker tab of
+  `website/site/repeater/`; change it with the image.
 
 ## Releases
 

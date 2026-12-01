@@ -2493,7 +2493,10 @@ async fn the_app_limits_ride_on_every_envelope() {
         .heartbeat(Motion::Unknown, healthy_battery(), INTERVAL, now + INTERVAL)
         .await
         .unwrap();
-    engine.publish_introduction(now + INTERVAL + 1).await.unwrap();
+    engine
+        .publish_introduction(now + INTERVAL + 1)
+        .await
+        .unwrap();
     let want = Some(iroh_location::LIMIT_FOREGROUND_ONLY);
     assert_eq!(*h.sink.limits.lock().unwrap(), vec![want, want, want]);
 }
@@ -2510,11 +2513,21 @@ async fn a_low_battery_warns_before_the_hard_stop() {
         .await
         .unwrap();
     engine
-        .heartbeat(Motion::Unknown, battery_at(0.12, true), INTERVAL, now + INTERVAL)
+        .heartbeat(
+            Motion::Unknown,
+            battery_at(0.12, true),
+            INTERVAL,
+            now + INTERVAL,
+        )
         .await
         .unwrap();
     let suspended = engine
-        .heartbeat(Motion::Unknown, battery_at(0.03, false), INTERVAL, now + 2 * INTERVAL)
+        .heartbeat(
+            Motion::Unknown,
+            battery_at(0.03, false),
+            INTERVAL,
+            now + 2 * INTERVAL,
+        )
         .await
         .unwrap();
     assert!(suspended.suspended);

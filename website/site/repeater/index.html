@@ -73,7 +73,7 @@
         </p>
 
         <section class="sheet-card">
-          <div class="tabs" role="tablist" aria-label="Operating system" data-tabs="os">
+          <div class="tabs" role="tablist" aria-label="Platform" data-tabs="os">
             <button role="tab" type="button" id="tab-windows" aria-controls="os-windows">
               Windows<span class="here" hidden>This computer</span>
             </button>
@@ -82,6 +82,9 @@
             </button>
             <button role="tab" type="button" id="tab-linux" aria-controls="os-linux">
               Linux<span class="here" hidden>This computer</span>
+            </button>
+            <button role="tab" type="button" id="tab-docker" aria-controls="os-docker">
+              Docker
             </button>
           </div>
 
@@ -336,6 +339,94 @@
               </li>
             </ol>
           </div>
+
+          <!-- ── Docker ──────────────────────────────────────────────────────── -->
+          <div class="panel" role="tabpanel" id="os-docker" aria-labelledby="tab-docker">
+            <ol class="steps">
+              <li>
+                <h2>Run it</h2>
+                <p>
+                  Needs Docker on 64-bit Linux, x86_64 or arm64: a server, a NAS, a Raspberry Pi 4
+                  or 5, or Docker Desktop. Name it something your friends will recognise.
+                </p>
+                <div class="cmd">
+                  <code
+                    >docker run -d --name streetcryptid-repeater --restart unless-stopped -e
+                    TRAIL_STASH_DATA_DIR=/var/lib/repeater -e TRAIL_STASH_NAME="My repeater" -v
+                    streetcryptid-repeater:/var/lib/repeater
+                    ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest</code
+                  >
+                  <button class="copy" type="button" aria-live="polite">Copy</button>
+                </div>
+                <p class="caveat">
+                  <strong>The volume is the repeater.</strong> It holds its identity and who it
+                  carries. Delete it and friends have to be offered a new one.
+                </p>
+              </li>
+
+              <li>
+                <h2>Claim it</h2>
+                <div class="cmd">
+                  <code>docker logs -f streetcryptid-repeater</code>
+                  <button class="copy" type="button" aria-live="polite">Copy</button>
+                </div>
+                <ul class="options">
+                  <li>
+                    Point your phone's camera at the code in the log and open the link in
+                    streetCryptid.
+                  </li>
+                  <li>
+                    Leave <strong>Carry my location</strong> on. Turn on
+                    <strong>Open to anyone</strong> only if anyone should be able to ask it to carry
+                    their location.
+                  </li>
+                  <li>Tap <strong>CLAIM</strong>, then stop following the log with Ctrl-C.</li>
+                </ul>
+                <p class="footnote">
+                  The code works once and changes every 30 minutes. Don't share a screenshot of it
+                  or paste it into a log anyone else can read.
+                </p>
+              </li>
+
+              <li>
+                <h2>Keep it up to date</h2>
+                <p>
+                  Pull the new image, then replace the container with the same command as above:
+                </p>
+                <div class="cmd">
+                  <code
+                    >docker pull ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest &amp;&amp;
+                    docker rm -f streetcryptid-repeater</code
+                  >
+                  <button class="copy" type="button" aria-live="polite">Copy</button>
+                </div>
+                <ul class="options">
+                  <li>
+                    The volume keeps its identity, claim and grants across updates. Use a version
+                    tag such as <code>:0.11</code> instead of <code>:latest</code> to update only
+                    when you choose.
+                  </li>
+                  <li>
+                    No ports need opening. On a Linux host, <code>--network host</code> lets phones
+                    on the same network connect directly instead of through a relay.
+                  </li>
+                  <li>
+                    To give it to someone else, stop it and run the same image with
+                    <code>release</code> at the end, keeping the volume and
+                    <code>TRAIL_STASH_DATA_DIR</code>. The next start shows a new code.
+                  </li>
+                </ul>
+              </li>
+
+              <li>
+                <h2>Offer it to friends</h2>
+                <p>
+                  When you pair with someone, tap <strong>MY REPEATERS</strong> and pick this one.
+                  They choose whether to use it.
+                </p>
+              </li>
+            </ol>
+          </div>
           <details>
             <summary>Custom relays and diagnostics collector</summary>
             <p>
@@ -354,6 +445,16 @@
                 >configuration guide</a
               >
               for its format. Never put access keys in shell history or screenshots.
+            </p>
+            <p>
+              In Docker, set <code>TRAIL_STASH_RELAY_URLS</code> to comma-separated relay URLs and
+              <code>TRAIL_STASH_RELAY_TOKEN</code> to their access key, and
+              <code>OTEL_EXPORTER_OTLP_ENDPOINT</code> for a collector. Pass keys with
+              <code>--env-file</code>, not on the command line. See the
+              <a
+                href="https://github.com/crypt-o-graphic/streetCryptid/blob/main/repeater/server/README.md#run-a-repeater-in-docker"
+                >Docker guide</a
+              >.
             </p>
             <p>
               The collector URL is an OTLP HTTP base URL. Send diagnostics remains a separate
