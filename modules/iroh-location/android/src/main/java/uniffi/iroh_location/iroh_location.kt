@@ -733,6 +733,8 @@ external fun uniffi_iroh_location_checksum_func_record_location_runtime(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_network_health(
 ): Int
+external fun uniffi_iroh_location_checksum_func_record_process_footprint(
+): Int
 external fun uniffi_iroh_location_checksum_func_record_process_memory(
 ): Int
 external fun uniffi_iroh_location_checksum_func_configure_telemetry(
@@ -1279,6 +1281,8 @@ external fun uniffi_iroh_location_fn_func_record_location_runtime(`event`: RustB
 ): Unit
 external fun uniffi_iroh_location_fn_func_record_network_health(`trigger`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+external fun uniffi_iroh_location_fn_func_record_process_footprint(`sample`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 external fun uniffi_iroh_location_fn_func_record_process_memory(`sample`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 external fun uniffi_iroh_location_fn_func_configure_telemetry(`endpoint`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1466,6 +1470,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_record_process_footprint() != 2981) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_record_process_memory() != 12906) {
@@ -9215,6 +9222,95 @@ public object FfiConverterTypePeerTransportDiagnostic: FfiConverterRustBuffer<Pe
 
 
 /**
+ * One iOS sample of what jetsam judges the process by. See [`record_process_footprint`].
+ */
+data class ProcessFootprintSample (
+    /**
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
+     * `memory_warning`.
+     */
+    var `trigger`: kotlin.String
+    , 
+    /**
+     * `active` / `inactive` / `background`, as UIKit last reported it.
+     */
+    var `appState`: kotlin.String?
+    , 
+    /**
+     * `task_vm_info.phys_footprint`: the number jetsam compares against the limit.
+     */
+    var `footprintBytes`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.ledger_phys_footprint_peak`: the highest footprint this process has reached.
+     */
+    var `footprintPeakBytes`: kotlin.ULong?
+    , 
+    /**
+     * `os_proc_available_memory()`: how far the process is from its jetsam limit right now.
+     * Footprint plus this is the limit, which iOS lowers for a process in the background.
+     */
+    var `availableBytes`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.resident_size`, for comparison with Android's RSS.
+     */
+    var `residentBytes`: kotlin.ULong?
+    , 
+    /**
+     * Since the process started.
+     */
+    var `uptimeMs`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<ProcessFootprintSample> {
+    override fun read(buf: ByteBuffer): ProcessFootprintSample {
+        return ProcessFootprintSample(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: ProcessFootprintSample) = (
+            FfiConverterString.allocationSize(value.`trigger`) +
+            FfiConverterOptionalString.allocationSize(value.`appState`) +
+            FfiConverterOptionalULong.allocationSize(value.`footprintBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`footprintPeakBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`availableBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`residentBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`uptimeMs`)
+    )
+
+    override fun write(value: ProcessFootprintSample, buf: ByteBuffer) {
+            FfiConverterString.write(value.`trigger`, buf)
+            FfiConverterOptionalString.write(value.`appState`, buf)
+            FfiConverterOptionalULong.write(value.`footprintBytes`, buf)
+            FfiConverterOptionalULong.write(value.`footprintPeakBytes`, buf)
+            FfiConverterOptionalULong.write(value.`availableBytes`, buf)
+            FfiConverterOptionalULong.write(value.`residentBytes`, buf)
+            FfiConverterOptionalULong.write(value.`uptimeMs`, buf)
+    }
+}
+
+
+
+/**
  * One sample. Every field is optional because each platform can read a different subset.
  */
 data class ProcessMemorySample (
@@ -12417,6 +12513,27 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
     UniffiLib.uniffi_iroh_location_fn_func_record_network_health(
     
         FfiConverterString.lower(`trigger`),FfiConverterOptionalTypeNetworkContext.lower(`context`),_status)
+}
+    
+    
+
+        /**
+         * Record one iOS footprint sample as a `process.footprint` span.
+         *
+         * ## Why a span of its own
+         * MetricKit reported iPhones killed in the background for memory pressure 7-11 times a day
+         * (84f86b144a, 2026-11-25..12-01, peak footprint 1.1-1.5 GB), and on 2026-11-30 one such kill
+         * left a parked dot at a place its owner had already left for a day. iOS never recorded
+         * [`record_process_memory`], and that span is at tracing's 32-field limit, so the numbers jetsam
+         * actually uses live here: the footprint, how far it is from the limit, and Rust's share of it.
+         * `trigger=background` against `background_settled` says what going off screen gives back, and a
+         * `memory_warning` is the last word a process killed for memory gets to say.
+         */ fun `recordProcessFootprint`(`sample`: ProcessFootprintSample)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_record_process_footprint(
+    
+        FfiConverterTypeProcessFootprintSample.lower(`sample`),_status)
 }
     
     
