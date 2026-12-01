@@ -101,7 +101,9 @@ export function RepeatersIntroSheet({
                       style={styles.cta}
                       testID="repeaters-intro-friends"
                     >
-                      <Text style={[styles.ctaLabel, { color: chrome.green }]}>{row.cta} →</Text>
+                      <Text
+                        style={[styles.ctaLabel, { color: chrome.green }]}
+                      >{`${row.cta}\u00a0→`}</Text>
                     </Pressable>
                   ) : null}
                 </View>
