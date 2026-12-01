@@ -1,3 +1,4 @@
+import { SymbolView, type SymbolViewProps } from 'expo-symbols';
 import { Modal, Pressable, StyleSheet, Text, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
@@ -16,17 +17,21 @@ export const REPEATERS_INTRO_ROWS: readonly {
   readonly title: string;
   readonly text: string;
   readonly cta?: string;
+  readonly icon: SymbolViewProps['name'];
 }[] = [
   {
     title: 'Your hardware, your control',
+    icon: { ios: 'desktopcomputer', android: 'computer', web: 'computer' },
     text: 'A repeater does what the stash does, on a computer you run. Run as many as you want.',
   },
   {
     title: 'Go serverless',
+    icon: { ios: 'icloud.slash', android: 'cloud_off', web: 'cloud_off' },
     text: 'Choose how you use the official repeater. Sending and receiving toggles are now in settings.',
   },
   {
     title: 'Open to your friends',
+    icon: { ios: 'person.2', android: 'group', web: 'group' },
     text: 'Invite friends to use your repeaters too.',
     // Friends' offers are listed under Offered in Settings → Repeaters.
     cta: 'See if any of your friends have one set up',
@@ -76,7 +81,14 @@ export function RepeatersIntroSheet({
                   i > 0 && { borderTopColor: chrome.hairline, borderTopWidth: 1 },
                 ]}
               >
-                <Text style={[styles.mark, { color: chrome.green }]}>+</Text>
+                <View style={styles.icon}>
+                  <SymbolView
+                    accessible={false}
+                    name={row.icon}
+                    size={18}
+                    tintColor={chrome.green}
+                  />
+                </View>
                 <View style={styles.rowCopy}>
                   <Text style={[styles.rowTitle, { color: chrome.ink }]}>{row.title}</Text>
                   <Text style={[styles.rowText, { color: chrome.steel }]}>{row.text}</Text>
@@ -122,15 +134,10 @@ const styles = StyleSheet.create({
   },
   row: {
     flexDirection: 'row',
-    gap: Spacing.two,
+    gap: Spacing.two + Spacing.one,
     paddingVertical: Spacing.two,
   },
-  mark: {
-    fontFamily: 'IBMPlexMono_500Medium',
-    fontSize: 14,
-    lineHeight: 18,
-    width: 12,
-  },
+  icon: { alignItems: 'center', paddingTop: 1, width: 22 },
   rowCopy: { flex: 1, gap: 2, minWidth: 0 },
   rowTitle: {
     fontFamily: 'IBMPlexMono_500Medium',
