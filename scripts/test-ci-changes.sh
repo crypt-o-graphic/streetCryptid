@@ -85,5 +85,29 @@ expect "push diffs from before" "$(lanes true false false)" "$(run "$base" "$mai
 expect "new branch" "$(lanes true true true true true true true true true)" "$(run 0000000000000000000000000000000000000000 topic)"
 expect "empty base" "$(lanes true true true true true true true true true)" "$(run '' topic)"
 expect "unknown base" "$(lanes true true true true true true true true true)" "$(run 1234567890abcdef1234567890abcdef12345678 topic)"
+expect "the last-green script is the gate too" "$(lanes true true true true true true true true true)" \
+  "$(paths scripts/ci-last-green.sh)"
+
+# Two merges a minute apart: the app merge's run is cancelled, so the repeater merge's run must
+# choose its lanes from the last GREEN commit, which brings the untested app change back in.
+green="$(scripts/ci-last-green.sh --candidates < /dev/null)"
+expect "no green run" "" "$green"
+git -C "$work" checkout --quiet "$main"
+echo d > "$work/src/d.ts"
+git -C "$work" add -A && git -C "$work" commit --quiet -m "app merge (run cancelled)"
+app_merge="$(git -C "$work" rev-parse HEAD)"
+mkdir -p "$work/repeater/server"
+echo e > "$work/repeater/server/e.rs"
+git -C "$work" add -A && git -C "$work" commit --quiet -m "repeater merge"
+last_green() { (cd "$work" && bash "$repo_root/scripts/ci-last-green.sh" --candidates); }
+# Newest first, as the API lists them: a run on a commit main never reached (a force push), a
+# malformed value, then the last green run on main. Only the last is a base.
+green="$(printf '%s\n' 1234567890abcdef1234567890abcdef12345678 'not a sha' "$main" | last_green)"
+expect "last green skips what is not behind HEAD" "$main" "$green"
+expect "superseded push is back in range" "$(lanes true true false false false false)" "$(run "$green" HEAD)"
+expect "diffing from before would have skipped the app" "$(lanes false true false false false false)" \
+  "$(run "$app_merge" HEAD)"
+expect "nothing green means every lane" "$(lanes true true true true true true true true true)" \
+  "$(run "$(printf '' | last_green)" HEAD)"
 
 echo "CI lane selection resolved every scenario."
