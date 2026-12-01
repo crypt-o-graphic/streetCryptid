@@ -88,12 +88,15 @@ describe('repeaters intro', () => {
     for (const row of REPEATERS_INTRO_ROWS) {
       expect(text).toContain(row.title);
       expect(text).toContain(row.text);
+      if (row.cta) expect(text).toContain(row.cta);
     }
 
     act(() => root.findByProps({ accessibilityLabel: 'not now' }).props.onPress());
     expect(onDismiss).toHaveBeenCalledTimes(1);
     act(() => root.findByProps({ testID: 'repeaters-intro-settings' }).props.onPress());
     expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    act(() => root.findByProps({ testID: 'repeaters-intro-friends' }).props.onPress());
+    expect(onOpenSettings).toHaveBeenCalledTimes(2);
   });
 });
 

@@ -11,19 +11,25 @@ import {
   useRepeaterChrome,
 } from './repeater-chrome';
 
-/** What the announcement says, one row each. */
-export const REPEATERS_INTRO_ROWS: readonly { readonly title: string; readonly text: string }[] = [
+/** What the announcement says, one row each. A row with a `cta` ends in a link to settings. */
+export const REPEATERS_INTRO_ROWS: readonly {
+  readonly title: string;
+  readonly text: string;
+  readonly cta?: string;
+}[] = [
   {
     title: 'Your hardware, your control',
     text: 'A repeater does what the stash does, on a computer you run. Run as many as you want.',
   },
   {
-    title: 'Open to your friends',
-    text: 'Invite friends to use your repeaters too.',
+    title: 'Go serverless',
+    text: 'Choose how you use the official repeater. Sending and receiving toggles are now in settings.',
   },
   {
-    title: 'The official repeater, your way',
-    text: 'Formerly the stash. Choose whether it sends your location and whether it gets friends’ locations.',
+    title: 'Open to your friends',
+    text: 'Invite friends to use your repeaters too.',
+    // Friends' offers are listed under Offered in Settings → Repeaters.
+    cta: 'See if any of your friends have one set up',
   },
 ];
 
@@ -74,6 +80,18 @@ export function RepeatersIntroSheet({
                 <View style={styles.rowCopy}>
                   <Text style={[styles.rowTitle, { color: chrome.ink }]}>{row.title}</Text>
                   <Text style={[styles.rowText, { color: chrome.steel }]}>{row.text}</Text>
+                  {row.cta ? (
+                    <Pressable
+                      accessibilityHint="Opens Settings, Repeaters, where friends' offers are listed."
+                      accessibilityRole="link"
+                      hitSlop={8}
+                      onPress={onOpenSettings}
+                      style={styles.cta}
+                      testID="repeaters-intro-friends"
+                    >
+                      <Text style={[styles.ctaLabel, { color: chrome.green }]}>{row.cta} →</Text>
+                    </Pressable>
+                  ) : null}
                 </View>
               </View>
             ))}
@@ -121,6 +139,12 @@ const styles = StyleSheet.create({
   },
   rowText: {
     fontFamily: 'IBMPlexMono_400Regular',
+    fontSize: 11,
+    lineHeight: 15,
+  },
+  cta: { alignSelf: 'flex-start', marginTop: Spacing.one },
+  ctaLabel: {
+    fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 11,
     lineHeight: 15,
   },
