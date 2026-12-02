@@ -34,6 +34,53 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
 
     def starts = new ConcurrentHashMap<String, Long>()
 
+    // Why a task threw, as the CLASS of each exception in its cause chain -- never a message. On
+    // 2026-12-01 every Android build began failing in `:react-native-screens:generateReleaseLintModel`
+    // on a tree that had passed an hour earlier, and the task log could say only FAILED.
+    // A class name is the JVM's, not the build's: only classes from the runtimes and tools that
+    // build us are named (java.*, kotlin.*, org.gradle.*, com.android.* ...), as lowercase package
+    // segments of at most 24 characters and a class of at most 48 -- the same reasoning as the task
+    // path shape: generous for any real class, too tight for a credential. Anything else -- a class
+    // compiled from a build script, say -- is `other`.
+    // scripts/build-report.sh holds every row to the same rule again.
+    def causesFile = new File(dir as String, 'gradle-causes.tsv')
+    def namedClass = ~/^(java|javax|jdk|sun|kotlin|kotlinx|groovy|org\.gradle|org\.jetbrains\.kotlin|org\.apache|com\.android|com\.google\.common|com\.facebook\.react)(\.[a-z][a-z0-9_]{0,23}){0,10}\.[A-Z][A-Za-z0-9_]{0,47}(\$[A-Za-z0-9_]{1,48}){0,3}$/
+    def recordCauses = { String path, Throwable failure ->
+      try {
+        def rows = []
+        def seen = Collections.newSetFromMap(new IdentityHashMap())
+        def queue = [[failure, 0]]
+        while (!queue.isEmpty() && rows.size() < 16) {
+          def (cause, depth) = queue.remove(0)
+          if (cause == null || depth > 8 || !seen.add(cause)) {
+            continue
+          }
+          def name = cause.getClass().name
+          if (name.length() > 200 || !(name ==~ namedClass)) {
+            name = 'other'
+          }
+          rows << "${path}\t${depth}\t${name}\n"
+          // Gradle's multi-cause exceptions (a resolution failure lists one per dependency) carry
+          // their causes in getCauses(); everything else has the one getCause().
+          def next = []
+          try {
+            if (cause.metaClass.respondsTo(cause, 'getCauses')) {
+              next.addAll(cause.getCauses())
+            }
+          } catch (Throwable ignored) {
+          }
+          if (next.isEmpty()) {
+            next << cause.cause
+          }
+          next.each { queue << [it, depth + 1] }
+        }
+        synchronized (starts) {
+          rows.each { causesFile.append(it) }
+        }
+      } catch (Throwable ignored) {
+      }
+    }
+
     // Configuration time, as one pseudo-task row: from this init script (before settings are
     // evaluated) to the task graph being ready. It decides whether Gradle's configuration cache
     // is worth its incompatibilities -- this script's own beforeTask/afterTask listeners among
@@ -78,6 +125,7 @@ if (System.getenv('SC_GRADLE_PROFILE') == '1') {
           // A task that threw. Only the path and this word are recorded, never the failure's
           // message: it is Gradle's output, and this pipeline publishes none of that.
           outcome = 'FAILED'
+          recordCauses(task.path, state.failure)
         } else if (state.skipped) {
           outcome = 'SKIPPED'
           try {

@@ -282,6 +282,23 @@ if [[ -s "$profile_dir/gradle-failed.tsv" ]]; then
   failed_task_rows="$(awk "$ok_path_awk"'NF == 1 && ok_path($1) { print $1 }' \
     "$profile_dir/gradle-failed.tsv" | sort -u)"
 fi
+cause_rows=''
+if [[ -s "$profile_dir/gradle-causes.tsv" ]]; then
+  # <task>\t<depth>\t<exception class>, from the Gradle profiler. The class is re-held to the
+  # profiler's own rule here, because this is the line between the build and the public summary.
+  cause_rows="$(
+    awk -F'\t' "$ok_path_awk"'NF == 3 && ok_path($1) && $2 ~ /^[0-9]$/ { print }' \
+      "$profile_dir/gradle-causes.tsv" |
+      while IFS=$'\t' read -r task depth class; do
+        if [[ "$class" == 'other' || ("${#class}" -le 200 && "$class" =~ $SC_FAILURE_CLASS_RE) ]]; then
+          printf '%s\t%s\t%s\n' "$task" "$depth" "$class"
+        else
+          printf 'x\n' >> "$drop_file"
+        fi
+      done |
+      awk '!seen[$0]++' | awk 'NR <= 48'
+  )"
+fi
 unfinished_rows=''
 if [[ -s "$profile_dir/gradle-started.tsv" ]]; then
   # A started task with no row in the (validated) task log never reached afterTask.
@@ -297,7 +314,7 @@ if [[ -s "$profile_dir/gradle-started.tsv" ]]; then
     '
   )"
 fi
-if [[ -n "$failure_rows" || -n "$failed_task_rows" || -n "$unfinished_rows" ]]; then
+if [[ -n "$failure_rows" || -n "$failed_task_rows" || -n "$cause_rows" || -n "$unfinished_rows" ]]; then
   printf '### Why the build stopped\n\n'
   if [[ -n "$failure_rows" ]]; then
     printf '| Signal | Value |\n|---|---|\n'
@@ -311,6 +328,14 @@ if [[ -n "$failure_rows" || -n "$failed_task_rows" || -n "$unfinished_rows" ]]; 
     while IFS= read -r task; do
       printf -- '- `%s`\n' "$task"
     done <<< "$failed_task_rows"
+    printf '\n'
+  fi
+  if [[ -n "$cause_rows" ]]; then
+    printf 'What each failed task threw, outermost first (exception classes only, never messages):\n\n'
+    printf '| Task | Depth | Exception |\n|---|--:|---|\n'
+    while IFS=$'\t' read -r task depth class; do
+      printf '| `%s` | %s | `%s` |\n' "$task" "$depth" "$class"
+    done <<< "$cause_rows"
     printf '\n'
   fi
   if [[ -n "$unfinished_rows" ]]; then
@@ -426,6 +451,9 @@ if [[ -n "${SC_PROFILE_BUNDLE_DIR:-}" ]]; then
     fi
     if [[ -n "$unfinished_rows" ]]; then
       printf '%s\n' "$unfinished_rows" > "$SC_PROFILE_BUNDLE_DIR/gradle-unfinished.tsv"
+    fi
+    if [[ -n "$cause_rows" ]]; then
+      printf '%s\n' "$cause_rows" > "$SC_PROFILE_BUNDLE_DIR/gradle-causes.tsv"
     fi
   fi
 fi

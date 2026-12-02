@@ -261,7 +261,59 @@ sc_resource_line() {
 # Gradle task paths to. Everything is best-effort and returns 0.
 
 # Every word sc_failure_collect can record. The renderer re-checks against this.
-SC_FAILURE_VALUE_RE='^([0-9]{1,6}|heap-exhausted|java-oom|metaspace|node-heap-oom|ninja-stopped|xcodebuild|swift|clang|link|cargo|rustc|cocoapods|gradle|node|hermes|androidtools|other)$'
+SC_FAILURE_VALUE_RE='^([0-9]{1,6}|heap-exhausted|java-oom|metaspace|node-heap-oom|ninja-stopped|implicit-dependency|dependency-resolution|dependency-not-found|no-matching-variant|no-matching-version|repository-status|repository-unreachable|network-timeout|tls-handshake|artifact-transform|configuration-mutated|configuration-cache|file-not-found|corrupt-archive|lock-timeout|disk-full|delete-failed|null-pointer|illegal-state|concurrent-modification|class-not-found|no-such-method|jdk-mismatch|duplicate-class|lint-errors|xcodebuild|swift|clang|link|cargo|rustc|cocoapods|gradle|node|hermes|androidtools|other)$'
+
+# What a Gradle failure looks like in the daemon's log, as <fixed string>|<word>. Only whether each
+# string appears is read; the word is what is recorded. A string can appear in a build that went on
+# to pass (a warning, a retried download), so these say what the log CONTAINED, and the task's
+# exception classes (gradle-causes.tsv) say what actually threw.
+SC_FAILURE_GRADLE_SIGNALS='without declaring an explicit or implicit dependency|implicit-dependency
+Could not resolve all|dependency-resolution
+Could not resolve |dependency-resolution
+Could not find any version that matches|no-matching-version
+Could not find any matches for|no-matching-version
+No matching variant of|no-matching-variant
+ModuleVersionNotFoundException|dependency-not-found
+Received status code|repository-status
+Could not GET |repository-status
+Could not HEAD |repository-status
+UnknownHostException|repository-unreachable
+java.net.ConnectException|repository-unreachable
+NoRouteToHostException|repository-unreachable
+SocketTimeoutException|network-timeout
+Read timed out|network-timeout
+Connect timed out|network-timeout
+SSLHandshakeException|tls-handshake
+Failed to transform|artifact-transform
+Could not isolate value|artifact-transform
+after it has been resolved|configuration-mutated
+Cannot change dependencies of dependency configuration|configuration-mutated
+Cannot change attributes of dependency configuration|configuration-mutated
+Configuration cache problems found|configuration-cache
+FileNotFoundException|file-not-found
+NoSuchFileException|file-not-found
+ZipException|corrupt-archive
+zip END header not found|corrupt-archive
+Timeout waiting to lock|lock-timeout
+No space left on device|disk-full
+Unable to delete directory|delete-failed
+Unable to delete file|delete-failed
+java.lang.NullPointerException|null-pointer
+java.lang.IllegalStateException|illegal-state
+ConcurrentModificationException|concurrent-modification
+ClassNotFoundException|class-not-found
+NoClassDefFoundError|class-not-found
+NoSuchMethodError|no-such-method
+Unsupported class file major version|jdk-mismatch
+Duplicate class |duplicate-class
+Lint found errors|lint-errors'
+
+# An exception class the Gradle profiler named (gradle-causes.tsv), held to the same rule as the
+# init script: a runtime's or build tool's package, lowercase package segments of at most 24
+# characters, a class of at most 48, at most three nested classes, 200 characters in all.
+# Everything else the profiler writes as `other`.
+# shellcheck disable=SC2034 # read by scripts/build-report.sh
+SC_FAILURE_CLASS_RE='^(java|javax|jdk|sun|kotlin|kotlinx|groovy|org\.gradle|org\.jetbrains\.kotlin|org\.apache|com\.android|com\.google\.common|com\.facebook\.react)(\.[a-z][a-z0-9_]{0,23}){0,10}\.[A-Z][A-Za-z0-9_]{0,47}(\$[A-Za-z0-9_]{1,48}){0,3}$'
 
 sc_failure_file() { printf '%s/failure.tsv' "$(sc_profile_dir)"; }
 sc_failure_tasks_file() { printf '%s/gradle-failed.tsv' "$(sc_profile_dir)"; }
@@ -353,6 +405,15 @@ sc_failure_collect() {
     sc_failure_grep "$logs" 'OutOfMemoryError: Metaspace' 'metaspace' && found=1
     sc_failure_grep "$logs" 'JavaScript heap out of memory' 'node-heap-oom' && found=1
     sc_failure_grep "$logs" 'ninja: build stopped' 'ninja-stopped' && found=1
+    # Kinds of failure, each recorded once however many strings name it.
+    local needle word seen=' '
+    while IFS='|' read -r needle word; do
+      [[ -n "$needle" && "$seen" != *" $word "* ]] || continue
+      if sc_failure_grep "$logs" "$needle" "$word"; then
+        seen+="$word "
+        found=1
+      fi
+    done <<< "$SC_FAILURE_GRADLE_SIGNALS"
 
     # The one value copied out of a log, so it is shape-checked twice (here and in the renderer).
     while IFS= read -r task; do
