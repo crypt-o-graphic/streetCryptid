@@ -1,0 +1,13 @@
+// EXPERIMENT variant `no-lint`: skip release lint and the lint models it reads. If the build then
+// passes, the missing file is needed only by lint; if it fails, the failed task names who else
+// needs it. A disabled task resolves none of its inputs.
+if (System.getenv('SC_EXPERIMENT') == 'no-lint') {
+  allprojects {
+    tasks.configureEach { t ->
+      if (t.name.startsWith('lintVital') || t.name ==~ /generate.*LintModel/ ||
+          t.name ==~ /lint.*Analyze.*/ || t.name ==~ /lint.*Report.*/) {
+        t.enabled = false
+      }
+    }
+  }
+}

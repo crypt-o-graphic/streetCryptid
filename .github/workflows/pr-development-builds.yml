@@ -49,11 +49,7 @@ jobs:
   build_ios:
     name: Build and upload iOS Release
     needs: changes
-    if: >-
-      ${{
-        needs.changes.outputs.app == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      }}
+    if: github.event_name == 'experiment-never' # EXPERIMENT: Android only
     runs-on: xcode-27
     timeout-minutes: 90
     environment: development-builds
@@ -311,7 +307,11 @@ jobs:
           fi
 
   build_android:
-    name: Build and upload Android Release
+    name: Android experiment (${{ matrix.variant }})
+    strategy:
+      fail-fast: false
+      matrix:
+        variant: [baseline, no-lint, no-extra-repos]
     needs: changes
     if: >-
       ${{
@@ -418,12 +418,15 @@ jobs:
           set -euo pipefail
           mkdir -p ~/.gradle/init.d
           cp scripts/gradle-build-profile.init.gradle ~/.gradle/init.d/
+          cp scripts/ci-experiments/*.init.gradle ~/.gradle/init.d/
 
       - name: Build the standalone Release locally
         id: build
         env:
           EXPO_TOKEN: ${{ secrets.EXPO_TOKEN }}
           SC_GRADLE_PROFILE: '1'
+          SC_ARTIFACT_PROBE: '1'
+          SC_EXPERIMENT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           mkdir -p "$EAS_LOCAL_BUILD_ARTIFACTS_DIR" "$EAS_LOCAL_BUILD_WORKINGDIR"
@@ -437,7 +440,7 @@ jobs:
       # (scripts/profile/android-heap.sh). eas-build-pre-install.sh builds it from source before any
       # credential is fetched; it holds nothing but code.
       - name: Upload the native symbols
-        if: steps.build.outcome == 'success'
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
           name: android-native-symbols
@@ -447,6 +450,29 @@ jobs:
 
       # The build above is ~90% of this job and prints nothing, by design. This is the only place
       # its shape is visible. It never fails the job: a profile is a diagnostic, not a gate.
+      # Every row is re-held to the probe's closed vocabulary; anything else is counted, never shown.
+      - name: Report the artifact probe
+        if: '!cancelled()'
+        run: |
+          file="$HOME/.cache/streetcryptid/build-profile/artifact-probe.tsv"
+          re=$'^not-found\t(group-(androidx|com-google|com-facebook|org-jetbrains|com-squareup|io-github|com-github|host-exp|expo|org-webkit|other|unknown))\t(google|central|jitpack|reactnative|plugin-portal|other-host|file-repo|no-locations|unparsed-location)(\t(aar|jar|module|pom|klib|zip|other-ext)\t(http-[0-9]{3}|http-other|probe-failed|file-present|file-absent))?$'
+          {
+            printf '### Artifact probe (%s)\n\n' "$SC_EXPERIMENT_NAME"
+            if [[ ! -s "$file" ]]; then
+              printf 'No ArtifactNotFoundException was thrown.\n'
+              exit 0
+            fi
+            kept="$(while IFS= read -r line || [[ -n "$line" ]]; do
+              [[ "$line" =~ $re ]] && printf '%s\n' "$line"
+            done < "$file" || true)"
+            # shellcheck disable=SC2016 # Markdown code fences, not expansions
+            printf '```\n%s\n```\n' "$(printf '%s\n' "$kept" | sort | uniq -c)"
+            printf '%s of %s rows matched the vocabulary.\n' \
+              "$(printf '%s\n' "$kept" | grep -c . || true)" "$(grep -c . "$file" || true)"
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+        env:
+          SC_EXPERIMENT_NAME: ${{ matrix.variant }}
+
       - name: Report the build profile
         if: '!cancelled()'
         env:
@@ -467,7 +493,7 @@ jobs:
         if: '!cancelled()'
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: build-profile-android
+          name: build-profile-android-${{ matrix.variant }}
           path: ${{ runner.temp }}/build-profile-bundle
           if-no-files-found: ignore
           retention-days: 14
@@ -485,7 +511,7 @@ jobs:
           } | tee -a "$GITHUB_STEP_SUMMARY"
 
       - name: Save the ccache
-        if: "!cancelled() && steps.setup.outputs.ccache-hit != 'true'"
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/ccache
@@ -513,7 +539,7 @@ jobs:
       # actions/cache folds the path into an entry's identity, so the output is moved to the path
       # the restore reads from; saved from the output directory itself, no restore ever matched.
       - name: Stage the Metro transform cache
-        if: "!cancelled() && steps.setup.outputs.metro-cache-hit != 'true'"
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         run: |
           set -euo pipefail
           # Absent when setup failed before pointing Metro at them; there is nothing to save.
@@ -522,7 +548,7 @@ jobs:
           mv -- "$EXPO_METRO_CACHE_OUTPUT_DIR" "$EXPO_METRO_CACHE_RESTORE_DIR"
 
       - name: Save the Metro transform cache
-        if: "!cancelled() && steps.setup.outputs.metro-cache-hit != 'true'"
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ${{ runner.temp }}/metro-cache
@@ -531,7 +557,7 @@ jobs:
       # actions/cache's own post step is `post-if: success()`, so a 40-minute build that fails
       # would otherwise discard the Gradle downloads it just made and leave the retry cold.
       - name: Save Gradle dependency and build caches
-        if: "!cancelled() && steps.setup.outputs.native-cache-hit != 'true'"
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
@@ -543,7 +569,7 @@ jobs:
 
       # Every run, unlike the entry above: see "Restore the Gradle build cache" for why.
       - name: Save the Gradle build cache
-        if: '!cancelled()'
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.gradle/caches/build-cache-1
@@ -552,7 +578,7 @@ jobs:
       # Same reasoning, and it matters more here: this is what a later run of THIS pull request
       # reads to skip the Rust build entirely. Cross-PR reuse comes from cache-warm.yml on main.
       - name: Save the prebuilt native artifacts
-        if: "!cancelled() && steps.setup.outputs.artifact-cache-hit != 'true'"
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: ~/.cache/streetcryptid/native/android
@@ -562,6 +588,7 @@ jobs:
       # ephemeral node is torn down at job end. Nothing prints the tailnet
       # topology (no `tailscale status`), keeping it off the public logs.
       - name: Connect to Tailscale
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.3
         with:
           oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
@@ -575,6 +602,7 @@ jobs:
           hostname: ci-ephemeral
 
       - name: Upload the build to the internal distribution server
+        if: github.event_name == 'experiment-never' # EXPERIMENT
         id: upload
         env:
           DISTRIBUTOR_BASE_URL: ${{ secrets.DISTRIBUTOR_BASE_URL }}
@@ -614,10 +642,7 @@ jobs:
   prune-preview-caches:
     name: Prune superseded compiler caches
     needs: [build_ios, build_android]
-    if: >-
-      !cancelled() &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
-      (needs.build_ios.result == 'success' || needs.build_android.result == 'success')
+    if: github.event_name == 'experiment-never' # EXPERIMENT: Android only
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
@@ -649,12 +674,7 @@ jobs:
     # allowlist here silently dropped reports for PRs that did build (the Copilot
     # agent reports `Copilot`, not `copilot-swe-agent[bot]`); the fork check is
     # what actually keeps secrets away from untrusted heads.
-    if: >-
-      ${{
-        always() &&
-        needs.changes.outputs.app == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository
-      }}
+    if: github.event_name == 'experiment-never' # EXPERIMENT: Android only
     needs:
       - changes
       - build_ios

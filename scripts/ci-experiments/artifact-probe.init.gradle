@@ -1,0 +1,104 @@
+// EXPERIMENT (experiment/android-artifact-not-found, not for main). Since 2026-12-01 ~19:00 every
+// Android build fails in :react-native-screens:generateReleaseLintModel with
+// ArtifactNotFoundException, and nothing fails locally. When that exception is thrown, this asks
+// the questions that tell the causes apart -- which repository Gradle expected the file from, what
+// kind of file, whose module, and what that URL answers NOW -- and writes only fixed words.
+// Never a URL, a coordinate or a message: those are read here, inside the JVM, and dropped.
+
+if (System.getenv('SC_ARTIFACT_PROBE') == '1') {
+  try {
+    def probeDir = System.getenv('SC_BUILD_PROFILE_DIR') ?: "${System.getProperty('user.home')}/.cache/streetcryptid/build-profile"
+    def probeFile = new File(probeDir as String, 'artifact-probe.tsv')
+    probeFile.parentFile.mkdirs()
+
+    def hostWord = { String host ->
+      switch (host) {
+        case 'dl.google.com': return 'google'
+        case 'maven.google.com': return 'google'
+        case 'repo.maven.apache.org': return 'central'
+        case 'repo1.maven.org': return 'central'
+        case 'www.jitpack.io': return 'jitpack'
+        case 'jitpack.io': return 'jitpack'
+        case 'repo.reactnative.dev': return 'reactnative'
+        case 'plugins.gradle.org': return 'plugin-portal'
+        default: return 'other-host'
+      }
+    }
+    def extWord = { String path ->
+      def m = path =~ /\.(aar|jar|module|pom|klib|zip)$/
+      m.find() ? m.group(1) : 'other-ext'
+    }
+    def statusWord = { int code ->
+      [200, 301, 302, 304, 400, 401, 403, 404, 410, 429, 500, 502, 503, 504].contains(code) ?
+        "http-${code}" : 'http-other'
+    }
+    def groupWord = { String text ->
+      // The coordinate is in the message as "(group:name:version)"; only its publisher family is kept.
+      def m = text =~ /\(([A-Za-z0-9_.-]+):[A-Za-z0-9_.-]+:[A-Za-z0-9_.+-]+\)/
+      if (!m.find()) return 'group-unknown'
+      def g = m.group(1)
+      for (prefix in ['androidx', 'com.google', 'com.facebook', 'org.jetbrains', 'com.squareup',
+                      'io.github', 'com.github', 'host.exp', 'expo', 'org.webkit']) {
+        if (g == prefix || g.startsWith(prefix + '.')) return 'group-' + prefix.replace('.', '-')
+      }
+      return 'group-other'
+    }
+
+    def probeFailure = { Throwable failure ->
+      def rows = [] as LinkedHashSet
+      def seen = Collections.newSetFromMap(new IdentityHashMap())
+      def queue = [failure]
+      while (!queue.isEmpty() && seen.size() < 64) {
+        def t = queue.remove(0)
+        if (t == null || !seen.add(t)) continue
+        if (t.getClass().name == 'org.gradle.internal.resolve.ArtifactNotFoundException') {
+          def text = String.valueOf(t.message)
+          def group = groupWord(text)
+          def locations = (text.readLines()*.trim()).findAll { it ==~ /(https?|file):\S+/ }
+          if (locations.isEmpty()) rows << "not-found\t${group}\tno-locations\n"
+          locations.each { loc ->
+            try {
+              def uri = new URI(loc)
+              if (uri.scheme == 'file') {
+                rows << "not-found\t${group}\tfile-repo\t${extWord(uri.path)}\t${new File(uri).exists() ? 'file-present' : 'file-absent'}\n"
+                return
+              }
+              def host = hostWord(uri.host)
+              def status = 'probe-failed'
+              try {
+                def conn = (HttpURLConnection) uri.toURL().openConnection()
+                conn.requestMethod = 'HEAD'
+                conn.instanceFollowRedirects = true
+                conn.connectTimeout = 15000
+                conn.readTimeout = 15000
+                conn.setRequestProperty('User-Agent', "Gradle/${gradle.gradleVersion}")
+                status = statusWord(conn.responseCode)
+                conn.disconnect()
+              } catch (Throwable ignored) {
+              }
+              rows << "not-found\t${group}\t${host}\t${extWord(uri.path)}\t${status}\n"
+            } catch (Throwable ignored) {
+              rows << "not-found\t${group}\tunparsed-location\n"
+            }
+          }
+        }
+        try {
+          if (t.metaClass.respondsTo(t, 'getCauses')) queue.addAll(t.getCauses())
+        } catch (Throwable ignored) {
+        }
+        queue << t.cause
+      }
+      synchronized (probeFile) {
+        rows.each { probeFile.append(it) }
+      }
+    }
+
+    gradle.taskGraph.afterTask { task ->
+      try {
+        if (task.state.failure != null) probeFailure(task.state.failure)
+      } catch (Throwable ignored) {
+      }
+    }
+  } catch (Throwable ignored) {
+  }
+}

@@ -1,0 +1,14 @@
+// EXPERIMENT variant `no-extra-repos`: drop jitpack.io and repo.reactnative.dev from every project.
+// Gradle takes a module from the first repository that answers its metadata, so one that answers
+// metadata without the file behind it fails the build even when a later one has the file.
+if (System.getenv('SC_EXPERIMENT') == 'no-extra-repos') {
+  def dropped = ['jitpack.io', 'www.jitpack.io', 'repo.reactnative.dev']
+  def prune = { repos ->
+    repos.removeIf { r ->
+      r instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository &&
+        dropped.contains(r.url?.host)
+    }
+  }
+  gradle.settingsEvaluated { s -> prune(s.dependencyResolutionManagement.repositories) }
+  gradle.projectsEvaluated { g -> g.rootProject.allprojects { p -> prune(p.repositories) } }
+}
