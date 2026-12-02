@@ -23,6 +23,10 @@ jobs:
     name: Changes
     runs-on: ubuntu-latest
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # scripts/ci-last-green.sh lists this workflow's runs on main.
+      actions: read
     outputs:
       app: ${{ steps.lanes.outputs.app }}
       server: ${{ steps.lanes.outputs.server }}
@@ -43,13 +47,24 @@ jobs:
       - name: Test lane selection
         run: bash scripts/test-ci-changes.sh
 
+      # A pull request diffs against its base. A push to main diffs against the last commit whose
+      # CI on main passed, not the previous push: concurrency cancels a superseded run, and its
+      # commits must stay in range until a run tests them (scripts/ci-last-green.sh says why).
       - name: Select lanes
         id: lanes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha || github.event.before }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash scripts/ci-changes.sh "$BASE_SHA" HEAD | tee -a "$GITHUB_OUTPUT"
+          if [[ -n "$PR_BASE_SHA" ]]; then
+            base="$PR_BASE_SHA"
+          else
+            base="$(bash scripts/ci-last-green.sh "$GITHUB_REPOSITORY")"
+            printf 'Lanes chosen against the last green commit on main: %s\n' \
+              "${base:-none found, every lane runs}" >> "$GITHUB_STEP_SUMMARY"
+          fi
+          bash scripts/ci-changes.sh "$base" HEAD | tee -a "$GITHUB_OUTPUT"
 
   app:
     name: App
