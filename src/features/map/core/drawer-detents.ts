@@ -37,11 +37,11 @@ export const TAB_BAR_HEIGHT = 52;
 export const GRIP_HEIGHT = 16;
 
 /**
- * The collapsed row itself, sized off the TALLEST thing it can carry — the roster's 30pt add
+ * The collapsed row itself, sized off the TALLEST thing it can carry — the roster's 36pt add
  * button, not the 26pt type beside it. Bodies floor their header on it so ME and FRIENDS collapse
  * to one shape rather than to each body's idea of a line.
  */
-export const COLLAPSED_ROW_HEIGHT = 30;
+export const COLLAPSED_ROW_HEIGHT = 36;
 
 /**
  * The one-line summary every body shows at `collapsed`, and therefore the body height that detent

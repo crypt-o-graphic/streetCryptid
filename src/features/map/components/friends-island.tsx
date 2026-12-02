@@ -109,7 +109,7 @@ export function FriendsIsland({
         >
           <SymbolView
             name={{ ios: 'person.badge.plus', android: 'person_add', web: 'person_add' }}
-            size={18}
+            size={22}
             tintColor={chrome.green}
           />
         </Pressable>
@@ -256,10 +256,10 @@ const styles = StyleSheet.create({
   },
   add: {
     alignItems: 'center',
-    borderRadius: 15,
-    height: 30,
+    borderRadius: 18,
+    height: 36,
     justifyContent: 'center',
-    width: 30,
+    width: 36,
   },
   empty: {
     fontFamily: 'IBMPlexMono_400Regular',
