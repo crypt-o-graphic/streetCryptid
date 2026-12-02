@@ -311,7 +311,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        variant: [baseline, no-lint, no-extra-repos]
+        variant: [refresh, fresh-gradle-home, central-mirror]
     needs: changes
     if: >-
       ${{
@@ -414,11 +414,17 @@ jobs:
       # --profile to. Gradle applies every *.gradle in ~/.gradle/init.d automatically, which is the
       # one hook available. The script no-ops unless SC_GRADLE_PROFILE is set.
       - name: Install the Gradle build profiler
+        env:
+          SC_EXPERIMENT: ${{ matrix.variant }}
         run: |
           set -euo pipefail
           mkdir -p ~/.gradle/init.d
           cp scripts/gradle-build-profile.init.gradle ~/.gradle/init.d/
           cp scripts/ci-experiments/*.init.gradle ~/.gradle/init.d/
+          # Variant `fresh-gradle-home`: drop the restored dependency cache, keep the init scripts.
+          if [[ "$SC_EXPERIMENT" == fresh-gradle-home ]]; then
+            rm -rf ~/.gradle/caches/modules-2 ~/.gradle/caches/jars-* ~/.gradle/caches/transforms-*
+          fi
 
       - name: Build the standalone Release locally
         id: build
@@ -455,7 +461,7 @@ jobs:
         if: '!cancelled()'
         run: |
           file="$HOME/.cache/streetcryptid/build-profile/artifact-probe.tsv"
-          re=$'^not-found\t(group-(androidx|com-google|com-facebook|org-jetbrains|com-squareup|io-github|com-github|host-exp|expo|org-webkit|other|unknown))\t(google|central|jitpack|reactnative|plugin-portal|other-host|file-repo|no-locations|unparsed-location)(\t(aar|jar|module|pom|klib|zip|other-ext)\t(http-[0-9]{3}|http-other|probe-failed|file-present|file-absent))?$'
+          re=$'^not-found\t(group-(androidx|com-google|com-facebook|org-jetbrains|com-squareup|io-github|com-github|host-exp|expo|org-webkit|other|unknown))\t(google|central|jitpack|reactnative|plugin-portal|other-host|file-repo|no-locations|unparsed-location)(\t(aar|jar|module|pom|klib|zip|other-ext)\t(http-[0-9]{3}|http-other|probe-failed|file-present|file-absent)(\t(get-[0-9]{3}|get-other|get-failed)\t(sha1-match|sha1-mismatch|sha1-unavailable|sha1-unchecked))?)?$'
           {
             printf '### Artifact probe (%s)\n\n' "$SC_EXPERIMENT_NAME"
             if [[ ! -s "$file" ]]; then

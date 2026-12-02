@@ -76,7 +76,36 @@ if (System.getenv('SC_ARTIFACT_PROBE') == '1') {
                 conn.disconnect()
               } catch (Throwable ignored) {
               }
-              rows << "not-found\t${group}\t${host}\t${extWord(uri.path)}\t${status}\n"
+              // A HEAD answering 200 does not prove the bytes download: fetch them, and compare
+              // with the checksum the repository publishes beside the file.
+              def got = 'get-failed'
+              def sum = 'sha1-unchecked'
+              try {
+                def conn = (HttpURLConnection) uri.toURL().openConnection()
+                conn.connectTimeout = 15000
+                conn.readTimeout = 60000
+                conn.setRequestProperty('User-Agent', "Gradle/${gradle.gradleVersion}")
+                def code = conn.responseCode
+                got = statusWord(code).replace('http-', 'get-')
+                if (code == 200) {
+                  def digest = java.security.MessageDigest.getInstance('SHA-1')
+                  conn.inputStream.withStream { input ->
+                    def buf = new byte[65536]
+                    int n
+                    while ((n = input.read(buf)) > 0) digest.update(buf, 0, n)
+                  }
+                  def actual = digest.digest().encodeHex().toString()
+                  try {
+                    def expected = new URL(uri.toString() + '.sha1').getText(connectTimeout: 15000, readTimeout: 15000, requestProperties: ['User-Agent': "Gradle/${gradle.gradleVersion}"]).trim().split(/\s+/)[0].toLowerCase()
+                    sum = expected == actual ? 'sha1-match' : 'sha1-mismatch'
+                  } catch (Throwable ignored) {
+                    sum = 'sha1-unavailable'
+                  }
+                }
+                conn.disconnect()
+              } catch (Throwable ignored) {
+              }
+              rows << "not-found\t${group}\t${host}\t${extWord(uri.path)}\t${status}\t${got}\t${sum}\n"
             } catch (Throwable ignored) {
               rows << "not-found\t${group}\tunparsed-location\n"
             }

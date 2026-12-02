@@ -1,0 +1,15 @@
+// EXPERIMENT variant `central-mirror`: Google's mirror of Maven Central ahead of every repository,
+// so a module Central lists is fetched from Google's storage rather than Central's CDN.
+if (System.getenv('SC_EXPERIMENT') == 'central-mirror') {
+  def mirror = 'https://maven-central.storage-download.googleapis.com/maven2/'
+  def addMirror = { repos ->
+    if (!repos.any { it instanceof org.gradle.api.artifacts.repositories.MavenArtifactRepository && it.url.toString() == mirror }) {
+      def r = repos.maven { url = mirror; name = 'CentralMirrorGoogle' }
+      repos.remove(r)
+      repos.add(0, r)
+    }
+  }
+  gradle.settingsEvaluated { s -> addMirror(s.dependencyResolutionManagement.repositories) }
+  gradle.beforeProject { p -> addMirror(p.repositories) }
+  gradle.projectsEvaluated { g -> g.rootProject.allprojects { p -> addMirror(p.repositories) } }
+}

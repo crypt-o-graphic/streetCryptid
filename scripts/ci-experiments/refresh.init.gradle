@@ -1,0 +1,6 @@
+// EXPERIMENT variant `refresh`: the equivalent of --refresh-dependencies, which EAS gives us no
+// command line to pass. Every cached resolution result -- a remembered "missing" included -- is
+// checked against the repository again.
+if (System.getenv('SC_EXPERIMENT') == 'refresh') {
+  gradle.startParameter.refreshDependencies = true
+}
