@@ -528,10 +528,14 @@ jobs:
           path: ${{ runner.temp }}/metro-cache
           key: ${{ steps.setup.outputs.metro-cache-key }}
 
-      # actions/cache's own post step is `post-if: success()`, so a 40-minute build that fails
-      # would otherwise discard the Gradle downloads it just made and leave the retry cold.
+      # Only after a build that PASSED. Gradle remembers a file a repository once said was missing,
+      # and for a fixed version it never asks again: on 2026-12-01 Maven Central answered "not
+      # found" for a Kotlin jar for at least an hour, the failing v4.12.0 release saved that answer
+      # here, and every Android build restored it and failed for over a day while the jar was
+      # back (a mirror, --refresh-dependencies, or no restored cache each built at once; PR #246).
+      # A failed build's downloads are lost with it, which costs one cold retry.
       - name: Save Gradle dependency and build caches
-        if: "!cancelled() && steps.setup.outputs.native-cache-hit != 'true'"
+        if: "steps.build.outcome == 'success' && steps.setup.outputs.native-cache-hit != 'true'"
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
