@@ -386,6 +386,30 @@ jobs:
           bash scripts/test-eas-ci-log-isolation.sh
           bash scripts/test-build-profile-isolation.sh
 
+      # On 2026-12-01 three arm64-only builds in a row died mid-Gradle with several tasks started
+      # and none finished, which is how a killed daemon looks. The 30 s resource lines never caught
+      # memory low, but they cannot see a peak between samples, and the image's own 3 GB of swap is
+      # little room for one: Gradle's 5 GB heap, the Kotlin daemon, Metro, Hermes and four compilers
+      # share a 16 GB runner. The release build has added swap since 2026-11-15 for the same reason.
+      # If the failures continue with swap in place, the "Why the build stopped" section of
+      # the build profile (scripts/build-profile.sh, sc_failure_collect) says what memory had to do
+      # with it.
+      - name: Add swap for the native build
+        run: |
+          set -euo pipefail
+          # ubuntu-24.04 images from 2026-11 have no separate /mnt disk; fall back to the root disk.
+          swap_dir=/
+          if mountpoint -q /mnt; then
+            swap_dir=/mnt
+          fi
+          swap_file="${swap_dir%/}/sc-build.swap"
+          sudo fallocate -l 8G "$swap_file"
+          sudo chmod 600 "$swap_file"
+          sudo mkswap "$swap_file" > /dev/null
+          sudo swapon "$swap_file"
+          swapon --show
+          free -m
+
       # `eas build --local` invokes Gradle itself, so there is no command line of ours to add
       # --profile to. Gradle applies every *.gradle in ~/.gradle/init.d automatically, which is the
       # one hook available. The script no-ops unless SC_GRADLE_PROFILE is set.
@@ -504,10 +528,14 @@ jobs:
           path: ${{ runner.temp }}/metro-cache
           key: ${{ steps.setup.outputs.metro-cache-key }}
 
-      # actions/cache's own post step is `post-if: success()`, so a 40-minute build that fails
-      # would otherwise discard the Gradle downloads it just made and leave the retry cold.
+      # Only after a build that PASSED. Gradle remembers a file a repository once said was missing,
+      # and for a fixed version it never asks again: on 2026-12-01 Maven Central answered "not
+      # found" for a Kotlin jar for at least an hour, the failing v4.12.0 release saved that answer
+      # here, and every Android build restored it and failed for over a day while the jar was
+      # back (a mirror, --refresh-dependencies, or no restored cache each built at once; PR #246).
+      # A failed build's downloads are lost with it, which costs one cold retry.
       - name: Save Gradle dependency and build caches
-        if: "!cancelled() && steps.setup.outputs.native-cache-hit != 'true'"
+        if: "steps.build.outcome == 'success' && steps.setup.outputs.native-cache-hit != 'true'"
         uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
         with:
           path: |
