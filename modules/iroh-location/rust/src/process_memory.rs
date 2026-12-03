@@ -183,8 +183,8 @@ pub fn record_process_memory(sample: ProcessMemorySample) {
 /// One iOS sample of what jetsam judges the process by. See [`record_process_footprint`].
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct ProcessFootprintSample {
-    /// What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-    /// `memory_warning`.
+    /// What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+    /// (the end of the hold the map is released under), `foreground`, `memory_warning`.
     pub trigger: String,
     /// `active` / `inactive` / `background`, as UIKit last reported it.
     pub app_state: Option<String>,
@@ -199,6 +199,20 @@ pub struct ProcessFootprintSample {
     pub resident_bytes: Option<u64>,
     /// Since the process started.
     pub uptime_ms: Option<u64>,
+    /// `task_vm_info.internal`: dirty anonymous memory (malloc heaps, JS heap, CPU-side images).
+    pub internal_bytes: Option<u64>,
+    /// `task_vm_info.compressed`: what the compressor holds for this process. Counted in the
+    /// footprint, so a footprint that does not fall when going off screen may only be compressing.
+    pub compressed_bytes: Option<u64>,
+    /// `task_vm_info.ledger_tag_graphics_footprint`: Metal and IOSurface memory charged to the
+    /// footprint. Skia's GPU resources live here; the map's own counts (`map.memory`) do not see it.
+    pub graphics_bytes: Option<u64>,
+    /// `malloc_zone_statistics` over every zone: bytes in use by malloc (Hermes, Skia's CPU side,
+    /// React Native, Rust's allocator included).
+    pub malloc_in_use_bytes: Option<u64>,
+    /// `host_statistics64`: free plus speculative pages on the whole phone. Jetsam acts on the
+    /// phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+    pub system_free_bytes: Option<u64>,
 }
 
 /// Record one iOS footprint sample as a `process.footprint` span.
@@ -225,6 +239,11 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         memory.uptime_ms = tracing::field::Empty,
         memory.rust_live_bytes = tracing::field::Empty,
         memory.open_span_events = tracing::field::Empty,
+        memory.internal_bytes = tracing::field::Empty,
+        memory.compressed_bytes = tracing::field::Empty,
+        memory.graphics_bytes = tracing::field::Empty,
+        memory.malloc_in_use_bytes = tracing::field::Empty,
+        memory.system_free_bytes = tracing::field::Empty,
     );
     if let Some(state) = &sample.app_state {
         span.record("memory.app_state", state.as_str());
@@ -244,6 +263,11 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         ("memory.uptime_ms", sample.uptime_ms),
         ("memory.rust_live_bytes", rust.map(|r| r.live_bytes)),
         ("memory.open_span_events", Some(ledger.open_span_events)),
+        ("memory.internal_bytes", sample.internal_bytes),
+        ("memory.compressed_bytes", sample.compressed_bytes),
+        ("memory.graphics_bytes", sample.graphics_bytes),
+        ("memory.malloc_in_use_bytes", sample.malloc_in_use_bytes),
+        ("memory.system_free_bytes", sample.system_free_bytes),
     ];
     for (field, value) in u64s {
         if let Some(value) = value {
@@ -264,6 +288,8 @@ mod tests {
             app_state: Some("background".into()),
             footprint_bytes: Some(1_100_000_000),
             available_bytes: Some(50_000_000),
+            graphics_bytes: Some(600_000_000),
+            system_free_bytes: Some(80_000_000),
             ..Default::default()
         });
     }

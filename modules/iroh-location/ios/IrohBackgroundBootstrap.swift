@@ -94,6 +94,7 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   }
 
   private static func finishUnlockedLaunch(background: Bool, locationLaunch: Bool, via: String) {
+    BackgroundLocationRuntime.launchVia = via
     // The wake ledger, before anything can spend the budget it is measuring. A scene-classified
     // launch reaches here a moment after `willFinishLaunching`, inside the same launch transaction.
     BackgroundWakeLedger.noteLaunch(background: background)
@@ -219,8 +220,13 @@ enum IrohLaunchClassifier {
       // A launch iOS made while the phone was locked (a prewarm, a location relaunch) and that
       // someone is now opening: finish it before React starts and calls into the runtime.
       ProtectedDataGate.poll(via: "scene")
-      let background = (note.object as? UIScene)?.activationState == .background
-      if decide(background: background, locationLaunch: locationLaunch, via: "scene") { return }
+      let state = (note.object as? UIScene)?.activationState
+      let background = state == .background
+      // The scene's state rides along (`launch=scene:unattached`): on 2026-12-03 84f86b144a made four
+      // launches classified foreground (`bg=0`) that never came on screen, sat at ~300 MB with
+      // React up, and nothing said what the connecting scene had reported.
+      let via = "scene:\(sceneStateName(state))"
+      if decide(background: background, locationLaunch: locationLaunch, via: via) { return }
       // Already classified: a background launch, and now a scene — usually someone opening the
       // app later. Only the React decision is this scene's to make.
       _ = IrohBackgroundAppDelegateSubscriber.decideReactNativeDeferral(background: background)
@@ -232,6 +238,17 @@ enum IrohLaunchClassifier {
     }
     DispatchQueue.main.async {
       decide(background: true, locationLaunch: false, via: "no-scene")
+    }
+  }
+
+  private static func sceneStateName(_ state: UIScene.ActivationState?) -> String {
+    switch state {
+    case .none: return "none"
+    case .unattached?: return "unattached"
+    case .foregroundActive?: return "active"
+    case .foregroundInactive?: return "inactive"
+    case .background?: return "background"
+    @unknown default: return "unknown"
     }
   }
 
