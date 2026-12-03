@@ -9226,8 +9226,8 @@ public object FfiConverterTypePeerTransportDiagnostic: FfiConverterRustBuffer<Pe
  */
 data class ProcessFootprintSample (
     /**
-     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-     * `memory_warning`.
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+     * (the end of the hold the map is released under), `foreground`, `memory_warning`.
      */
     var `trigger`: kotlin.String
     , 
@@ -9261,6 +9261,35 @@ data class ProcessFootprintSample (
      * Since the process started.
      */
     var `uptimeMs`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.internal`: dirty anonymous memory (malloc heaps, JS heap, CPU-side images).
+     */
+    var `internalBytes`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.compressed`: what the compressor holds for this process. Counted in the
+     * footprint, so a footprint that does not fall when going off screen may only be compressing.
+     */
+    var `compressedBytes`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.ledger_tag_graphics_footprint`: Metal and IOSurface memory charged to the
+     * footprint. Skia's GPU resources live here; the map's own counts (`map.memory`) do not see it.
+     */
+    var `graphicsBytes`: kotlin.ULong?
+    , 
+    /**
+     * `malloc_zone_statistics` over every zone: bytes in use by malloc (Hermes, Skia's CPU side,
+     * React Native, Rust's allocator included).
+     */
+    var `mallocInUseBytes`: kotlin.ULong?
+    , 
+    /**
+     * `host_statistics64`: free plus speculative pages on the whole phone. Jetsam acts on the
+     * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+     */
+    var `systemFreeBytes`: kotlin.ULong?
     
 ){
     
@@ -9284,6 +9313,11 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
         )
     }
 
@@ -9294,7 +9328,12 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.allocationSize(value.`footprintPeakBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`availableBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`residentBytes`) +
-            FfiConverterOptionalULong.allocationSize(value.`uptimeMs`)
+            FfiConverterOptionalULong.allocationSize(value.`uptimeMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`internalBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`compressedBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`graphicsBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`mallocInUseBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`systemFreeBytes`)
     )
 
     override fun write(value: ProcessFootprintSample, buf: ByteBuffer) {
@@ -9305,6 +9344,11 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.write(value.`availableBytes`, buf)
             FfiConverterOptionalULong.write(value.`residentBytes`, buf)
             FfiConverterOptionalULong.write(value.`uptimeMs`, buf)
+            FfiConverterOptionalULong.write(value.`internalBytes`, buf)
+            FfiConverterOptionalULong.write(value.`compressedBytes`, buf)
+            FfiConverterOptionalULong.write(value.`graphicsBytes`, buf)
+            FfiConverterOptionalULong.write(value.`mallocInUseBytes`, buf)
+            FfiConverterOptionalULong.write(value.`systemFreeBytes`, buf)
     }
 }
 

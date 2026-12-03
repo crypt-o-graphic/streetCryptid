@@ -7135,8 +7135,8 @@ public func FfiConverterTypePeerTransportDiagnostic_lower(_ value: PeerTransport
  */
 public struct ProcessFootprintSample: Equatable, Hashable {
     /**
-     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-     * `memory_warning`.
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+     * (the end of the hold the map is released under), `foreground`, `memory_warning`.
      */
     public var trigger: String
     /**
@@ -7164,13 +7164,37 @@ public struct ProcessFootprintSample: Equatable, Hashable {
      * Since the process started.
      */
     public var uptimeMs: UInt64?
+    /**
+     * `task_vm_info.internal`: dirty anonymous memory (malloc heaps, JS heap, CPU-side images).
+     */
+    public var internalBytes: UInt64?
+    /**
+     * `task_vm_info.compressed`: what the compressor holds for this process. Counted in the
+     * footprint, so a footprint that does not fall when going off screen may only be compressing.
+     */
+    public var compressedBytes: UInt64?
+    /**
+     * `task_vm_info.ledger_tag_graphics_footprint`: Metal and IOSurface memory charged to the
+     * footprint. Skia's GPU resources live here; the map's own counts (`map.memory`) do not see it.
+     */
+    public var graphicsBytes: UInt64?
+    /**
+     * `malloc_zone_statistics` over every zone: bytes in use by malloc (Hermes, Skia's CPU side,
+     * React Native, Rust's allocator included).
+     */
+    public var mallocInUseBytes: UInt64?
+    /**
+     * `host_statistics64`: free plus speculative pages on the whole phone. Jetsam acts on the
+     * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+     */
+    public var systemFreeBytes: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
-         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-         * `memory_warning`.
+         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+         * (the end of the hold the map is released under), `foreground`, `memory_warning`.
          */trigger: String, 
         /**
          * `active` / `inactive` / `background`, as UIKit last reported it.
@@ -7190,7 +7214,26 @@ public struct ProcessFootprintSample: Equatable, Hashable {
          */residentBytes: UInt64?, 
         /**
          * Since the process started.
-         */uptimeMs: UInt64?) {
+         */uptimeMs: UInt64?, 
+        /**
+         * `task_vm_info.internal`: dirty anonymous memory (malloc heaps, JS heap, CPU-side images).
+         */internalBytes: UInt64?, 
+        /**
+         * `task_vm_info.compressed`: what the compressor holds for this process. Counted in the
+         * footprint, so a footprint that does not fall when going off screen may only be compressing.
+         */compressedBytes: UInt64?, 
+        /**
+         * `task_vm_info.ledger_tag_graphics_footprint`: Metal and IOSurface memory charged to the
+         * footprint. Skia's GPU resources live here; the map's own counts (`map.memory`) do not see it.
+         */graphicsBytes: UInt64?, 
+        /**
+         * `malloc_zone_statistics` over every zone: bytes in use by malloc (Hermes, Skia's CPU side,
+         * React Native, Rust's allocator included).
+         */mallocInUseBytes: UInt64?, 
+        /**
+         * `host_statistics64`: free plus speculative pages on the whole phone. Jetsam acts on the
+         * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+         */systemFreeBytes: UInt64?) {
         self.trigger = trigger
         self.appState = appState
         self.footprintBytes = footprintBytes
@@ -7198,6 +7241,11 @@ public struct ProcessFootprintSample: Equatable, Hashable {
         self.availableBytes = availableBytes
         self.residentBytes = residentBytes
         self.uptimeMs = uptimeMs
+        self.internalBytes = internalBytes
+        self.compressedBytes = compressedBytes
+        self.graphicsBytes = graphicsBytes
+        self.mallocInUseBytes = mallocInUseBytes
+        self.systemFreeBytes = systemFreeBytes
     }
 
     
@@ -7222,7 +7270,12 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
                 footprintPeakBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 availableBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 residentBytes: FfiConverterOptionUInt64.read(from: &buf), 
-                uptimeMs: FfiConverterOptionUInt64.read(from: &buf)
+                uptimeMs: FfiConverterOptionUInt64.read(from: &buf), 
+                internalBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                compressedBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                graphicsBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                mallocInUseBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                systemFreeBytes: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7234,6 +7287,11 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.availableBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.residentBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.uptimeMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.internalBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.compressedBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.graphicsBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.mallocInUseBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.systemFreeBytes, into: &buf)
     }
 }
 
