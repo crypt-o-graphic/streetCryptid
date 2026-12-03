@@ -134,3 +134,15 @@ describe('sameRegionRenderInput', () => {
     );
   });
 });
+
+describe('RegionRenderCache.clear', () => {
+  it('hands back everything it held, and holds nothing after', () => {
+    const cache = new RegionRenderCache<string>(4);
+    const a = { spec: { zoom: 1 } } as unknown as MapRegion;
+    const b = { spec: { zoom: 2 } } as unknown as MapRegion;
+    cache.set(a, 'theme', 'x', 'first');
+    cache.set(b, 'theme', 'x', 'second');
+    expect(cache.clear()).toEqual(['first', 'second']);
+    expect(cache.values()).toEqual([]);
+  });
+});

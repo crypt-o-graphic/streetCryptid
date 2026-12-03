@@ -3,6 +3,7 @@ import { AppState } from 'react-native';
 import { getTelemetry } from '@/features/dev/telemetry';
 
 import { mapMemorySnapshot } from './map-memory';
+import { isMapReleased, subscribeMapRelease } from './map-release';
 
 /**
  * `map.memory`: what the map and the JS heap hold, at the moments a memory kill is decided.
@@ -10,7 +11,8 @@ import { mapMemorySnapshot } from './map-memory';
  * The JS twin of iOS's `process.footprint` (`ProcessFootprintSampler.swift`), sampled at the same
  * moments so the two line up: going off screen (`background`), 15 s later still off screen
  * (`background_settled`, what going off screen gave back), coming back (`foreground`), a memory
- * warning (`memory_warning`), and every five minutes while on screen (`pulse`). Nothing ticks off
+ * warning (`memory_warning`), every five minutes while on screen (`pulse`), and a few seconds after
+ * the map unmounted off screen (`map_released`, `map-release.ts`: what the release gave back). Nothing ticks off
  * screen except the one settle timer: a backgrounded iPhone keeps every JS timer it had running,
  * and that has cost this app its CPU budget before (see AGENTS.md).
  *
@@ -20,8 +22,11 @@ import { mapMemorySnapshot } from './map-memory';
 
 const PULSE_INTERVAL_MS = 5 * 60 * 1000;
 const SETTLE_DELAY_MS = 15_000;
+/** Long enough for the unmount's commit and disposals to have happened. */
+const RELEASED_DELAY_MS = 5_000;
 
-type Trigger = 'pulse' | 'background' | 'background_settled' | 'foreground' | 'memory_warning';
+type Trigger =
+  'pulse' | 'background' | 'background_settled' | 'foreground' | 'memory_warning' | 'map_released';
 
 interface HermesStats {
   readonly js_heapSize?: number;
@@ -127,12 +132,27 @@ export function startMapMemoryProbe(options: MapMemoryProbeOptions = {}): () => 
     }
   });
   const warning = AppState.addEventListener('memoryWarning', () => sample('memory_warning'));
+  let releasedTimer: ReturnType<typeof setTimeout> | null = null;
+  const clearReleased = () => {
+    if (releasedTimer) clearTimeout(releasedTimer);
+    releasedTimer = null;
+  };
+  const stopRelease = subscribeMapRelease(() => {
+    clearReleased();
+    if (!isMapReleased()) return;
+    releasedTimer = setTimeout(() => {
+      releasedTimer = null;
+      if (isMapReleased()) sample('map_released');
+    }, RELEASED_DELAY_MS);
+  });
 
   running = () => {
     stopPulse();
     clearSettle();
+    clearReleased();
     change.remove();
     warning.remove();
+    stopRelease();
     running = null;
   };
   return running;

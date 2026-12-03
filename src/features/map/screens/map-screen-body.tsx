@@ -48,6 +48,7 @@ import {
 } from '@/features/map';
 import { resolveMapBackAction } from '@/features/map/core/back-action';
 import { islandLayout } from '@/features/map/core/island-layout';
+import { useMapReleased } from '@/features/map/perf/map-release';
 import { useSystemRail } from '@/hooks/use-system-rail';
 import { sampleTrailForMap } from '@/features/map/core/trail-sampling';
 import { friendPlaceName } from '@/features/map/core/readout';
@@ -498,6 +499,10 @@ export default function MapScreenBody() {
     return () => clearTimeout(timer);
   }, []);
   const mapReady = sessionFocus !== null || selfCenterSeen || anchorWaitOver;
+  // Off screen for a minute, or under memory pressure off screen, the map unmounts and gives its
+  // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
+  // background process first, and a killed one stops sharing. It remounts on the way back.
+  const mapReleased = useMapReleased();
   // Anchored on a stored position, the first live fix may say the user has since
   // travelled. Then fly there — a camera move, not a remount. (Derived during
   // render, like `selfCenterSeen`.)
@@ -633,7 +638,7 @@ export default function MapScreenBody() {
       style={[styles.container, { backgroundColor: theme.chrome.bg }]}
     >
       <View style={styles.mapLayer}>
-        {mapReady && (
+        {mapReady && !mapReleased && (
           <MapSession
             accessibilityLabel={mapAccessibilityLabel}
             explorationEnabled={explorationEnabled}
