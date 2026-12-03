@@ -7135,8 +7135,8 @@ public func FfiConverterTypePeerTransportDiagnostic_lower(_ value: PeerTransport
  */
 public struct ProcessFootprintSample: Equatable, Hashable {
     /**
-     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-     * `memory_warning`.
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+     * (the end of the hold the map is released under), `foreground`, `memory_warning`.
      */
     public var trigger: String
     /**
@@ -7197,13 +7197,18 @@ public struct ProcessFootprintSample: Equatable, Hashable {
      * create a Metal device just to report that it has none.
      */
     public var metalAllocatedBytes: UInt64?
+    /**
+     * `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+     * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+     */
+    public var systemFreeBytes: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
-         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-         * `memory_warning`.
+         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+         * (the end of the hold the map is released under), `foreground`, `memory_warning`.
          */trigger: String, 
         /**
          * `active` / `inactive` / `background`, as UIKit last reported it.
@@ -7249,7 +7254,11 @@ public struct ProcessFootprintSample: Equatable, Hashable {
          * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
          * with. Read only once the app has been on screen, so a background-only process does not
          * create a Metal device just to report that it has none.
-         */metalAllocatedBytes: UInt64? = nil) {
+         */metalAllocatedBytes: UInt64? = nil, 
+        /**
+         * `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+         * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+         */systemFreeBytes: UInt64? = nil) {
         self.trigger = trigger
         self.appState = appState
         self.footprintBytes = footprintBytes
@@ -7264,6 +7273,7 @@ public struct ProcessFootprintSample: Equatable, Hashable {
         self.mediaBytes = mediaBytes
         self.mallocBytes = mallocBytes
         self.metalAllocatedBytes = metalAllocatedBytes
+        self.systemFreeBytes = systemFreeBytes
     }
 
     
@@ -7295,7 +7305,8 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
                 purgeableNonvolatileBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 mediaBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 mallocBytes: FfiConverterOptionUInt64.read(from: &buf), 
-                metalAllocatedBytes: FfiConverterOptionUInt64.read(from: &buf)
+                metalAllocatedBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                systemFreeBytes: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7314,6 +7325,7 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.mediaBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.mallocBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.metalAllocatedBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.systemFreeBytes, into: &buf)
     }
 }
 

@@ -499,7 +499,7 @@ export default function MapScreenBody() {
     return () => clearTimeout(timer);
   }, []);
   const mapReady = sessionFocus !== null || selfCenterSeen || anchorWaitOver;
-  // Off screen for a minute, or under memory pressure off screen, the map unmounts and gives its
+  // Off screen for 20 s, or under memory pressure off screen, the map unmounts and gives its
   // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
   // background process first, and a killed one stops sharing. It remounts on the way back.
   const mapReleased = useMapReleased();

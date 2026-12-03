@@ -23,10 +23,19 @@ import { AppState, type AppStateStatus, type NativeEventSubscription } from 'rea
  * caches, and it reopens on the user (or the focused friend) rather than where they had panned —
  * the same thing a jetsam-and-relaunch gives them today, at a fraction of the cost.
  *
+ * ## Why 20 s, and why it needs native help
+ * A parked iPhone is SUSPENDED within seconds of going off screen (84f86b144a, 2026-12-02: the 15 s
+ * `background_settled` sample never came, and the native pulse stopped every time it parked), and a
+ * suspended process runs no JS timer — the release would wait for the next wake, while jetsam picks
+ * suspended processes first. So iOS's `ProcessFootprintSampler` holds the process awake under a
+ * background task for 25 s after it leaves the screen, which this delay must fit inside, and then
+ * samples `process.footprint{trigger=released}`. Lengthen one, lengthen the other. Memory warnings
+ * help less than they sound: a suspended process gets none (one in three days, beside 7-11 kills a day).
+ *
  * A module-level store, not a hook's own state, so `map.memory` (`map-memory-probe.ts`) can
  * sample the moment of release without the map importing telemetry.
  */
-export const MAP_RELEASE_AFTER_MS = 60_000;
+export const MAP_RELEASE_AFTER_MS = 20_000;
 
 let released = false;
 const listeners = new Set<() => void>();
