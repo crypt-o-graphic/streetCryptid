@@ -427,6 +427,10 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   private override init() {
     super.init()
     reporter = LocationRuntimeReporter { [unowned self] in self.reportSnapshot() }
+    // Called on main (`NativeRefreshTask.report`), like every other event's snapshot.
+    NativeRefreshTask.setReporter { [unowned self] reason, detail in
+      self.reporter.event(.refresh, reason: reason, detail: detail)
+    }
     if !delegateOnMain {
       NSLog(
         "[iroh-location] runtime created OFF the main thread: Core Location will deliver nothing "
