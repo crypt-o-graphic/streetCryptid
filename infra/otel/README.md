@@ -966,6 +966,34 @@ no later span from that `sc.run_id` as the kill.
 { name = "process.footprint" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.available_bytes, span.memory.rust_live_bytes)
 ```
 
+**What the footprint is made of.** On 2026-12-03 e19f0a9735 (iPhone 14 Pro, 4.13.0) went from 13 MB
+to 0.9 GB within a minute of the map mounting, climbed to 1.14 GB off screen and was ended at
+02:31, with Rust at 8 MB and `map.memory`'s caches plus the JS heap at ~160 MB. Nothing named the
+rest. Each sample now breaks the footprint down:
+
+| attribute                            | source                                                      | holds                                                          |
+| ------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------- |
+| `memory.internal_bytes`              | `task_vm_info.internal`                                     | dirty anonymous memory: malloc, the Hermes heap, stacks        |
+| `memory.compressed_bytes`            | `task_vm_info.compressed`                                   | pages the compressor holds (still in the footprint)            |
+| `memory.graphics_bytes`              | `ledger_tag_graphics_footprint` (+ compressed)              | IOSurfaces and GPU memory tagged graphics: drawables, surfaces |
+| `memory.purgeable_nonvolatile_bytes` | `ledger_purgeable_nonvolatile` (+ compressed)               | purgeable memory in use; untagged Metal textures land here     |
+| `memory.media_bytes`                 | `ledger_tag_media_footprint` (+ compressed)                 | decoded images and video buffers                               |
+| `memory.malloc_bytes`                | `malloc_zone_statistics(NULL).size_in_use`                  | every malloc zone (Rust, Skia CPU side, RN); not Hermes        |
+| `memory.metal_allocated_bytes`       | `MTLDevice.currentAllocatedSize`, the system default device | Skia's GPU textures and buffers                                |
+
+`metal_allocated_bytes` is absent until the app has been active in that process, so a
+background-only launch never creates a Metal device just to report one. Read them against each
+other: `graphics + purgeable_nonvolatile` near `metal_allocated` and near the unexplained part is
+Skia's GPU memory; `malloc` well above `rust_live_bytes` with `graphics` small is native heap (RN,
+Skia's CPU side); `internal` minus `malloc` is mostly the Hermes heap (compare `map.memory`'s
+`hermes.heap_bytes`). A `background_settled` sample whose `graphics` did not fall from `background`
+is GPU memory the map kept off screen.
+
+```traceql
+# Where one iPhone's footprint went, sample by sample.
+{ name = "process.footprint" && resource.service.instance.id = "e19f0a9735" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.graphics_bytes, span.memory.purgeable_nonvolatile_bytes, span.memory.metal_allocated_bytes, span.memory.malloc_bytes, span.memory.internal_bytes, span.memory.compressed_bytes, span.memory.rust_live_bytes)
+```
+
 ### Whose memory it is: `map.memory`
 
 Android's `process.memory` on cd736d206b (2026-11-29..12-01) says the footprint is the UI's, not

@@ -1,5 +1,6 @@
 import Darwin
 import Foundation
+import Metal
 import UIKit
 import os
 
@@ -19,6 +20,10 @@ enum ProcessFootprintSampler {
   private static let lock = NSLock()
   private static var installed = false
   private static var appState: String?
+  /// Set the first time the app is on screen in this process: from then on React and Skia may hold
+  /// a Metal device, so asking the system default one for its allocations creates nothing new.
+  private static var hasBeenOnScreen = false
+  private static var metalDevice: MTLDevice?
   private static let queue = DispatchQueue(label: "sc.process-footprint", qos: .utility)
 
   /// Observe the app's transitions and memory warnings. Idempotent; call on main at launch.
@@ -83,7 +88,14 @@ enum ProcessFootprintSampler {
         // Zero means the call is unsupported here (a simulator, or a Mac), not a process at its limit.
         availableBytes: available > 0 ? available : nil,
         residentBytes: vm?.resident,
-        uptimeMs: uptimeMs()))
+        uptimeMs: uptimeMs(),
+        internalBytes: vm?.anonymous,
+        compressedBytes: vm?.compressed,
+        graphicsBytes: vm?.graphics,
+        purgeableNonvolatileBytes: vm?.purgeableNonvolatile,
+        mediaBytes: vm?.media,
+        mallocBytes: mallocInUse(),
+        metalAllocatedBytes: metalAllocated()))
   }
 
   private static func setState(_ state: UIApplication.State) {
@@ -96,6 +108,7 @@ enum ProcessFootprintSampler {
     }
     lock.lock()
     appState = name
+    if state == .active { hasBeenOnScreen = true }
     lock.unlock()
   }
 
@@ -105,8 +118,19 @@ enum ProcessFootprintSampler {
     return appState
   }
 
-  /// `TASK_VM_INFO` for this task. The peak is read only when the kernel filled that far.
-  private static func vmInfo() -> (footprint: UInt64, peak: UInt64?, resident: UInt64)? {
+  private struct VMInfo {
+    var footprint: UInt64
+    var peak: UInt64?
+    var resident: UInt64
+    var anonymous: UInt64
+    var compressed: UInt64
+    var graphics: UInt64?
+    var purgeableNonvolatile: UInt64?
+    var media: UInt64?
+  }
+
+  /// `TASK_VM_INFO` for this task. A ledger field is read only when the kernel filled that far.
+  private static func vmInfo() -> VMInfo? {
     var info = task_vm_info_data_t()
     var count = mach_msg_type_number_t(
       MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
@@ -117,14 +141,47 @@ enum ProcessFootprintSampler {
     }
     guard result == KERN_SUCCESS else { return nil }
     let filled = Int(count) * MemoryLayout<integer_t>.size
-    let peakEnd =
-      (MemoryLayout<task_vm_info_data_t>.offset(of: \.ledger_phys_footprint_peak) ?? Int.max)
-      + MemoryLayout<UInt64>.size
-    return (
+    /// The ledger fields are `int64_t`; a negative one is a kernel accounting glitch, not a size.
+    func ledger(_ path: KeyPath<task_vm_info_data_t, Int64>, plus extra: KeyPath<task_vm_info_data_t, Int64>? = nil) -> UInt64? {
+      let paths = [path] + (extra.map { [$0] } ?? [])
+      var total: Int64 = 0
+      for p in paths {
+        guard let offset = MemoryLayout<task_vm_info_data_t>.offset(of: p),
+          filled >= offset + MemoryLayout<Int64>.size
+        else { return nil }
+        total += max(0, info[keyPath: p])
+      }
+      return UInt64(total)
+    }
+    return VMInfo(
       footprint: info.phys_footprint,
-      peak: filled >= peakEnd ? UInt64(info.ledger_phys_footprint_peak) : nil,
-      resident: info.resident_size
+      peak: ledger(\.ledger_phys_footprint_peak),
+      resident: info.resident_size,
+      anonymous: info.internal,
+      compressed: info.compressed,
+      graphics: ledger(\.ledger_tag_graphics_footprint, plus: \.ledger_tag_graphics_footprint_compressed),
+      purgeableNonvolatile: ledger(
+        \.ledger_purgeable_nonvolatile, plus: \.ledger_purgeable_novolatile_compressed),
+      media: ledger(\.ledger_tag_media_footprint, plus: \.ledger_tag_media_footprint_compressed)
     )
+  }
+
+  /// Bytes in use across every malloc zone.
+  private static func mallocInUse() -> UInt64? {
+    var stats = malloc_statistics_t()
+    malloc_zone_statistics(nil, &stats)
+    return stats.size_in_use > 0 ? UInt64(stats.size_in_use) : nil
+  }
+
+  /// What the system default Metal device has allocated in this process — Skia's textures and
+  /// buffers. Nil until the app has been on screen; see `hasBeenOnScreen`.
+  private static func metalAllocated() -> UInt64? {
+    lock.lock()
+    defer { lock.unlock() }
+    guard hasBeenOnScreen else { return nil }
+    if metalDevice == nil { metalDevice = MTLCreateSystemDefaultDevice() }
+    guard let device = metalDevice else { return nil }
+    return UInt64(device.currentAllocatedSize)
   }
 
   private static func uptimeMs() -> UInt64? {

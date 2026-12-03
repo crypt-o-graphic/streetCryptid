@@ -199,6 +199,35 @@ pub struct ProcessFootprintSample {
     pub resident_bytes: Option<u64>,
     /// Since the process started.
     pub uptime_ms: Option<u64>,
+    // What the footprint is made of. On 2026-12-03 an iPhone 14 Pro sat at 1.1 GB with Rust at
+    // 8 MB and the map's caches plus the JS heap at ~160 MB, and nothing could name the other
+    // ~850 MB. Each is from `task_vm_info` unless it says otherwise; see `infra/otel/README.md`.
+    /// `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+    #[uniffi(default = None)]
+    pub internal_bytes: Option<u64>,
+    /// `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+    #[uniffi(default = None)]
+    pub compressed_bytes: Option<u64>,
+    /// `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+    /// graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+    #[uniffi(default = None)]
+    pub graphics_bytes: Option<u64>,
+    /// `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+    /// Untagged Metal textures and buffers are counted here.
+    #[uniffi(default = None)]
+    pub purgeable_nonvolatile_bytes: Option<u64>,
+    /// `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+    #[uniffi(default = None)]
+    pub media_bytes: Option<u64>,
+    /// `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+    /// Native, Foundation). Not the Hermes heap, which maps its own segments.
+    #[uniffi(default = None)]
+    pub malloc_bytes: Option<u64>,
+    /// `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+    /// with. Read only once the app has been on screen, so a background-only process does not
+    /// create a Metal device just to report that it has none.
+    #[uniffi(default = None)]
+    pub metal_allocated_bytes: Option<u64>,
 }
 
 /// Record one iOS footprint sample as a `process.footprint` span.
@@ -225,6 +254,13 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         memory.uptime_ms = tracing::field::Empty,
         memory.rust_live_bytes = tracing::field::Empty,
         memory.open_span_events = tracing::field::Empty,
+        memory.internal_bytes = tracing::field::Empty,
+        memory.compressed_bytes = tracing::field::Empty,
+        memory.graphics_bytes = tracing::field::Empty,
+        memory.purgeable_nonvolatile_bytes = tracing::field::Empty,
+        memory.media_bytes = tracing::field::Empty,
+        memory.malloc_bytes = tracing::field::Empty,
+        memory.metal_allocated_bytes = tracing::field::Empty,
     );
     if let Some(state) = &sample.app_state {
         span.record("memory.app_state", state.as_str());
@@ -244,6 +280,13 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         ("memory.uptime_ms", sample.uptime_ms),
         ("memory.rust_live_bytes", rust.map(|r| r.live_bytes)),
         ("memory.open_span_events", Some(ledger.open_span_events)),
+        ("memory.internal_bytes", sample.internal_bytes),
+        ("memory.compressed_bytes", sample.compressed_bytes),
+        ("memory.graphics_bytes", sample.graphics_bytes),
+        ("memory.purgeable_nonvolatile_bytes", sample.purgeable_nonvolatile_bytes),
+        ("memory.media_bytes", sample.media_bytes),
+        ("memory.malloc_bytes", sample.malloc_bytes),
+        ("memory.metal_allocated_bytes", sample.metal_allocated_bytes),
     ];
     for (field, value) in u64s {
         if let Some(value) = value {
@@ -264,6 +307,8 @@ mod tests {
             app_state: Some("background".into()),
             footprint_bytes: Some(1_100_000_000),
             available_bytes: Some(50_000_000),
+            graphics_bytes: Some(600_000_000),
+            metal_allocated_bytes: Some(550_000_000),
             ..Default::default()
         });
     }
