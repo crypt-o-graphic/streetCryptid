@@ -1018,6 +1018,15 @@ Caches register while mounted (`registerMapMemory`) and are summed per owner. Re
 is what freeing it on backgrounding would give back, and the rest is Skia's GPU resources, React
 Native and Rust. Only in builds with `EXPO_PUBLIC_DEV_TELEMETRY=1`.
 
+**The map is released off screen** (`src/features/map/perf/map-release.ts`): after 60 s in the
+background, or at once on a memory warning there, the map unmounts and disposes its region bitmaps,
+its tile cache and its Skia surface, and it remounts on the user when the app comes back. It exists
+because on 2026-12-01..03 84f86b144a was killed for memory pressure 7-11 times a day at 0.5-1.1 GB,
+with a memory warning arriving at 514 MB and ~2.8 GB of its own limit to spare: the phone was short,
+and jetsam takes the largest background process first. `map.memory{memory.trigger=map_released}`
+is sampled 5 s after the unmount (`map.mounted = 0`; the Hermes heap only shrinks at its next
+collection), and the next `process.footprint` `pulse` says what the process gave back.
+
 ```traceql
 # The map's caches and the JS heap at each transition, one phone.
 { name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
