@@ -33,6 +33,14 @@ interface FriendLocatorStackProps {
 /** Gap between two cryptid cards in the row above the pin. */
 const ART_GAP_X = 3;
 const LABEL_ROW_HEIGHT = 24;
+/**
+ * Cryptid cards drawn above the pin before the rest fold into a "+N" card. A
+ * stack only grows past four when its friends are at one place (the map keeps
+ * a separable crowd as a count puck), and a card per head would then run off
+ * the screen. Every name row is still drawn, so everyone stays findable.
+ */
+const MAX_ART_CARDS = 4;
+const OVERFLOW_CARD_WIDTH = 30;
 
 /** A shared pin with collated ASCII avatars and individually selectable name rows. */
 export function FriendLocatorStack({
@@ -56,16 +64,29 @@ export function FriendLocatorStack({
   // cleanly and the icons did not, so a stack of three friends showed one cryptid
   // and two slivers. A row costs width, which a marker has to spare, rather than
   // legibility, which is the entire point of the drawing.
+  const others = ordered.filter((friend) => !friend.self);
+  // The selected friend's card always makes the cut; it reads last, like its row.
+  const selectedOther = others.filter((friend) => friend.selected).slice(0, 1);
+  const carded =
+    others.length <= MAX_ART_CARDS
+      ? others
+      : [
+          ...others
+            .filter((friend) => !selectedOther.includes(friend))
+            .slice(0, MAX_ART_CARDS - selectedOther.length),
+          ...selectedOther,
+        ];
+  const overflow = others.filter((friend) => !carded.includes(friend));
   let artCursorX = 0;
-  const art = ordered
-    .filter((friend) => !friend.self)
-    .map((friend) => {
-      const sigil = normalizeAsciiArt(friend.sigil || '?');
-      const metrics = sigilMetrics(sigil);
-      const left = artCursorX;
-      artCursorX += metrics.width + ART_GAP_X;
-      return { friend, sigil, metrics, left };
-    });
+  const art = carded.map((friend) => {
+    const sigil = normalizeAsciiArt(friend.sigil || '?');
+    const metrics = sigilMetrics(sigil);
+    const left = artCursorX;
+    artCursorX += metrics.width + ART_GAP_X;
+    return { friend, sigil, metrics, left };
+  });
+  const overflowLeft = artCursorX;
+  if (overflow.length > 0) artCursorX += OVERFLOW_CARD_WIDTH + ART_GAP_X;
   const artWidth = Math.max(0, artCursorX - ART_GAP_X);
   const artHeight = Math.max(0, ...art.map(({ metrics }) => metrics.height));
   const handleWidth = Math.max(
@@ -138,6 +159,27 @@ export function FriendLocatorStack({
           </Text>
         </View>
       ))}
+      {overflow.length > 0 ? (
+        <View
+          accessibilityElementsHidden
+          importantForAccessibility="no-hide-descendants"
+          style={[
+            styles.artPanel,
+            {
+              backgroundColor: panelColor,
+              borderColor: overflow[0].color,
+              height: artHeight,
+              left: overflowLeft,
+              top: 0,
+              width: OVERFLOW_CARD_WIDTH,
+            },
+          ]}
+        >
+          <Text allowFontScaling={false} style={[styles.overflow, { color: overflow[0].color }]}>
+            +{overflow.length}
+          </Text>
+        </View>
+      ) : null}
 
       <View style={[styles.outerRing, { borderColor: pinColor, top: pinTop + 1 }]} />
       <View style={[styles.innerRing, { borderColor: pinColor, top: pinTop + 8 }]} />
@@ -202,6 +244,12 @@ const styles = StyleSheet.create({
   art: {
     fontFamily: 'IBMPlexMono_500Medium',
     includeFontPadding: false,
+  },
+  overflow: {
+    fontFamily: 'Rajdhani_700Bold',
+    fontSize: 13,
+    fontWeight: '700',
+    lineHeight: 16,
   },
   outerRing: {
     borderRadius: 15,

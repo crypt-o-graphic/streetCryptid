@@ -1,4 +1,4 @@
-import { clusterMarkers } from '../marker-clusters';
+import { clusterMarkers, separatesByZoom } from '../marker-clusters';
 
 describe('clusterMarkers', () => {
   it('keeps separated markers independent', () => {
@@ -53,5 +53,32 @@ describe('clusterMarkers', () => {
     expect(clusterMarkers(markers, 44 / 1)).toEqual([markers]);
     // Zoomed IN (committed scale 4), the same two are comfortably apart.
     expect(clusterMarkers(markers, 44 / 4)).toHaveLength(2);
+  });
+});
+
+describe('separatesByZoom', () => {
+  const at = (id: string, x: number, y = 0) => ({ id, anchor: [x, y] as [number, number] });
+
+  it('is false for friends at the same place, however far the camera can zoom', () => {
+    const cluster = [at('a', 0), at('b', 0), at('c', 0.5), at('d', 0, 0.5), at('e', 0.2)];
+
+    expect(separatesByZoom(cluster, 44, 64)).toBe(false);
+  });
+
+  it('is true once the zoom ceiling can pull the group apart', () => {
+    const cluster = [at('a', 0), at('b', 30)];
+
+    // Together at the anchor zoom…
+    expect(clusterMarkers(cluster, 44)).toHaveLength(1);
+    // …apart by scale 2, which the ceiling allows.
+    expect(separatesByZoom(cluster, 44, 2)).toBe(true);
+    // A ceiling at the current scale leaves nothing to zoom into.
+    expect(separatesByZoom(cluster, 44, 1)).toBe(false);
+  });
+
+  it('counts a partial split — one friend down the road — as separating', () => {
+    const cluster = [at('a', 0), at('b', 0), at('c', 0), at('d', 0), at('e', 0), at('f', 20)];
+
+    expect(separatesByZoom(cluster, 44, 8)).toBe(true);
   });
 });
