@@ -60,6 +60,12 @@ pub enum LocationRuntimeKind {
     /// design: every ordinary crossing is answered by the next fix, and this is the backstop that
     /// keeps a suspended process from being left outside the only fence that could wake it.
     FenceRearm,
+    /// The native refresh (`NativeRefreshTask`, a `BGProcessingTask`). One per run, at its end:
+    /// `reason` is `completed`, `expired` or `skipped`, and `detail` has `delay_ms` (how late
+    /// against the `earliestBeginDate` it was submitted with) and `ran_ms`. Also
+    /// `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
+    /// refresh that ran, one that never ran and one that was never accepted looked the same.
+    Refresh,
 }
 
 impl LocationRuntimeKind {
@@ -78,6 +84,7 @@ impl LocationRuntimeKind {
             Self::Authorization => "authorization",
             Self::PublishAssertion => "publish_assertion",
             Self::FenceRearm => "fence_rearm",
+            Self::Refresh => "refresh",
         }
     }
 }
@@ -257,6 +264,7 @@ mod tests {
             LocationRuntimeKind::Authorization,
             LocationRuntimeKind::PublishAssertion,
             LocationRuntimeKind::FenceRearm,
+            LocationRuntimeKind::Refresh,
         ] {
             record_location_runtime(event(kind));
         }
@@ -278,6 +286,7 @@ mod tests {
             LocationRuntimeKind::Authorization,
             LocationRuntimeKind::PublishAssertion,
             LocationRuntimeKind::FenceRearm,
+            LocationRuntimeKind::Refresh,
         ];
         let spellings: std::collections::HashSet<_> = all.iter().map(|k| k.as_str()).collect();
         assert_eq!(spellings.len(), all.len());

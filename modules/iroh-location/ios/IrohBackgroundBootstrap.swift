@@ -183,6 +183,8 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   public func applicationWillEnterForeground(_ application: UIApplication) {
     ProtectedDataGate.poll(via: "foreground")
     BackgroundWakeLedger.enterForeground()
+    // What iOS holds, for `wake.refresh_os_*` on the next `device.health`.
+    NativeRefreshTask.probePending()
   }
 }
 

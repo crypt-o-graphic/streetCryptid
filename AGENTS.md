@@ -180,6 +180,15 @@ Conventions when changing that code:
   on 2026-09-29 an iPhone reported 88 s in one window and nothing could say whether that was 88 s
   in a minute (an exception) or across twenty (7%), or whose it was. `rust` is ONE thread: UniFFI's
   tokio runtime is async-compat's current-thread `async-compat/tokio-1`, iroh's endpoint included.
+- **The native refresh is measured too, because it barely runs.** Over the week to 2026-12-03
+  eleven iPhones, each asking `NativeRefreshTask` for a wake every 15 minutes, got about 60
+  between them, 44 on the field-soak SE (on a charger); seven got one or none. Process starts were
+  hours apart, so replacement was not the cause, and nothing could say whether `submit` failed or
+  iOS simply never chose the task. Now every submit, refusal, fire and ending is a `wake.refresh_*`
+  counter (with `refresh_overdue_ms` for the pending request, and `refresh_os_*` from
+  `getPendingTaskRequests` at foreground), and each run is `location.runtime{event=refresh}` with
+  `delay_ms`. Read those before deciding the task class (`BGProcessingTask` vs `BGAppRefreshTask`).
+  A run's ending waits at most 2 s for main to build its span, then completes the task regardless.
 - **A pocketed app pulls friends natively, under a deadline, and every pull is watched.** On
   2026-10-09 the fleet showed a foreground-launched iPhone, backgrounded and resident, taking 4892
   wakes and 0 pulls in six hours: `pullFriendFixes` ran only when the native runtime owned the node,

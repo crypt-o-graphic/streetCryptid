@@ -105,6 +105,35 @@ enum BackgroundWakeLedger {
   private static let publishOpen = "sc.bg.publish_open"
   private static let publishOpenProcess = "sc.bg.publish_open_process"
 
+  /// The native refresh (`NativeRefreshTask`, a `BGProcessingTask`): what we asked iOS for and what
+  /// it gave. On 2026-12-03 eleven iPhones that each asked for a wake every 15 minutes got about
+  /// 60 between them in a week, 44 of those on the field-soak SE, which sits on a charger. Nothing
+  /// could say whether the requests were failing, being replaced before they came due, or simply
+  /// never chosen, because `submit` errors went only to `NSLog` and a fire left no record of its
+  /// own. These are those records.
+  private static let refreshSubmitted = "sc.bg.refresh_submitted"
+  private static let refreshSubmitFailed = "sc.bg.refresh_submit_failed"
+  /// iOS launched the handler. Against `completed` + `expired` + `skipped`, the difference is runs
+  /// the process did not survive.
+  private static let refreshFired = "sc.bg.refresh_fired"
+  private static let refreshCompleted = "sc.bg.refresh_completed"
+  /// iOS ran the task's expiration handler before the work finished.
+  private static let refreshExpired = "sc.bg.refresh_expired"
+  /// Fired with nothing to do: sharing off, or still locked after a reboot.
+  private static let refreshSkipped = "sc.bg.refresh_skipped"
+  /// How late each run came against the `earliestBeginDate` it was submitted with.
+  private static let refreshDelayMsTotal = "sc.bg.refresh_delay_ms_total"
+  private static let refreshDelayMsMax = "sc.bg.refresh_delay_ms_max"
+  /// State, not counts: not reset. The `earliestBeginDate` of the request we believe is pending
+  /// (cleared when it fires or is cancelled), the last submit error, when a run last fired, and
+  /// what `getPendingTaskRequests` last said, so our bookkeeping can be checked against iOS's.
+  private static let refreshDueAt = "sc.bg.refresh_due_at_ms"
+  private static let refreshLastError = "sc.bg.refresh_last_submit_error"
+  private static let refreshLastFiredAt = "sc.bg.refresh_last_fired_at_ms"
+  private static let refreshOsPending = "sc.bg.refresh_os_pending"
+  private static let refreshOsDueAt = "sc.bg.refresh_os_due_at_ms"
+  private static let refreshOsProbedAt = "sc.bg.refresh_os_probed_at_ms"
+
   /// Marks of an open window. Absent means nothing is being timed, which is the ordinary state of a
   /// foregrounded app.
   private static let openCpu = "sc.bg.open_cpu_ms"
@@ -425,6 +454,103 @@ enum BackgroundWakeLedger {
 
   static func notePublishPushDeferred() { bump(publishPushDeferred) }
 
+  // MARK: - Native refresh
+
+  private static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+  /// A request was accepted by `BGTaskScheduler.submit`. It replaces any pending one, so its date is
+  /// the one now due.
+  static func noteRefreshSubmitted(earliest: Date) {
+    bump(refreshSubmitted)
+    defaults.set(earliest.timeIntervalSince1970 * 1000, forKey: refreshDueAt)
+  }
+
+  /// `submit` threw. `code` is the `BGTaskScheduler.Error` code (1 unavailable, 2 too many pending,
+  /// 3 not permitted) or whatever the error carried.
+  static func noteRefreshSubmitFailed(code: String) {
+    bump(refreshSubmitFailed)
+    defaults.set(code, forKey: refreshLastError)
+  }
+
+  /// The pending request was withdrawn: sharing was switched off.
+  static func noteRefreshCancelled() {
+    defaults.removeObject(forKey: refreshDueAt)
+  }
+
+  /// iOS launched the handler. Returns how late the run is against the date it was submitted with,
+  /// when that date is known (a request submitted by an older build has none).
+  @discardableResult
+  static func noteRefreshFired() -> Double? {
+    bump(refreshFired)
+    let now = nowMs()
+    defaults.set(now, forKey: refreshLastFiredAt)
+    guard let due = defaults.object(forKey: refreshDueAt) as? Double else { return nil }
+    defaults.removeObject(forKey: refreshDueAt)
+    let delay = max(0, now - due)
+    defaults.set(defaults.double(forKey: refreshDelayMsTotal) + delay, forKey: refreshDelayMsTotal)
+    if delay > defaults.double(forKey: refreshDelayMsMax) {
+      defaults.set(delay, forKey: refreshDelayMsMax)
+    }
+    return delay
+  }
+
+  enum RefreshEnding { case completed, expired, skipped }
+
+  /// How a run that `noteRefreshFired` counted ended. Exactly once per run.
+  static func noteRefreshEnded(_ ending: RefreshEnding) {
+    switch ending {
+    case .completed: bump(refreshCompleted)
+    case .expired: bump(refreshExpired)
+    case .skipped: bump(refreshSkipped)
+    }
+  }
+
+  /// What `getPendingTaskRequests` said: whether iOS holds our request, and for when.
+  static func noteRefreshOsPending(_ pending: Bool, earliest: Date?) {
+    defaults.set(pending, forKey: refreshOsPending)
+    if let earliest {
+      defaults.set(earliest.timeIntervalSince1970 * 1000, forKey: refreshOsDueAt)
+    } else {
+      defaults.removeObject(forKey: refreshOsDueAt)
+    }
+    defaults.set(nowMs(), forKey: refreshOsProbedAt)
+  }
+
+  /// The `refresh_*` attributes. `refresh_overdue_ms` is how far past its earliest date the pending
+  /// request is: positive and climbing means iOS is holding a request it will not run.
+  private static func refreshSnapshot(into out: inout [String: Any]) {
+    let now = nowMs()
+    for (key, name) in [
+      (refreshSubmitted, "refresh_submitted"), (refreshSubmitFailed, "refresh_submit_failed"),
+      (refreshFired, "refresh_fired"), (refreshCompleted, "refresh_completed"),
+      (refreshExpired, "refresh_expired"), (refreshSkipped, "refresh_skipped"),
+    ] {
+      out[name] = defaults.integer(forKey: key)
+    }
+    out["refresh_delay_ms_total"] = Int(defaults.double(forKey: refreshDelayMsTotal))
+    out["refresh_delay_ms_max"] = Int(defaults.double(forKey: refreshDelayMsMax))
+    out["refresh_registered"] = NativeRefreshTask.isRegistered
+    if let due = defaults.object(forKey: refreshDueAt) as? Double {
+      out["refresh_pending"] = true
+      out["refresh_overdue_ms"] = Int(now - due)
+    } else {
+      out["refresh_pending"] = false
+    }
+    if let error = defaults.string(forKey: refreshLastError) {
+      out["refresh_last_submit_error"] = error
+    }
+    if let fired = defaults.object(forKey: refreshLastFiredAt) as? Double {
+      out["refresh_last_fired_age_ms"] = Int(now - fired)
+    }
+    if let probed = defaults.object(forKey: refreshOsProbedAt) as? Double {
+      out["refresh_os_pending"] = defaults.bool(forKey: refreshOsPending)
+      out["refresh_os_probe_age_ms"] = Int(now - probed)
+      if let due = defaults.object(forKey: refreshOsDueAt) as? Double {
+        out["refresh_os_overdue_ms"] = Int(now - due)
+      }
+    }
+  }
+
   private static func bump(_ key: String) {
     defaults.set(defaults.integer(forKey: key) + 1, forKey: key)
   }
@@ -528,6 +654,7 @@ enum BackgroundWakeLedger {
     }
     out["publish_held_ms_total"] = Int(defaults.double(forKey: publishHeldMsTotal))
     out["publish_held_ms_max"] = Int(defaults.double(forKey: publishHeldMsMax))
+    refreshSnapshot(into: &out)
     if let at = defaults.object(forKey: pullOpenAt) as? Double {
       out["pull_open"] = true
       out["pull_open_age_ms"] = Int(Date().timeIntervalSince1970 * 1000 - at)
@@ -553,11 +680,15 @@ enum BackgroundWakeLedger {
       publishBegun, publishCompleted, publishExpired, publishStranded, publishPushDeferred,
       publishHeldMsTotal, publishHeldMsMax,
     ]
+    let refreshes = [
+      refreshSubmitted, refreshSubmitFailed, refreshFired, refreshCompleted, refreshExpired,
+      refreshSkipped, refreshDelayMsTotal, refreshDelayMsMax,
+    ]
     for key in [
       wakes, bgLaunches, jsBoots, cpuTotal, cpuMax, wallTotal, wallAtCpuMax, syncs, dropped,
       windowsOrphaned,
     ]
-      + groups + pulls + publishes
+      + groups + pulls + publishes + refreshes
     {
       defaults.removeObject(forKey: key)
     }

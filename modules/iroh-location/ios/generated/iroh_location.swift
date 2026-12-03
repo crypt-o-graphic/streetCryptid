@@ -9278,6 +9278,14 @@ public enum LocationRuntimeKind: Equatable, Hashable {
      * keeps a suspended process from being left outside the only fence that could wake it.
      */
     case fenceRearm
+    /**
+     * The native refresh (`NativeRefreshTask`, a `BGProcessingTask`). One per run, at its end:
+     * `reason` is `completed`, `expired` or `skipped`, and `detail` has `delay_ms` (how late
+     * against the `earliestBeginDate` it was submitted with) and `ran_ms`. Also
+     * `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
+     * refresh that ran, one that never ran and one that was never accepted looked the same.
+     */
+    case refresh
 
 
 
@@ -9324,6 +9332,8 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         case 12: return .publishAssertion
         
         case 13: return .fenceRearm
+        
+        case 14: return .refresh
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -9383,6 +9393,10 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         
         case .fenceRearm:
             writeInt(&buf, Int32(13))
+        
+        
+        case .refresh:
+            writeInt(&buf, Int32(14))
         
         }
     }
