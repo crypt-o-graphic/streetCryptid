@@ -1311,6 +1311,11 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func recordOwnPublished(seq: UInt64, fix: LocationFix) async 
     
     /**
+     * Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+     */
+    func recordOwnVisited(fix: LocationFix) async 
+    
+    /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
      * so they can wrap fixes for you.
      */
@@ -1564,6 +1569,13 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * them. The app appends them to its own trail; see [`own_log`] for why the replica cannot.
      */
     func takeOwnPublished() async throws  -> [OwnPublished]
+    
+    /**
+     * The first accepted fix in each exploration hex since the app last asked, oldest first, and
+     * forget them. Published positions are one per slot; these fill the hexes between them. See
+     * [`own_log`] ("Visited hexes"). Never leaves the device.
+     */
+    func takeOwnVisited() async throws  -> [LocationFix]
     
     /**
      * A shareable endpoint ticket (dialing info) for the contact card / bootstrap.
@@ -2977,6 +2989,27 @@ open func recordOwnPublished(seq: UInt64, fix: LocationFix)async   {
 }
     
     /**
+     * Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+     */
+open func recordOwnVisited(fix: LocationFix)async   {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_record_own_visited(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeLocationFix_lower(fix)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_void,
+            completeFunc: ffi_iroh_location_rust_future_complete_void,
+            freeFunc: ffi_iroh_location_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
      * so they can wrap fixes for you.
      */
@@ -3651,6 +3684,28 @@ open func takeOwnPublished()async throws  -> [OwnPublished]  {
             completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeOwnPublished.lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * The first accepted fix in each exploration hex since the app last asked, oldest first, and
+     * forget them. Published positions are one per slot; these fill the hexes between them. See
+     * [`own_log`] ("Visited hexes"). Never leaves the device.
+     */
+open func takeOwnVisited()async throws  -> [LocationFix]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_take_own_visited(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeLocationFix.lift,
             errorHandler: FfiConverterTypeLocationError_lift
         )
 }
@@ -10506,6 +10561,31 @@ fileprivate struct FfiConverterSequenceTypeIncomingFix: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeLocationFix: FfiConverterRustBuffer {
+    typealias SwiftType = [LocationFix]
+
+    public static func write(_ value: [LocationFix], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLocationFix.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LocationFix] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LocationFix]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLocationFix.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeMeshPeer: FfiConverterRustBuffer {
     typealias SwiftType = [MeshPeer]
 
@@ -11456,6 +11536,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_record_own_published() != 15233) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_method_locationnode_record_own_visited() != 52654) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_method_locationnode_recv_public() != 14228) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11544,6 +11627,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_take_own_published() != 62996) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_take_own_visited() != 19652) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_ticket() != 17929) {

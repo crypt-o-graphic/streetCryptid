@@ -865,6 +865,13 @@ public final class IrohLocationModule: Module {
       return try await node.takeOwnPublished().map { ["seq": Double($0.seq), "fix": fixToDict($0.fix)] }
     }
 
+    // The first accepted fix in each exploration hex since the app last asked: the hexes a walk
+    // crossed between publishes. Local only. See `own_log.rs` ("Visited hexes").
+    AsyncFunction("takeOwnVisited") { () async throws -> [[String: Any]] in
+      guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
+      return try await node.takeOwnVisited().map { fixToDict($0) }
+    }
+
     AsyncFunction("outboxPending") { () async throws -> Double in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
       return Double(try await node.outboxPending())

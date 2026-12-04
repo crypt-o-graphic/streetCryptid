@@ -195,6 +195,11 @@ class FakeNativeModule {
   async takeOwnPublished() {
     return this.ownPublished.splice(0);
   }
+  /** The first accepted fix in each hex the drain saw — see `own_log.rs` ("Visited hexes"). */
+  ownVisited: FakeFix[] = [];
+  async takeOwnVisited() {
+    return this.ownVisited.splice(0);
+  }
   /** Who the last natively-sealed envelope left out, as `<endpoint>:<reason>`. */
   sealDroppedPeers: string[] | null = null;
   async lastSealReport() {
@@ -1416,5 +1421,48 @@ describe('LocationSharingService — what the native drain did while JS was away
     const own = await svc.selfTrail(0);
     expect(own.map((p) => p.seq)).toEqual(expect.arrayContaining([41, 42, 43]));
     expect(mockHolder.mod.ownPublished).toHaveLength(0);
+  });
+
+  // Publishes are one per five-minute slot and a hex is ~350 m across, so a walk fed only by
+  // them lit every other hex. The hexes between publishes go to the exploration store, not the
+  // trail: the trail is keyed on the seq a position went out under, and these went nowhere.
+  it('hands every hex native visited to the exploration store, and none to the trail', async () => {
+    const recorded: number[][] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push([...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownPublished = [{ seq: 50, fix: at(1_000) }];
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200), at(1_400)];
+
+    await svc.syncTrail(0);
+
+    expect(recorded.flat()).toEqual([1_000, 1_200, 1_400]);
+    expect(mockHolder.mod.ownVisited).toHaveLength(0);
+    const own = await svc.selfTrail(0);
+    expect(own.filter((p) => p.fix.ts === 1_200 || p.fix.ts === 1_400)).toHaveLength(0);
+  });
+
+  it('still syncs on a binary without the visited log', async () => {
+    const svc = makeService({
+      exploration: {
+        recordFixes: async () => {
+          throw new Error('nothing to record');
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    (mockHolder.mod as { takeOwnVisited?: unknown }).takeOwnVisited = undefined;
+    mockHolder.mod.ownPublished = [
+      { seq: 60, fix: { lat: 1, lon: 2, accuracyM: 5, headingDeg: 0, ts: 9 } },
+    ];
+    await svc.syncTrail(0);
+    expect((await svc.selfTrail(0)).map((p) => p.seq)).toContain(60);
   });
 });

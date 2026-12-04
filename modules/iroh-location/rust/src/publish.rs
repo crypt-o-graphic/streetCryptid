@@ -160,6 +160,15 @@ pub trait PublishSink: Send + Sync {
     /// precisely the instrument you reach for when you suspect it is not pushing.
     fn flush(&self)
         -> impl std::future::Future<Output = Result<FlushOutcome, PublishError>> + Send;
+
+    /// A fix the gate ACCEPTED, published or not: where this device has been, for its own
+    /// exploration map (`own_log::OwnLog::record_visited`). Publishes are one per slot, and the
+    /// map drawn from them alone missed most of the hexes a walk crossed. Local only, and
+    /// best-effort by contract: it cannot fail or slow the drain beyond a local write.
+    fn visited(&self, fix: &LocationFix) -> impl std::future::Future<Output = ()> + Send {
+        let _ = fix;
+        async {}
+    }
 }
 
 /// Whether a flush actually moved anything off the device.
@@ -622,6 +631,8 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         if accepted {
             state.last_known_fix = Some(StoredFix::from(&fix));
             state.last_accepted_at = Some(now_ms);
+            // Before the battery stop below: the phone was here whether or not it publishes.
+            self.sink.visited(&fix).await;
         }
         let stamped = Stamped {
             motion,
