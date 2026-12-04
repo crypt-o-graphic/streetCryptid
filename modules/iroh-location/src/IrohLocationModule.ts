@@ -270,6 +270,12 @@ export declare class IrohLocationNativeModule
    * the own trail; the replica keeps only the latest fix per author. OPTIONAL: older binaries.
    */
   takeOwnPublished?(): Promise<{ seq: number; fix: NativeLocationFix }[]>;
+  /**
+   * The first accepted fix in each exploration hex the drain saw since the last call, oldest first
+   * — published or not — and forget them. Publishes are one per slot; these are the hexes a walk
+   * crossed between them. Never leaves the device. OPTIONAL: older binaries.
+   */
+  takeOwnVisited?(): Promise<NativeLocationFix[]>;
   /** Fixes captured but not yet sealed, in the native queue. OPTIONAL. */
   outboxPending?(): Promise<number>;
   /** Drop every queued fix (sign-out, or sharing off for good). OPTIONAL. */
