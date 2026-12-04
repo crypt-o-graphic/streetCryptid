@@ -7164,6 +7164,39 @@ public struct ProcessFootprintSample: Equatable, Hashable {
      * Since the process started.
      */
     public var uptimeMs: UInt64?
+    /**
+     * `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+     */
+    public var internalBytes: UInt64?
+    /**
+     * `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+     */
+    public var compressedBytes: UInt64?
+    /**
+     * `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+     * graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+     */
+    public var graphicsBytes: UInt64?
+    /**
+     * `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+     * Untagged Metal textures and buffers are counted here.
+     */
+    public var purgeableNonvolatileBytes: UInt64?
+    /**
+     * `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+     */
+    public var mediaBytes: UInt64?
+    /**
+     * `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+     * Native, Foundation). Not the Hermes heap, which maps its own segments.
+     */
+    public var mallocBytes: UInt64?
+    /**
+     * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+     * with. Read only once the app has been on screen, so a background-only process does not
+     * create a Metal device just to report that it has none.
+     */
+    public var metalAllocatedBytes: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -7190,7 +7223,33 @@ public struct ProcessFootprintSample: Equatable, Hashable {
          */residentBytes: UInt64?, 
         /**
          * Since the process started.
-         */uptimeMs: UInt64?) {
+         */uptimeMs: UInt64?, 
+        /**
+         * `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+         */internalBytes: UInt64? = nil, 
+        /**
+         * `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+         */compressedBytes: UInt64? = nil, 
+        /**
+         * `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+         * graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+         */graphicsBytes: UInt64? = nil, 
+        /**
+         * `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+         * Untagged Metal textures and buffers are counted here.
+         */purgeableNonvolatileBytes: UInt64? = nil, 
+        /**
+         * `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+         */mediaBytes: UInt64? = nil, 
+        /**
+         * `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+         * Native, Foundation). Not the Hermes heap, which maps its own segments.
+         */mallocBytes: UInt64? = nil, 
+        /**
+         * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+         * with. Read only once the app has been on screen, so a background-only process does not
+         * create a Metal device just to report that it has none.
+         */metalAllocatedBytes: UInt64? = nil) {
         self.trigger = trigger
         self.appState = appState
         self.footprintBytes = footprintBytes
@@ -7198,6 +7257,13 @@ public struct ProcessFootprintSample: Equatable, Hashable {
         self.availableBytes = availableBytes
         self.residentBytes = residentBytes
         self.uptimeMs = uptimeMs
+        self.internalBytes = internalBytes
+        self.compressedBytes = compressedBytes
+        self.graphicsBytes = graphicsBytes
+        self.purgeableNonvolatileBytes = purgeableNonvolatileBytes
+        self.mediaBytes = mediaBytes
+        self.mallocBytes = mallocBytes
+        self.metalAllocatedBytes = metalAllocatedBytes
     }
 
     
@@ -7222,7 +7288,14 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
                 footprintPeakBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 availableBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 residentBytes: FfiConverterOptionUInt64.read(from: &buf), 
-                uptimeMs: FfiConverterOptionUInt64.read(from: &buf)
+                uptimeMs: FfiConverterOptionUInt64.read(from: &buf), 
+                internalBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                compressedBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                graphicsBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                purgeableNonvolatileBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                mediaBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                mallocBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                metalAllocatedBytes: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7234,6 +7307,13 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.availableBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.residentBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.uptimeMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.internalBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.compressedBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.graphicsBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.purgeableNonvolatileBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.mediaBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.mallocBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.metalAllocatedBytes, into: &buf)
     }
 }
 
