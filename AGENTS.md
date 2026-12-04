@@ -258,7 +258,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   lengthening the interval stopped publishing for good. The interval is no longer a setting at all
   (`SHARE_INTERVAL_MS`). (2) The replica keeps one slot per author, so `own_log.rs` records every
   published position and JS drains it (`takeOwnPublished`) into the own trail; without it a stretch
-  published with no JS alive reached the trail and the exploration map as one point.
+  published with no JS alive reached the trail and the exploration map as one point. It also keeps
+  the first ACCEPTED fix in each res-9 hex (`takeOwnVisited`, straight into the exploration store),
+  because one publish per slot lit every other hex of a walk; those never enter the trail, which is
+  keyed on wire `seq`.
   (3) `lastSealReport().droppedPeers` + `isDesynced`/`resyncCount` feed the per-friend health
   badges (`refreshSessionHealth`); they were written only by the JS publish path. (4)
   `engine.ingest` / `engine.heartbeat` are emitted by `DrainEngine` itself, with the JS

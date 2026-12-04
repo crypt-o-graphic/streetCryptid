@@ -90,6 +90,38 @@ describe('recordFix', () => {
   });
 });
 
+describe('recordFixes', () => {
+  // The native drain's visited hexes arrive in batches from outside the map; an open map learns
+  // about them only through the subscription.
+  it('records a batch, reports the new cells and notifies subscribers once', async () => {
+    const { db, store } = makeStore();
+    await store.recordFix(fixAt(47.62, -122.32, 500)); // already explored
+    const seen: string[][] = [];
+    store.subscribe((added) => seen.push([...added]));
+
+    const batch = [
+      fixAt(47.62, -122.32, 1000),
+      fixAt(47.63, -122.32, 1100),
+      fixAt(47.64, -122.32, 1200, EXPLORATION_ACCURACY_MAX_M + 1),
+      fixAt(47.65, -122.32, 1300),
+    ];
+    const added = await store.recordFixes(batch);
+
+    expect(added).toHaveLength(2);
+    expect(seen).toEqual([added]);
+    expect(db.cells.size).toBe(3);
+  });
+
+  it('does not notify when nothing is new', async () => {
+    const { store } = makeStore();
+    await store.recordFix(fixAt(47.62, -122.32));
+    const seen: unknown[] = [];
+    store.subscribe((added) => seen.push(added));
+    expect(await store.recordFixes([fixAt(47.62, -122.32, 2000)])).toEqual([]);
+    expect(seen).toEqual([]);
+  });
+});
+
 describe('backfillFromTrail', () => {
   it('folds the whole trail in and advances the cursor past it', async () => {
     const { db, store } = makeStore();
