@@ -52,6 +52,7 @@ import {
   applyPinch,
   clampTranslation,
   hasScaleMotion,
+  quickZoomFactor,
   shouldPrefetchScaleMotion,
   shouldTrackScaleMotion,
   transformDistanceSq,
@@ -125,8 +126,8 @@ const FRIEND_PREFETCH_MAX = 4;
 const DOUBLE_TAP_FACTOR = 2;
 const DOUBLE_TAP_MS = 260;
 /**
- * One-finger zoom (iOS / Google Maps): tap, then touch again and drag — down zooms in, up zooms
- * out, about the second touch. The second touch must land within this long and this close to the
+ * One-finger zoom (Apple Maps): tap, then touch again and drag — up zooms in, down zooms out,
+ * about the second touch. The second touch must land within this long and this close to the
  * first tap, and the first must have been a tap (short).
  */
 const QUICK_ZOOM_TAP_MS = 250;
@@ -139,8 +140,6 @@ const QUICK_ZOOM_SLOP_PX = 40;
 const QUICK_ZOOM_TAP_DRIFT_PX = 12;
 /** Vertical travel of the second touch that commits to zooming. */
 const QUICK_ZOOM_ACTIVATE_PX = 6;
-/** Vertical drag that doubles (or halves) the scale. */
-const QUICK_ZOOM_DOUBLING_PX = 150;
 
 /** Wall clock for gesture worklets (touch events carry no timestamp). */
 function gestureNow(): number {
@@ -1115,10 +1114,10 @@ export function MapView({
           quickZooming.value = true;
           manager.activate();
         }
-        // Down zooms in, up zooms out, about where the second touch landed.
+        // Up zooms in, down zooms out, about where the second touch landed.
         const t = applyPinch(
           quickZoomFrom.value,
-          Math.pow(2, dy / QUICK_ZOOM_DOUBLING_PX),
+          quickZoomFactor(dy),
           quickZoomX.value,
           quickZoomY.value,
           limits
