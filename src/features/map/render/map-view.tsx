@@ -433,6 +433,8 @@ export function MapView({
   const quickZoomY = useSharedValue(0);
   const quickZoomFrom = useSharedValue<ViewTransform>({ k: 1, tx: 0, ty: 0 });
   const quickZooming = useSharedValue(false);
+  /** The pan won the race for an armed touch and is zooming in the one-finger zoom's place. */
+  const panQuickZooming = useSharedValue(false);
   /** Transform at the last prefetch check, to gate by movement. */
   const lastPrefetch = useSharedValue<ViewTransform>({ k: 1, tx: 0, ty: 0 });
   /** Resets the pan stride origin on the first frame after scale motion ends. */
@@ -1001,10 +1003,41 @@ export function MapView({
       runOnJS(commit)({ k: k.value, tx: tx.value, ty: ty.value });
     };
 
+    // Where an armed touch at view-relative `y` puts the camera: up zooms in, down zooms out,
+    // about where that touch landed.
+    const quickZoomTo = (y: number) => {
+      'worklet';
+      const t = applyPinch(
+        quickZoomFrom.value,
+        quickZoomFactor(y - quickZoomY.value),
+        quickZoomX.value,
+        quickZoomY.value,
+        limits
+      );
+      k.value = t.k;
+      tx.value = t.tx;
+      ty.value = t.ty;
+    };
+
+    // A fast drag crosses the pan's activation distance in the same touch event as the one-finger
+    // zoom's, and the pan, activating natively, wins the race. That used to turn a quick
+    // tap-then-drag into a pan. What a touch means is decided when it lands, not by which
+    // recognizer gets there first: a pan that wins an armed touch zooms.
     const pan = Gesture.Pan()
       .maxPointers(2)
       .onBegin(beginTouch)
+      .onStart((e) => {
+        panQuickZooming.value = quickZoomArmed.value && e.numberOfPointers === 1;
+      })
       .onChange((e) => {
+        if (panQuickZooming.value) {
+          if (e.numberOfPointers === 1) {
+            quickZoomTo(e.y);
+            return;
+          }
+          // A second finger landed: an ordinary two-finger gesture from here on.
+          panQuickZooming.value = false;
+        }
         const t = applyPan(
           { k: k.value, tx: tx.value, ty: ty.value },
           e.changeX,
@@ -1016,7 +1049,9 @@ export function MapView({
       })
       .onEnd((e) => {
         const speed = Math.hypot(e.velocityX, e.velocityY);
-        if (speed < MIN_FLING_SPEED) {
+        // A zoom does not fling.
+        if (panQuickZooming.value || speed < MIN_FLING_SPEED) {
+          panQuickZooming.value = false;
           commitNow();
           return;
         }
@@ -1079,6 +1114,7 @@ export function MapView({
       .onTouchesDown((e, manager) => {
         const touch = e.allTouches[0];
         if (e.numberOfTouches !== 1 || !touch) {
+          quickZoomArmed.value = false;
           manager.fail();
           return;
         }
@@ -1114,17 +1150,7 @@ export function MapView({
           quickZooming.value = true;
           manager.activate();
         }
-        // Up zooms in, down zooms out, about where the second touch landed.
-        const t = applyPinch(
-          quickZoomFrom.value,
-          quickZoomFactor(dy),
-          quickZoomX.value,
-          quickZoomY.value,
-          limits
-        );
-        k.value = t.k;
-        tx.value = t.tx;
-        ty.value = t.ty;
+        quickZoomTo(touch.y);
       })
       .onTouchesUp((e, manager) => {
         const touch = e.changedTouches[0];
