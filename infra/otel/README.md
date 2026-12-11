@@ -120,7 +120,8 @@ bg.refresh         (the OS-scheduled periodic wake; bg.refresh.expired if iOS cu
 │                  `bg.wake` span any more, and no `bg.backfill`.
 └ bg.dispatch      (branch: mounted | headless)
   └ engine.stamp   (call, motion, fix_state_before, fix_state)  ─ native; at the decision, BEFORE the push
-  └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?)
+  └ own_log.visited_batch (batch, accepted, recorded)  ─ native, iOS; the earlier positions of a Core Location batch, exploration hexes only, never published
+  └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?, fix.accuracy_m, fix.accuracy_bucket)
     └ outbox.enqueue (coalesced / overflow?)
     └ outbox.drain   (published/retained, publish.failed reason)
       └ publish.fix        (sc.seq)
@@ -680,6 +681,19 @@ Read a pulse like this:
   drive (a quarter of crossings came within a second of the fix that drew the fence), and it is
   what preceded seventeen hours of silence from `14befa639f` that day. A crossing now holds
   background time until the fence is redrawn, so `crossed` should never be the last word.
+
+**A departure says how far the phone had gone** (2026-12-04). A `transition` into `moving`
+carries the stop it left in `location.detail`: `stop_age_s` (how long the stop stood),
+`stop_via`, and when a position showed the departure, `travelled_m`, `accuracy_m` and `fix_age_s`
+measured against the stop's anchor. A `transition reason=departure_confirmed` adds
+`since_report_s`, how long a coarse departure waited for a precise fix. Read `coarse_departure`
+with them: it means the 100 m stop fence did not fire, and `travelled_m` is how far the phone got
+before something else noticed. A few hundred metres is the fence being slow; kilometres, often
+with `started bg=0` beside it, is a trip nothing saw until the app was opened.
+
+```traceql
+{ name = "location.runtime" && span.location.event = "transition" && span.location.reason = "coarse_departure" } | select(span.location.detail)
+```
 
 **After a reboot, read the `started` event's `location.detail`** (2026-11-18). iOS can relaunch the
 app before the owner's first unlock, when `UserDefaults`, the stores and the telemetry spool are

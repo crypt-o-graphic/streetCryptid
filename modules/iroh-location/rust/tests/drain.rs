@@ -178,6 +178,8 @@ struct FakeSink {
     wall: Arc<AtomicU64>,
     /// Wall time each send takes — a process suspended mid-send and resumed at the next wake.
     stall_ms: Mutex<u64>,
+    /// `ts` of every fix handed to `visited`: the device's own exploration record.
+    visited: Mutex<Vec<u64>>,
 }
 
 /// The wall clock the engine stamps seals from. Stands still unless a test moves it, so every
@@ -254,6 +256,10 @@ impl PublishSink for FakeSink {
             in_progress: *self.recovering.lock().unwrap(),
             restored: 0,
         }
+    }
+
+    async fn visited(&self, fix: &LocationFix) {
+        self.visited.lock().unwrap().push(fix.ts);
     }
 
     async fn flush(&self) -> Result<FlushOutcome, PublishError> {
@@ -365,6 +371,48 @@ async fn extra_fixes_inside_one_slot_are_absorbed() {
 
     assert_eq!(out.enqueued, 0);
     assert_eq!(h.sink.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn every_accepted_fix_is_visited_not_only_the_published_ones() {
+    // A slot publishes one fix; the exploration map needs the ones it absorbed too. On 2026-12-04
+    // a walk with the app closed lit one hex per five minutes because only publishes reached it.
+    let h = Harness::new();
+    let base = INTERVAL * 10;
+    let engine = h.engine();
+    for i in 0..4 {
+        let t = base + i * 20_000;
+        engine
+            .ingest(fix(t, 20.0), healthy_battery(), INTERVAL, t)
+            .await
+            .unwrap();
+    }
+    let refused = base + 90_000;
+    engine
+        .ingest(fix(refused, 5_000.0), healthy_battery(), INTERVAL, refused)
+        .await
+        .unwrap();
+    let flat = BatteryState {
+        level: 0.02,
+        charging: false,
+        low_power: true,
+    };
+    let suspended = base + 100_000;
+    engine
+        .ingest(fix(suspended, 20.0), flat, INTERVAL, suspended)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.sink.sent.lock().unwrap().len(),
+        1,
+        "one slot, one publish"
+    );
+    assert_eq!(
+        *h.sink.visited.lock().unwrap(),
+        vec![base, base + 20_000, base + 40_000, base + 60_000, suspended],
+        "every accepted fix, the battery-suspended one included; never the refused one"
+    );
 }
 
 #[tokio::test]

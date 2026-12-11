@@ -686,7 +686,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
       if let here = self.newestLocation() {
         switch self.checkDeparture(against: here) {
         case .stillHere: self.resumeStop()
-        case .left: self.leaveUnverifiedStop()
+        case .left: self.leaveUnverifiedStop(at: here)
         case .nothingPending, .undecided: break
         }
       }
@@ -771,7 +771,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
         // the precise fix it was waiting for, and resuming beats opening a candidate beside it.
         switch checkDeparture(against: cached) {
         case .stillHere: resumeStop()
-        case .left: leaveUnverifiedStop()
+        case .left: leaveUnverifiedStop(at: cached)
         case .undecided:
           publish(.seed) { await self.ingest(fix: fix, battery: battery, under: $0) }
           return
@@ -972,7 +972,15 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
 
   /// `keepingStopFence` leaves the stop-anchor region armed — for a departure that still has to be
   /// verified (`unverifiedDeparture`), where that region is what wakes us if the phone really goes.
-  private func enterMoving(reason: WakeReason, keepingStopFence: Bool = false) {
+  /// `location` is the position that showed the phone had left, when there is one: it is measured
+  /// against the stop on the transition (`departureDetail`).
+  private func enterMoving(
+    reason: WakeReason, keepingStopFence: Bool = false, at location: CLLocation? = nil
+  ) {
+    // Before the stop is cleared below: it is what the departure is measured from.
+    let detail = stopAnchor.map {
+      Self.departureDetail(from: $0, via: stopVia, at: location, reportedAt: nil)
+    }
     state = .moving
     stopAnchor = nil
     stopVia = nil
@@ -992,8 +1000,32 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     if let here = manager.location { armMovingFence(around: here) }
     persistState()
     note(reason)
-    reporter.event(.transition, reason: reason.rawValue)
-    NSLog("[iroh-location] moving: reason=\(reason.rawValue)")
+    reporter.event(.transition, reason: reason.rawValue, detail: detail)
+    NSLog("[iroh-location] moving: reason=\(reason.rawValue) \(detail ?? "")")
+  }
+
+  /// How far, and after how long, a phone was from the stop it left, for `location.detail` on the
+  /// departure's `transition`.
+  ///
+  /// A `coarse_departure` means the stop fence did not fire, and until 2026-12-04 the only record of
+  /// how far the phone had got was an `NSLog`: an iPhone 14 caught three of its six departures in
+  /// two days only when its owner opened the app, and nothing could say whether that was 150 m out
+  /// of the door or a train ride later. `travelled_m` against `accuracy_m` + the 100 m fence radius
+  /// is that answer; `stop_age_s` is how long the stop had stood, and `since_report_s` how long a
+  /// coarse departure waited for a precise fix to confirm it.
+  static func departureDetail(
+    from anchor: CLLocation, via: StopEvidence?, at location: CLLocation?, reportedAt: Date?
+  ) -> String {
+    let now = Date()
+    var parts = ["stop_age_s=\(Int(now.timeIntervalSince(anchor.timestamp)))"]
+    if let via { parts.append("stop_via=\(via.rawValue)") }
+    if let location {
+      parts.append("travelled_m=\(Int(location.distance(from: anchor)))")
+      parts.append("accuracy_m=\(Int(location.horizontalAccuracy))")
+      parts.append("fix_age_s=\(Int(now.timeIntervalSince(location.timestamp)))")
+    }
+    if let reportedAt { parts.append("since_report_s=\(Int(now.timeIntervalSince(reportedAt)))") }
+    return parts.joined(separator: " ")
   }
 
   /// Decide whether a fix while `moving` means we have settled.
@@ -1592,9 +1624,11 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     // position carries no new information, and treating it as a capture did harm twice: the first
     // ones passed the gate and went out `live` with a position 5-9 minutes old, and the rest were
     // refused as stale while looking, to every counter, like a phone receiving fixes.
-    let redelivery = lastDeliveredAt.map { location.timestamp <= $0 } ?? false
+    let previousDelivery = lastDeliveredAt
+    let redelivery = previousDelivery.map { location.timestamp <= $0 } ?? false
     if !redelivery { lastDeliveredAt = location.timestamp }
     reporter.noteDelivery(location, redelivery: redelivery)
+    recordBatchVisits(locations.dropLast(), after: previousDelivery)
 
     switch state {
     case .moving where redelivery:
@@ -1661,7 +1695,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
       case .stillHere:
         resumeStop()
       case .left:
-        leaveUnverifiedStop()
+        leaveUnverifiedStop(at: location)
       case .undecided:
         let fix = Self.fix(from: location)
         publish(.delivery) { await self.ingest(fix: fix, battery: battery, under: $0) }
@@ -1736,7 +1770,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     NSLog(
       "[iroh-location] coarse departure: \(Int(travelled))m from anchor "
         + "(threshold \(Int(threshold))m); the fence did not fire; verifying")
-    enterMoving(reason: .coarseDeparture, keepingStopFence: true)
+    enterMoving(reason: .coarseDeparture, keepingStopFence: true, at: location)
     unverifiedDeparture = (anchor: anchor, at: Date())
     persistState()
     let battery = Self.battery()
@@ -1780,14 +1814,17 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   }
 
   /// The coarse departure was right: take down the old stop's fence and owe the retraction.
-  private func leaveUnverifiedStop() {
-    guard unverifiedDeparture != nil else { return }
+  private func leaveUnverifiedStop(at location: CLLocation? = nil) {
+    guard let departure = unverifiedDeparture else { return }
     unverifiedDeparture = nil
     if stopCandidate == nil { clearStopAnchorFence() }
     owesRetraction = true
     owesDeclaration = false
     persistState()
-    reporter.event(.transition, reason: "departure_confirmed")
+    reporter.event(
+      .transition, reason: "departure_confirmed",
+      detail: Self.departureDetail(
+        from: departure.anchor, via: nil, at: location, reportedAt: departure.at))
   }
 
   /// Ingest a delivery's fix together with whatever claim the state machine owes: ONE drain run
@@ -1925,6 +1962,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
         visit.departureDate > departure.anchor.timestamp,
         place.distance(from: departure.anchor) <= reach
       {
+        // `place` is the stop being left, not where the phone went, so no distance is measured.
         leaveUnverifiedStop()
         owesRetraction = false
         outcome = "unparked"
@@ -1969,7 +2007,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
         outcome = "already-parked"
         return
       }
-      enterMoving(reason: .visit)
+      enterMoving(reason: .visit, at: place)
     }
 
     // The fence is only ever centred on a REAL, SLOW fix from after the arrival, never on the
@@ -2169,6 +2207,41 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     // pull clock only runs on screen. `pullFriendFixes` declines when the app is active.
     await pullFriendFixes()
   }
+
+  /// Light the exploration hexes of every position in a delivery but the newest, which the state
+  /// machine handles as the capture.
+  ///
+  /// Core Location batches locations — after a suspension, and for a resident process in the
+  /// background — and everything below ingests one capture per delivery, because the drain, stop
+  /// detection and the publish budget are built around that. The rest of the batch used to be
+  /// dropped on the floor: the likeliest reason a shinkansen ride lit a scatter of hexes on an
+  /// iPhone where the Pixel beside it lit a line (2026-12). These never publish and never touch the gate:
+  /// `recordVisited` judges them as the gate would have and keeps their hexes.
+  ///
+  /// Only positions newer than the previous delivery (the rest were seen already), and only precise
+  /// enough to name one hex, so a coarse batch in `stopped` never wakes a node for nothing.
+  private func recordBatchVisits(_ earlier: ArraySlice<CLLocation>, after previous: Date?) {
+    let fixes =
+      earlier
+      .filter { location in
+        previous.map { location.timestamp > $0 } ?? true
+      }
+      .filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= Self.visitedAccuracyMaxM }
+      .map(Self.fix(from:))
+    guard !fixes.isEmpty else { return }
+    publish(.batch) { _ in
+      // A mounted app owns the node and gets the capture, but the hexes are the node's either way.
+      guard let node = await self.ensureStarted() ?? nodeHost().current() else { return }
+      do {
+        _ = try await node.recordVisited(fixes: fixes)
+      } catch {
+        NSLog("[iroh-location] batch hexes not recorded: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// `own_log.rs`'s `VISITED_ACCURACY_MAX_M`: coarser than this cannot name one exploration hex.
+  private static let visitedAccuracyMaxM: CLLocationAccuracy = 100
 
   /// JS has finished publishing the capture handed to it under `token`. See `HandOffAcks`.
   func ackHandOff(_ token: String) {

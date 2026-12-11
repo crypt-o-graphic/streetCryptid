@@ -1,5 +1,7 @@
 import { Platform } from 'react-native';
 
+import { sharedExplorationStore } from '@/features/map/exploration/exploration-store';
+
 import {
   getIrohLocation,
   getStashConfig,
@@ -414,6 +416,11 @@ export type BackgroundAccess = 'unknown' | 'foreground' | 'full';
 
 type SnapshotListener = (snapshot: SharingSnapshot) => void;
 type LocalFixListener = (fix: LocationFix) => void;
+
+/** Where the native drain's visited hexes go: the exploration store's `recordFixes`. */
+export interface OwnVisitedSink {
+  recordFixes(fixes: Iterable<LocationFix>): Promise<unknown>;
+}
 type TrailChangeListener = () => void;
 type ErrorListener = (message: string) => void;
 interface Removable {
@@ -931,6 +938,8 @@ export class LocationSharingService {
   /** Where the post-ready steps are; every rule is in `core/post-ready-steps.ts`. */
   private postReady: PostReadySteps = INITIAL_POST_READY;
   private latestLocalFix: LocationFix | null = null;
+  /** Where {@link takeOwnVisited} delivers; the shared exploration store unless a test injects one. */
+  private readonly explorationSink: OwnVisitedSink | null;
   private shutdownPromise: Promise<void> | null = null;
   /** Follows the user's telemetry send switch; see {@link configureDevTelemetry}. */
   private telemetryConsentUnsub: (() => void) | null = null;
@@ -940,9 +949,12 @@ export class LocationSharingService {
    *   {@link createPairCode} / {@link pairFromInput}). Defaults to the HTTP client built from
    *   `EXPO_PUBLIC_PAIR_MAILBOX_URL`; tests can inject a fake.
    */
-  constructor(deps: { mailbox?: PairingMailbox; stash?: StashClient } = {}) {
+  constructor(
+    deps: { mailbox?: PairingMailbox; stash?: StashClient; exploration?: OwnVisitedSink } = {}
+  ) {
     this.mailbox = deps.mailbox ?? createDefaultPairingMailbox();
     this.stash = deps.stash ?? createDefaultStashClient();
+    this.explorationSink = deps.exploration ?? null;
   }
 
   /** Whether this build has an official repeater (the stash) to use at all. */
@@ -2759,6 +2771,7 @@ export class LocationSharingService {
       span.setAttribute('published', outcome.published);
       this.recordLocalFix(fix);
       await this.takeOwnPublished();
+      await this.takeOwnVisited();
       this.notifyTrailChanged();
       const seq = typeof mod.currentSeq === 'function' ? await mod.currentSeq() : 0;
       span.setAttribute('sc.seq', seq);
@@ -2909,6 +2922,7 @@ export class LocationSharingService {
     // give the trail exactly one point for everything the native drain published while no JS was
     // alive to hear about it — and the exploration map is drawn from that trail.
     await this.takeOwnPublished();
+    await this.takeOwnVisited();
     await this.refreshSessionHealth();
     const selfId = this.keys?.endpointId;
     const known = new Set(pool.friendList(this.state).map((f) => f.endpointId));
@@ -4411,6 +4425,47 @@ export class LocationSharingService {
     if (latest) this.recordLocalFix(latest);
     this.notifyTrailChanged();
     return taken.length;
+  }
+
+  /**
+   * Move every exploration hex the native drain saw since the last call into the exploration
+   * store, which lights them on an open map.
+   *
+   * {@link takeOwnPublished} gives one position per five-minute slot, and a res-9 hex is ~350 m
+   * across: on 2026-12-04 a walk with the app closed came back as every other hex, and a train ride
+   * as one in ten. The drain keeps the first ACCEPTED fix in each hex it enters (`own_log.rs`,
+   * "Visited hexes"), published or not. These never enter the own trail: that is keyed on the
+   * `seq` each position went out under, and these went nowhere.
+   *
+   * Best-effort and never throws. The native side forgets on take, so a store that fails here
+   * loses those hexes; the published positions still reach it through the trail backfill.
+   */
+  private async takeOwnVisited(): Promise<number> {
+    const mod = this.mod;
+    if (typeof mod?.takeOwnVisited !== 'function') return 0;
+    let taken: NativeLocationFix[];
+    try {
+      taken = await mod.takeOwnVisited();
+    } catch {
+      return 0;
+    }
+    if (taken.length === 0) return 0;
+    const fixes: LocationFix[] = taken.map((nf) => ({
+      lat: nf.lat,
+      lon: nf.lon,
+      accuracyM: nf.accuracyM,
+      headingDeg: nf.headingDeg,
+      ts: nf.ts,
+    }));
+    try {
+      await (this.explorationSink ?? sharedExplorationStore()).recordFixes(fixes);
+    } catch (err) {
+      getTelemetry().log('warn', 'exploration: could not store visited hexes', {
+        reason: err instanceof Error ? err.message : String(err),
+        count: fixes.length,
+      });
+    }
+    return fixes.length;
   }
 
   /**

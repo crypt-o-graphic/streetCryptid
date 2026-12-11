@@ -963,6 +963,11 @@ class IrohLocationModule : Module() {
         }
       }
 
+    // The first accepted fix in each exploration hex since the app last asked: the hexes a walk
+    // crossed between publishes. Local only. See `own_log.rs` ("Visited hexes").
+    AsyncFunction("takeOwnVisited") Coroutine
+      { -> requireNode().takeOwnVisited().map { fixToMap(it) } }
+
     AsyncFunction("outboxPending") Coroutine
       { -> requireNode().outboxPending().toDouble() }
 

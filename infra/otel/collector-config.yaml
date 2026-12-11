@@ -48,6 +48,10 @@ connectors:
       - name: service.version
       - name: sc.drop_reason
       - name: trigger
+      # `engine.ingest` — the ingested fix's reported radius, in a closed set of ten labels
+      # (`gate::accuracy_bucket`), so `fix-inaccurate` refusals can be split by how far past the
+      # gate's 150 m they were. A radius, never a position.
+      - name: fix.accuracy_bucket
       # `peer.contact` — did two phones actually exchange data, over which path, and was it the
       # author's phone itself? See `modules/iroh-location/rust/src/contact.rs`.
       - name: contact.dir

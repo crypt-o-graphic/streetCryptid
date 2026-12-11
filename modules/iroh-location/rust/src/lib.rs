@@ -4083,6 +4083,71 @@ impl LocationNode {
             .map_err(|e| LocationError::Network(e.to_string()))
     }
 
+    /// The first accepted fix in each exploration hex since the app last asked, oldest first, and
+    /// forget them. Published positions are one per slot; these fill the hexes between them. See
+    /// [`own_log`] ("Visited hexes"). Never leaves the device.
+    pub async fn take_own_visited(&self) -> Result<Vec<LocationFix>, LocationError> {
+        let log = self
+            .own_log
+            .lock()
+            .await
+            .clone()
+            .ok_or(LocationError::NotStarted)?;
+        log.take_visited()
+            .map_err(|e| LocationError::Network(e.to_string()))
+    }
+
+    /// Record the exploration hexes of positions that will never be ingested, and return how many
+    /// new hexes that was. Never publishes, never moves the gate or the slot grid.
+    ///
+    /// Core Location delivers locations in batches — after a suspension, and while a resident
+    /// process is in the background — and the runtime ingests only the newest of each, because
+    /// one capture per delivery is what the drain, the stop detection and the publish budget are
+    /// built around. Every earlier position in the batch was thrown away, hexes included, which is
+    /// how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+    /// the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+    /// the survivors go to the visited log exactly as an ingested fix's would.
+    pub async fn record_visited(&self, fixes: Vec<LocationFix>) -> Result<u32, LocationError> {
+        let log = self
+            .own_log
+            .lock()
+            .await
+            .clone()
+            .ok_or(LocationError::NotStarted)?;
+        let last_known = self
+            .gate_store()
+            .await?
+            .get()
+            .last_known_fix
+            .as_ref()
+            .map(LocationFix::from);
+        let accepted = gate::accept_batch(
+            &fixes,
+            last_known.as_ref(),
+            &gate::FixQualityConfig::default(),
+        );
+        let recorded = accepted
+            .iter()
+            .filter(|fix| log.record_visited(fix))
+            .count() as u32;
+        // Spans, not events: Loki keeps an event's message and drops its fields.
+        let _span = tracing::info_span!(
+            "own_log.visited_batch",
+            batch = fixes.len(),
+            accepted = accepted.len(),
+            recorded,
+        )
+        .entered();
+        Ok(recorded)
+    }
+
+    /// Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+    async fn record_own_visited(&self, fix: &LocationFix) {
+        if let Some(log) = self.own_log.lock().await.clone() {
+            log.record_visited(fix);
+        }
+    }
+
     /// Record a published position locally. Best-effort: a node without the log (not started) and
     /// a log that cannot write both lose only a trail point, never the publish.
     async fn record_own_published(&self, seq: u64, fix: &LocationFix) {
@@ -6277,6 +6342,10 @@ impl publish::PublishSink for NodeSink<'_> {
     /// Reads the peer set from [`crate::delivery`] rather than taking it as an argument, because
     /// the caller that most needs this — an OS location callback with no JS context alive — has
     /// nowhere to get it from. `set_delivery_config` is what keeps it current.
+    async fn visited(&self, fix: &LocationFix) {
+        self.node.record_own_visited(fix).await;
+    }
+
     async fn flush(&self) -> Result<publish::FlushOutcome, publish::PublishError> {
         let node = self.node;
         let config = node
