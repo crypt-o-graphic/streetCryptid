@@ -11,10 +11,17 @@ import {
   typedArrayBytes,
 } from '../map-memory';
 import { resetMapMemoryProbeForTesting, startMapMemoryProbe } from '../map-memory-probe';
+import {
+  isMapReleased,
+  MAP_RELEASE_AFTER_MS,
+  resetMapReleaseForTesting,
+  subscribeMapRelease,
+} from '../map-release';
 
 afterEach(() => {
   resetMapMemoryForTesting();
   resetMapMemoryProbeForTesting();
+  resetMapReleaseForTesting();
   jest.restoreAllMocks();
   jest.useRealTimers();
 });
@@ -81,28 +88,80 @@ describe('CachedGeometrySource.memoryReport', () => {
   });
 });
 
-describe('startMapMemoryProbe', () => {
-  function driveAppState() {
-    const listeners = new Map<string, (state: AppStateStatus) => void>();
-    const setState = (state: AppStateStatus) => {
-      (AppState as unknown as { currentState: string }).currentState = state;
-    };
-    setState('active');
-    jest.spyOn(AppState, 'addEventListener').mockImplementation((type, listener) => {
-      listeners.set(type, listener as (state: AppStateStatus) => void);
-      return { remove: () => listeners.delete(type) };
-    });
-    return {
-      go(state: AppStateStatus) {
-        setState(state);
-        listeners.get('change')?.(state);
-      },
-      warn() {
-        listeners.get('memoryWarning')?.('background');
-      },
-    };
-  }
+/** Drives `AppState`: every subscriber of a type hears it (the probe and the release both listen). */
+function driveAppState() {
+  const listeners = new Map<string, Set<(state: AppStateStatus) => void>>();
+  const setState = (state: AppStateStatus) => {
+    (AppState as unknown as { currentState: string }).currentState = state;
+  };
+  setState('active');
+  jest.spyOn(AppState, 'addEventListener').mockImplementation((type, listener) => {
+    const set = listeners.get(type) ?? new Set();
+    listeners.set(type, set);
+    const fn = listener as (state: AppStateStatus) => void;
+    set.add(fn);
+    return { remove: () => set.delete(fn) };
+  });
+  const emit = (type: string, state: AppStateStatus) =>
+    [...(listeners.get(type) ?? [])].forEach((fn) => fn(state));
+  return {
+    go(state: AppStateStatus) {
+      setState(state);
+      emit('change', state);
+    },
+    warn() {
+      emit('memoryWarning', AppState.currentState as AppStateStatus);
+    },
+  };
+}
 
+describe('map release', () => {
+  it('releases after a minute off screen, and comes back with the app', () => {
+    jest.useFakeTimers();
+    const app = driveAppState();
+    const changes: boolean[] = [];
+    subscribeMapRelease(() => changes.push(isMapReleased()));
+
+    app.go('background');
+    jest.advanceTimersByTime(MAP_RELEASE_AFTER_MS - 1);
+    expect(isMapReleased()).toBe(false);
+    jest.advanceTimersByTime(1);
+    expect(isMapReleased()).toBe(true);
+
+    app.go('active');
+    expect(changes).toEqual([true, false]);
+  });
+
+  it('keeps the map through a quick switch and an inactive app switcher', () => {
+    jest.useFakeTimers();
+    const app = driveAppState();
+    subscribeMapRelease(() => {});
+
+    app.go('background');
+    jest.advanceTimersByTime(MAP_RELEASE_AFTER_MS / 2);
+    app.go('inactive');
+    jest.advanceTimersByTime(MAP_RELEASE_AFTER_MS);
+    expect(isMapReleased()).toBe(false);
+    // The clock starts again from the next trip off screen, not from the first.
+    app.go('background');
+    jest.advanceTimersByTime(MAP_RELEASE_AFTER_MS / 2);
+    expect(isMapReleased()).toBe(false);
+  });
+
+  it('releases at once on a memory warning off screen, never on screen', () => {
+    jest.useFakeTimers();
+    const app = driveAppState();
+    subscribeMapRelease(() => {});
+
+    app.warn();
+    expect(isMapReleased()).toBe(false);
+    app.go('background');
+    app.warn();
+    expect(isMapReleased()).toBe(true);
+  });
+});
+
+describe('startMapMemoryProbe', () => {
   it('samples off screen, after settling, on a warning and on return, with Hermes heap', () => {
     jest.useFakeTimers();
     const app = driveAppState();
@@ -146,6 +205,41 @@ describe('startMapMemoryProbe', () => {
     jest.advanceTimersByTime(15_000);
     app.go('background');
     jest.advanceTimersByTime(60 * 60 * 1000);
-    expect(seen).toEqual(['pulse', 'background', 'foreground', 'background', 'background_settled']);
+    expect(seen).toEqual([
+      'pulse',
+      'background',
+      'foreground',
+      'background',
+      'background_settled',
+      'map_released',
+    ]);
+  });
+
+  it('samples what the release gave back, once the map has unmounted', () => {
+    jest.useFakeTimers();
+    const app = driveAppState();
+    let mounted = true;
+    registerMapMemory('regions', (): Record<string, number> => (mounted ? { bytes: 10 } : {}));
+    const seen: [string, Record<string, number | string>][] = [];
+    startMapMemoryProbe({
+      record: (trigger, attributes) => seen.push([trigger, attributes]),
+      hermesStats: () => undefined,
+    });
+    const stop = subscribeMapRelease(() => {
+      mounted = !isMapReleased();
+    });
+
+    app.go('background');
+    app.warn();
+    jest.advanceTimersByTime(5_000);
+    stop();
+
+    expect(seen.map(([trigger]) => trigger)).toEqual([
+      'background',
+      'memory_warning',
+      'map_released',
+    ]);
+    expect(seen[2][1]).toMatchObject({ 'memory.trigger': 'map_released' });
+    expect(seen[2][1]['map.regions.bytes']).toBeUndefined();
   });
 });

@@ -1014,6 +1014,16 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   Seattle-anchored session, it is thousands of px. That error is the "big jump" on a
   double-tap or locate. Anything else that writes the transform calls `stop` (or `stopMotion`)
   first, because assigning a shared value does not cancel that loop.
+- **The map unmounts off screen** (`perf/map-release.ts`): 20 s in the background, or a memory
+  warning there, and `MapScreenBody` drops `MapSession`; `useRegionBundle` disposes every bitmap
+  it holds on unmount rather than leaving them to Hermes' GC, which barely runs in an idle
+  background app. On 2026-12-01..03 an iPhone sat at 0.5-1.1 GB in a pocket with the map mounted
+  and was jetsammed 7-11 times a day while its own limit had 2.8 GB to spare (the phone was short,
+  and the biggest background process goes first), and a killed process stops sharing. Do not
+  shorten the delay to "at once": a remount is a new engine and empty caches, reopening on the user.
+  Do not lengthen it past iOS's hold either: a parked iPhone is suspended within seconds off
+  screen, and a suspended process runs no JS timer and gets no memory warning, so
+  `ProcessFootprintSampler` holds it awake 25 s under a background task for the release to run.
 - **Nothing live reaches the map's props, and the map screen must stay compiled.** The island's
   readouts change mid-gesture, so they live in `LiveReadoutStore`. A prop on the map, such as its
   accessibility label, reads the `settled*` copies, and only `MeIsland` subscribes to the live

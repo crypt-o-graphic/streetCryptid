@@ -9226,8 +9226,8 @@ public object FfiConverterTypePeerTransportDiagnostic: FfiConverterRustBuffer<Pe
  */
 data class ProcessFootprintSample (
     /**
-     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-     * `memory_warning`.
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+     * (the end of the hold the map is released under), `foreground`, `memory_warning`.
      */
     var `trigger`: kotlin.String
     , 
@@ -9301,6 +9301,12 @@ data class ProcessFootprintSample (
      * create a Metal device just to report that it has none.
      */
     var `metalAllocatedBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+     * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+     */
+    var `systemFreeBytes`: kotlin.ULong? = null 
     
 ){
     
@@ -9331,6 +9337,7 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
         )
     }
 
@@ -9348,7 +9355,8 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.allocationSize(value.`purgeableNonvolatileBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`mediaBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`mallocBytes`) +
-            FfiConverterOptionalULong.allocationSize(value.`metalAllocatedBytes`)
+            FfiConverterOptionalULong.allocationSize(value.`metalAllocatedBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`systemFreeBytes`)
     )
 
     override fun write(value: ProcessFootprintSample, buf: ByteBuffer) {
@@ -9366,6 +9374,7 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.write(value.`mediaBytes`, buf)
             FfiConverterOptionalULong.write(value.`mallocBytes`, buf)
             FfiConverterOptionalULong.write(value.`metalAllocatedBytes`, buf)
+            FfiConverterOptionalULong.write(value.`systemFreeBytes`, buf)
     }
 }
 

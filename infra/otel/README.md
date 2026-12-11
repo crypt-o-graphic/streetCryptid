@@ -695,6 +695,10 @@ process cannot report anything itself. The first `start()` afterwards does:
   that died before the unlock are counted by the next one.
 - `armed_mismatch=1`: `UserDefaults` said sharing was off while the unprotected marker said on, so
   something overwrote the intent.
+- `launch=` (since 2026-12): what classified the launch — `location`, `no-scene`, or
+  `scene:<state>` with the activation state the connecting scene reported. A `bg=0` launch whose
+  `process.footprint` stays `background` and never comes to the foreground started React in a
+  pocket (~300 MB): 84f86b144a made four on 2026-12-03, and `launch=` is what will say why.
 
 On Android the same event's detail is `trigger=<boot|package-replaced|watchdog|app-or-redeliver>
 boot_age_s=N`, so whether the boot receiver brought a phone back is visible too.
@@ -980,6 +984,7 @@ rest. Each sample now breaks the footprint down:
 | `memory.media_bytes`                 | `ledger_tag_media_footprint` (+ compressed)                 | decoded images and video buffers                               |
 | `memory.malloc_bytes`                | `malloc_zone_statistics(NULL).size_in_use`                  | every malloc zone (Rust, Skia CPU side, RN); not Hermes        |
 | `memory.metal_allocated_bytes`       | `MTLDevice.currentAllocatedSize`, the system default device | Skia's GPU textures and buffers                                |
+| `memory.system_free_bytes`           | `host_statistics64` free + speculative pages                | the WHOLE phone's free memory: how close jetsam is             |
 
 `metal_allocated_bytes` is absent until the app has been active in that process, so a
 background-only launch never creates a Metal device just to report one. Read them against each
@@ -1017,6 +1022,25 @@ Caches register while mounted (`registerMapMemory`) and are summed per owner. Re
 `process.memory`'s native heap and graphics (Android) at the same trigger: what the map accounts for
 is what freeing it on backgrounding would give back, and the rest is Skia's GPU resources, React
 Native and Rust. Only in builds with `EXPO_PUBLIC_DEV_TELEMETRY=1`.
+
+**The map is released off screen** (`src/features/map/perf/map-release.ts`): after 20 s in the
+background, or at once on a memory warning there, the map unmounts and disposes its region bitmaps,
+its tile cache and its Skia surface, and it remounts on the user when the app comes back. It exists
+because on 2026-12-01..03 84f86b144a was killed for memory pressure 7-11 times a day at 0.5-1.1 GB,
+with a memory warning arriving at 514 MB and ~2.8 GB of its own limit to spare: the phone was short,
+and jetsam takes the largest background process first. `map.memory{memory.trigger=map_released}`
+is sampled 5 s after the unmount (`map.mounted = 0`; the Hermes heap only shrinks at its next
+collection), and `process.footprint{memory.trigger=released}` 25 s after leaving the screen says
+what the process gave back. iOS holds the process awake under a background task until then
+(`ProcessFootprintSampler`): a parked iPhone is otherwise suspended within seconds, and a suspended
+process neither runs the release nor receives a memory warning.
+
+The part `map.memory` cannot see is in `process.footprint`'s breakdown (above). Whether the
+release gave it back:
+
+```traceql
+{ name = "process.footprint" && resource.service.instance.id = "84f86b144a" && span.memory.trigger =~ "background|released" } | select(span.memory.trigger, span.memory.footprint_bytes, span.memory.graphics_bytes, span.memory.metal_allocated_bytes, span.memory.internal_bytes, span.memory.malloc_bytes, span.memory.system_free_bytes)
+```
 
 ```traceql
 # The map's caches and the JS heap at each transition, one phone.

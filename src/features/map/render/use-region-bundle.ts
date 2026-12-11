@@ -124,6 +124,24 @@ export function useRegionBundle(
       }),
     [cache]
   );
+  // Unmount (the map released off screen, a re-anchor, leaving the screen) gives every bitmap back
+  // NOW. Left to the garbage collector, a native image lives until Hermes next collects, and a
+  // backgrounded app allocates almost nothing, so that can be never: the bytes the release exists
+  // to free would stay with the process. Nothing draws them after this: the canvas unmounts in the
+  // same commit, and a recorded picture keeps its own reference.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    // One Set for the hook's life: read it here, for the cleanup, as the lint rule asks.
+    const retiredImages = retired.current;
+    return () => {
+      mounted.current = false;
+      const values = new Set<RegionImages>([...cache.clear(), ...retiredImages]);
+      retiredImages.clear();
+      onScreen.current = [];
+      for (const value of values) disposeImages(value);
+    };
+  }, [cache]);
   const [rendered, setRendered] = useState<RegionBundle | null>(null);
   /** Bumped by every new input: work still queued for an older one drops itself. */
   const generation = useRef(0);
@@ -199,6 +217,11 @@ export function useRegionBundle(
             totalMs: measure ? perfNow() - started : 0,
           };
           emitMapPerfEvent('region-render', perfDetail(region, timing, textures.hasElevation));
+          // Finished after the map unmounted: nothing will draw it or release it later.
+          if (!mounted.current) {
+            disposeImages({ image, cellImage });
+            return;
+          }
           if (image && cellImage && lutImage) {
             const evicted = cache.set(region, lutImage, layerKey, { image, cellImage });
             if (evicted) retired.current.add(evicted);

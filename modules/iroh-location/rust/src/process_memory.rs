@@ -183,8 +183,8 @@ pub fn record_process_memory(sample: ProcessMemorySample) {
 /// One iOS sample of what jetsam judges the process by. See [`record_process_footprint`].
 #[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
 pub struct ProcessFootprintSample {
-    /// What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-    /// `memory_warning`.
+    /// What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+    /// (the end of the hold the map is released under), `foreground`, `memory_warning`.
     pub trigger: String,
     /// `active` / `inactive` / `background`, as UIKit last reported it.
     pub app_state: Option<String>,
@@ -228,6 +228,10 @@ pub struct ProcessFootprintSample {
     /// create a Metal device just to report that it has none.
     #[uniffi(default = None)]
     pub metal_allocated_bytes: Option<u64>,
+    /// `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+    /// phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+    #[uniffi(default = None)]
+    pub system_free_bytes: Option<u64>,
 }
 
 /// Record one iOS footprint sample as a `process.footprint` span.
@@ -261,6 +265,7 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         memory.media_bytes = tracing::field::Empty,
         memory.malloc_bytes = tracing::field::Empty,
         memory.metal_allocated_bytes = tracing::field::Empty,
+        memory.system_free_bytes = tracing::field::Empty,
     );
     if let Some(state) = &sample.app_state {
         span.record("memory.app_state", state.as_str());
@@ -283,10 +288,14 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         ("memory.internal_bytes", sample.internal_bytes),
         ("memory.compressed_bytes", sample.compressed_bytes),
         ("memory.graphics_bytes", sample.graphics_bytes),
-        ("memory.purgeable_nonvolatile_bytes", sample.purgeable_nonvolatile_bytes),
+        (
+            "memory.purgeable_nonvolatile_bytes",
+            sample.purgeable_nonvolatile_bytes,
+        ),
         ("memory.media_bytes", sample.media_bytes),
         ("memory.malloc_bytes", sample.malloc_bytes),
         ("memory.metal_allocated_bytes", sample.metal_allocated_bytes),
+        ("memory.system_free_bytes", sample.system_free_bytes),
     ];
     for (field, value) in u64s {
         if let Some(value) = value {
@@ -309,6 +318,7 @@ mod tests {
             available_bytes: Some(50_000_000),
             graphics_bytes: Some(600_000_000),
             metal_allocated_bytes: Some(550_000_000),
+            system_free_bytes: Some(80_000_000),
             ..Default::default()
         });
     }
