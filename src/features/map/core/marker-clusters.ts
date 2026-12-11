@@ -41,3 +41,19 @@ export function clusterMarkers<T extends AnchoredMarker>(
 
   return clusters;
 }
+
+/**
+ * Whether zooming in — no further than `maxScale`, the camera's composed-scale
+ * ceiling — would ever break `cluster` into more than one group. Friends at the
+ * same place (the same flat, the same pub table) stay within `overlapPx` of each
+ * other at every zoom, so a view that only collapses them into a count and
+ * offers "tap to zoom" leaves them hidden for good: the zoom runs out before the
+ * group does.
+ */
+export function separatesByZoom(
+  cluster: readonly AnchoredMarker[],
+  overlapPx: number,
+  maxScale: number
+): boolean {
+  return clusterMarkers(cluster, overlapPx / maxScale).length > 1;
+}
