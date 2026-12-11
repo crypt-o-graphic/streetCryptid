@@ -167,6 +167,37 @@ pub fn assess_fix(
     None
 }
 
+/// The fixes in `fixes` the gate would have accepted had each been ingested in time order, judged
+/// against `last_known` and then against each other: for positions that only light exploration
+/// hexes and never reach the wire (`LocationNode::record_visited`).
+///
+/// Each one is judged as of its OWN timestamp, so none is stale: a batch Core Location delivers
+/// late is still a true account of where the phone was. Accuracy, the jump test and the
+/// starvation escape apply as in [`assess_fix`]. A fix older than the last one accepted is judged
+/// but does not become the reference, so a batch that arrives after a newer ingest cannot drag the
+/// jump test backwards.
+pub fn accept_batch(
+    fixes: &[LocationFix],
+    last_known: Option<&LocationFix>,
+    config: &FixQualityConfig,
+) -> Vec<LocationFix> {
+    let mut sorted: Vec<&LocationFix> = fixes.iter().collect();
+    sorted.sort_by_key(|f| f.ts);
+    let mut reference = last_known.cloned();
+    let mut accepted = Vec::new();
+    for fix in sorted {
+        let last_at = reference.as_ref().map(|r| r.ts);
+        if assess_fix(fix, reference.as_ref(), last_at, fix.ts, config).is_some() {
+            continue;
+        }
+        if reference.as_ref().is_none_or(|r| fix.ts > r.ts) {
+            reference = Some(fix.clone());
+        }
+        accepted.push(fix.clone());
+    }
+    accepted
+}
+
 /// How far an accepted fix may sit from the parked anchor and still be the same stop.
 ///
 /// Mirrors `stopAnchorRadiusM` in `BackgroundLocationRuntime.swift`, and [`still_parked`] mirrors

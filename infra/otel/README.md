@@ -120,6 +120,7 @@ bg.refresh         (the OS-scheduled periodic wake; bg.refresh.expired if iOS cu
 │                  `bg.wake` span any more, and no `bg.backfill`.
 └ bg.dispatch      (branch: mounted | headless)
   └ engine.stamp   (call, motion, fix_state_before, fix_state)  ─ native; at the decision, BEFORE the push
+  └ own_log.visited_batch (batch, accepted, recorded)  ─ native, iOS; the earlier positions of a Core Location batch, exploration hexes only, never published
   └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?)
     └ outbox.enqueue (coalesced / overflow?)
     └ outbox.drain   (published/retained, publish.failed reason)

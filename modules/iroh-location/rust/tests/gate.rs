@@ -6,8 +6,8 @@
 //! read (FORWARD-SECRECY.md §4.1).
 
 use iroh_location::gate::{
-    assess_fix, critically_low, due_slots, regrid, BatteryState, FixQualityConfig, FixRejection,
-    GateState, GateStore, MAX_BACKFILL_MS,
+    accept_batch, assess_fix, critically_low, due_slots, regrid, BatteryState, FixQualityConfig,
+    FixRejection, GateState, GateStore, MAX_BACKFILL_MS,
 };
 use iroh_location::LocationFix;
 
@@ -446,4 +446,51 @@ fn regrid_translates_through_time() {
         state.last_published_slot, before.last_published_slot,
         "idempotent"
     );
+}
+
+// A batch Core Location delivered late is judged as of each fix's own time, against the last
+// accepted fix and then against each other: the positions a shinkansen crossed between
+// deliveries are real, however late they arrive.
+#[test]
+fn a_late_batch_is_judged_fix_by_fix_and_never_as_stale() {
+    let last = at(0, 10.0);
+    // ~1.1 km a minute is 19 m/s; the batch is an hour old by the time anyone asks.
+    let batch = [
+        moved(2 * MINUTE, 10.0, 0.02),
+        moved(MINUTE, 10.0, 0.01),
+        moved(3 * MINUTE, 400.0, 0.03),
+        moved(4 * MINUTE, 10.0, 0.04),
+    ];
+    let kept: Vec<u64> = accept_batch(&batch, Some(&last), &cfg())
+        .iter()
+        .map(|f| f.ts)
+        .collect();
+    assert_eq!(kept, vec![MINUTE, 2 * MINUTE, 4 * MINUTE]);
+}
+
+#[test]
+fn a_batch_refuses_a_teleport_against_its_own_previous_fix() {
+    let last = at(0, 10.0);
+    // One degree (~111 km) in a minute, then back where the train actually was.
+    let batch = [moved(MINUTE, 10.0, 1.0), moved(2 * MINUTE, 10.0, 0.02)];
+    let kept: Vec<u64> = accept_batch(&batch, Some(&last), &cfg())
+        .iter()
+        .map(|f| f.ts)
+        .collect();
+    assert_eq!(kept, vec![2 * MINUTE]);
+}
+
+#[test]
+fn a_batch_older_than_the_last_accepted_fix_does_not_become_the_reference() {
+    // The newest fix was ingested first; the batch before it arrives after.
+    let last = moved(10 * MINUTE, 10.0, 0.05);
+    let batch = [
+        moved(9 * MINUTE, 10.0, 0.045),
+        moved(11 * MINUTE, 10.0, 0.055),
+    ];
+    let kept: Vec<u64> = accept_batch(&batch, Some(&last), &cfg())
+        .iter()
+        .map(|f| f.ts)
+        .collect();
+    assert_eq!(kept, vec![9 * MINUTE, 11 * MINUTE]);
 }

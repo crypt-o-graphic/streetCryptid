@@ -1620,9 +1620,11 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     // position carries no new information, and treating it as a capture did harm twice: the first
     // ones passed the gate and went out `live` with a position 5-9 minutes old, and the rest were
     // refused as stale while looking, to every counter, like a phone receiving fixes.
-    let redelivery = lastDeliveredAt.map { location.timestamp <= $0 } ?? false
+    let previousDelivery = lastDeliveredAt
+    let redelivery = previousDelivery.map { location.timestamp <= $0 } ?? false
     if !redelivery { lastDeliveredAt = location.timestamp }
     reporter.noteDelivery(location, redelivery: redelivery)
+    recordBatchVisits(locations.dropLast(), after: previousDelivery)
 
     switch state {
     case .moving where redelivery:
@@ -2201,6 +2203,41 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     // pull clock only runs on screen. `pullFriendFixes` declines when the app is active.
     await pullFriendFixes()
   }
+
+  /// Light the exploration hexes of every position in a delivery but the newest, which the state
+  /// machine handles as the capture.
+  ///
+  /// Core Location batches locations — after a suspension, and for a resident process in the
+  /// background — and everything below ingests one capture per delivery, because the drain, stop
+  /// detection and the publish budget are built around that. The rest of the batch used to be
+  /// dropped on the floor: the likeliest reason a shinkansen ride lit a scatter of hexes on an
+  /// iPhone where the Pixel beside it lit a line (2026-12). These never publish and never touch the gate:
+  /// `recordVisited` judges them as the gate would have and keeps their hexes.
+  ///
+  /// Only positions newer than the previous delivery (the rest were seen already), and only precise
+  /// enough to name one hex, so a coarse batch in `stopped` never wakes a node for nothing.
+  private func recordBatchVisits(_ earlier: ArraySlice<CLLocation>, after previous: Date?) {
+    let fixes =
+      earlier
+      .filter { location in
+        previous.map { location.timestamp > $0 } ?? true
+      }
+      .filter { $0.horizontalAccuracy >= 0 && $0.horizontalAccuracy <= Self.visitedAccuracyMaxM }
+      .map(Self.fix(from:))
+    guard !fixes.isEmpty else { return }
+    publish(.batch) { _ in
+      // A mounted app owns the node and gets the capture, but the hexes are the node's either way.
+      guard let node = await self.ensureStarted() ?? nodeHost().current() else { return }
+      do {
+        _ = try await node.recordVisited(fixes: fixes)
+      } catch {
+        NSLog("[iroh-location] batch hexes not recorded: \(error.localizedDescription)")
+      }
+    }
+  }
+
+  /// `own_log.rs`'s `VISITED_ACCURACY_MAX_M`: coarser than this cannot name one exploration hex.
+  private static let visitedAccuracyMaxM: CLLocationAccuracy = 100
 
   /// JS has finished publishing the capture handed to it under `token`. See `HandOffAcks`.
   func ackHandOff(_ token: String) {

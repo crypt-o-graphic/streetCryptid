@@ -403,7 +403,11 @@ async fn every_accepted_fix_is_visited_not_only_the_published_ones() {
         .await
         .unwrap();
 
-    assert_eq!(h.sink.sent.lock().unwrap().len(), 1, "one slot, one publish");
+    assert_eq!(
+        h.sink.sent.lock().unwrap().len(),
+        1,
+        "one slot, one publish"
+    );
     assert_eq!(
         *h.sink.visited.lock().unwrap(),
         vec![base, base + 20_000, base + 40_000, base + 60_000, suspended],

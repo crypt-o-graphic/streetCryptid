@@ -1316,6 +1316,20 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func recordOwnVisited(fix: LocationFix) async 
     
     /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+    func recordVisited(fixes: [LocationFix]) async throws  -> UInt32
+    
+    /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
      * so they can wrap fixes for you.
      */
@@ -3006,6 +3020,35 @@ open func recordOwnVisited(fix: LocationFix)async   {
             liftFunc: { $0 },
             errorHandler: nil
             
+        )
+}
+    
+    /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+open func recordVisited(fixes: [LocationFix])async throws  -> UInt32  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_record_visited(
+                    self.uniffiCloneHandle(),
+                    FfiConverterSequenceTypeLocationFix.lower(fixes)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_u32,
+            completeFunc: ffi_iroh_location_rust_future_complete_u32,
+            freeFunc: ffi_iroh_location_rust_future_free_u32,
+            liftFunc: FfiConverterUInt32.lift,
+            errorHandler: FfiConverterTypeLocationError_lift
         )
 }
     
@@ -11537,6 +11580,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_record_own_visited() != 52654) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_record_visited() != 30144) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_recv_public() != 14228) {

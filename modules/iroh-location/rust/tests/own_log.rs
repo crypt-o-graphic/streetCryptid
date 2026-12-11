@@ -92,7 +92,14 @@ fn at(lat: f64, lon: f64, accuracy_m: f64, ts: u64) -> LocationFix {
 fn walk(points: usize, step_m: f64) -> Vec<LocationFix> {
     let deg_per_m = 1.0 / 111_320.0;
     (0..points)
-        .map(|i| at(34.9858 + i as f64 * step_m * deg_per_m, 135.7588, 10.0, 1_000 + i as u64 * 1_000))
+        .map(|i| {
+            at(
+                34.9858 + i as f64 * step_m * deg_per_m,
+                135.7588,
+                10.0,
+                1_000 + i as u64 * 1_000,
+            )
+        })
         .collect()
 }
 
@@ -105,7 +112,11 @@ fn a_walk_between_publishes_keeps_one_fix_per_cell_entered() {
     let kept = fixes.iter().filter(|f| log.record_visited(f)).count();
     let mut cells: Vec<u64> = fixes.iter().filter_map(visited_cell).collect();
     cells.dedup();
-    assert_eq!(kept, cells.len(), "exactly one fix per cell the walk entered");
+    assert_eq!(
+        kept,
+        cells.len(),
+        "exactly one fix per cell the walk entered"
+    );
     assert!(kept >= 8, "3 km crosses many ~350 m cells, kept {kept}");
 
     let taken = log.take_visited().unwrap();
@@ -143,9 +154,18 @@ fn standing_still_or_jittering_on_an_edge_records_nothing_more() {
 fn imprecise_or_invalid_fixes_name_no_cell() {
     let dir = Scratch::new("visited-accuracy");
     let log = OwnLog::open(dir.path()).unwrap();
-    assert!(!log.record_visited(&at(34.9858, 135.7588, 150.0, 1)), "too coarse for a cell");
-    assert!(!log.record_visited(&at(34.9858, 135.7588, -1.0, 2)), "negative = invalid");
-    assert!(!log.record_visited(&at(f64::NAN, 135.7588, 5.0, 3)), "not a coordinate");
+    assert!(
+        !log.record_visited(&at(34.9858, 135.7588, 150.0, 1)),
+        "too coarse for a cell"
+    );
+    assert!(
+        !log.record_visited(&at(34.9858, 135.7588, -1.0, 2)),
+        "negative = invalid"
+    );
+    assert!(
+        !log.record_visited(&at(f64::NAN, 135.7588, 5.0, 3)),
+        "not a coordinate"
+    );
     assert_eq!(log.visited_pending(), 0);
 }
 
@@ -162,17 +182,32 @@ fn visited_cells_survive_a_restart_and_are_bounded() {
     let log = OwnLog::open(dir.path()).unwrap();
     let pending = log.visited_pending();
     assert!(pending > 0);
-    assert_eq!(log.take().unwrap().len(), 1, "the published list is untouched");
+    assert_eq!(
+        log.take().unwrap().len(),
+        1,
+        "the published list is untouched"
+    );
     assert_eq!(log.take_visited().unwrap().len() as u32, pending);
     drop(log);
-    assert!(OwnLog::open(dir.path()).unwrap().take_visited().unwrap().is_empty());
+    assert!(OwnLog::open(dir.path())
+        .unwrap()
+        .take_visited()
+        .unwrap()
+        .is_empty());
 
     // A very long trip with nobody opening the app keeps the newest MAX_VISITED cells.
     let log = OwnLog::open(dir.path()).unwrap();
     let far = walk(MAX_VISITED + 600, 400.0);
     let kept = far.iter().filter(|f| log.record_visited(f)).count();
-    assert!(kept > MAX_VISITED, "the trip entered more cells than the bound ({kept})");
+    assert!(
+        kept > MAX_VISITED,
+        "the trip entered more cells than the bound ({kept})"
+    );
     let taken = log.take_visited().unwrap();
     assert_eq!(taken.len(), MAX_VISITED);
-    assert_eq!(taken.last().unwrap().ts, far.last().unwrap().ts, "the newest are kept");
+    assert_eq!(
+        taken.last().unwrap().ts,
+        far.last().unwrap().ts,
+        "the newest are kept"
+    );
 }

@@ -865,6 +865,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_record_own_publis
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_record_own_visited(
 ): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_record_visited(
+): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_recv_public(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_recv_secret(
@@ -1130,6 +1132,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_read_profile(`ptr`: Lon
 external fun uniffi_iroh_location_fn_method_locationnode_record_own_published(`ptr`: Long,`seq`: Long,`fix`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_record_own_visited(`ptr`: Long,`fix`: RustBuffer.ByValue,
+): Long
+external fun uniffi_iroh_location_fn_method_locationnode_record_visited(`ptr`: Long,`fixes`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_recv_public(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1676,6 +1680,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_record_own_visited() != 52654) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_record_visited() != 30144) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_recv_public() != 14228) {
@@ -3211,6 +3218,20 @@ public interface LocationNodeInterface {
      * Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
      */
     suspend fun `recordOwnVisited`(`fix`: LocationFix)
+    
+    /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+    suspend fun `recordVisited`(`fixes`: List<LocationFix>): kotlin.UInt
     
     /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
@@ -5120,6 +5141,39 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
         
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+    @Throws(LocationException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `recordVisited`(`fixes`: List<LocationFix>) : kotlin.UInt {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_record_visited(
+                uniffiHandle,
+                FfiConverterSequenceTypeLocationFix.lower(`fixes`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_u32(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_u32(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_u32(future) },
+        // lift function
+        { FfiConverterUInt.lift(it) },
+        // Error FFI converter
+        LocationException.ErrorHandler,
     )
     }
 
