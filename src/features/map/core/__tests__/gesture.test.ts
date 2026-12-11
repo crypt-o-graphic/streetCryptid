@@ -16,6 +16,8 @@ import {
   clampTranslation,
   interpolateViewTransform,
   makeViewLimits,
+  QUICK_ZOOM_DOUBLING_PX,
+  quickZoomFactor,
   READOUT_ZOOM_STRIDE,
   shouldTrackScaleMotion,
   transformDistanceSq,
@@ -197,6 +199,18 @@ describe('shouldTrackScaleMotion', () => {
     expect(shouldTrackScaleMotion(at(READOUT_ZOOM_STRIDE * 0.9), at(0))).toBe(false);
     expect(shouldTrackScaleMotion(at(READOUT_ZOOM_STRIDE), at(0))).toBe(true);
     expect(shouldTrackScaleMotion(at(-READOUT_ZOOM_STRIDE), at(0))).toBe(true);
+  });
+});
+
+describe('quickZoomFactor', () => {
+  it('zooms out as the finger drags down and in as it drags up', () => {
+    expect(quickZoomFactor(0)).toBe(1);
+    expect(quickZoomFactor(QUICK_ZOOM_DOUBLING_PX)).toBeCloseTo(0.5, 12);
+    expect(quickZoomFactor(-QUICK_ZOOM_DOUBLING_PX)).toBeCloseTo(2, 12);
+  });
+
+  it('returns to the starting scale when the finger returns to where it landed', () => {
+    expect(quickZoomFactor(80) * quickZoomFactor(-80)).toBeCloseTo(1, 12);
   });
 });
 
