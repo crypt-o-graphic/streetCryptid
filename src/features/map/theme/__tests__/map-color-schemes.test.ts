@@ -1,4 +1,8 @@
-import { BUILT_IN_MAP_COLOR_SCHEMES, parseCustomMapColorScheme } from '../map-color-schemes';
+import {
+  BUILT_IN_MAP_COLOR_SCHEMES,
+  mapColorSchemeToJson,
+  parseCustomMapColorScheme,
+} from '../map-color-schemes';
 
 describe('map color schemes', () => {
   it('provides paired light and dark palettes for every built-in scheme', () => {
@@ -122,5 +126,14 @@ describe('map color schemes', () => {
         })
       )
     ).toThrow('light.bg must be a six-digit hex color');
+  });
+
+  it('exports every built-in scheme as JSON the importer reads back to the same palettes', () => {
+    for (const scheme of BUILT_IN_MAP_COLOR_SCHEMES) {
+      const { scheme: imported } = parseCustomMapColorScheme(mapColorSchemeToJson(scheme));
+      expect(imported.name).toBe(scheme.name);
+      expect(imported.light).toEqual(scheme.light);
+      expect(imported.dark).toEqual(scheme.dark);
+    }
   });
 });
