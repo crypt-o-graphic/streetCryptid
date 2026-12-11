@@ -6,8 +6,8 @@
 //! read (FORWARD-SECRECY.md §4.1).
 
 use iroh_location::gate::{
-    accept_batch, assess_fix, critically_low, due_slots, regrid, BatteryState, FixQualityConfig,
-    FixRejection, GateState, GateStore, MAX_BACKFILL_MS,
+    accept_batch, accuracy_bucket, assess_fix, critically_low, due_slots, regrid, BatteryState,
+    FixQualityConfig, FixRejection, GateState, GateStore, MAX_BACKFILL_MS,
 };
 use iroh_location::LocationFix;
 
@@ -493,4 +493,26 @@ fn a_batch_older_than_the_last_accepted_fix_does_not_become_the_reference() {
         .map(|f| f.ts)
         .collect();
     assert_eq!(kept, vec![9 * MINUTE, 11 * MINUTE]);
+}
+
+// The bucket is a span-metrics dimension, so its labels are a closed set and its edges sit on the
+// cutoffs: a refused fix must say which side of 100 m and 150 m it fell.
+#[test]
+fn accuracy_buckets_split_at_the_cutoffs() {
+    let cases = [
+        (0.0, "unknown"),
+        (-1.0, "unknown"),
+        (f64::NAN, "unknown"),
+        (5.0, "le_10"),
+        (65.0, "le_65"),
+        (100.0, "le_100"),
+        (100.5, "le_150"),
+        (150.0, "le_150"),
+        (150.1, "le_300"),
+        (1414.0, "gt_1000"),
+        (f64::INFINITY, "gt_1000"),
+    ];
+    for (accuracy_m, label) in cases {
+        assert_eq!(accuracy_bucket(accuracy_m), label, "{accuracy_m}");
+    }
 }

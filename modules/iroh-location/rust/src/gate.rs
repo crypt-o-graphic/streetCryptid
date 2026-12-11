@@ -167,6 +167,30 @@ pub fn assess_fix(
     None
 }
 
+/// A fix's reported radius as one of a closed set of labels, for span metrics: edges at the
+/// app's exploration cutoff (100 m) and the gate's (150 m), and at the radii Core Location and the
+/// fused provider tend to report (Wi-Fi around 65 m, cell from several hundred metres). `unknown`
+/// is a radius the provider did not give (`<= 0`, or not a number).
+pub fn accuracy_bucket(accuracy_m: f64) -> &'static str {
+    const EDGES: [(f64, &str); 8] = [
+        (10.0, "le_10"),
+        (20.0, "le_20"),
+        (35.0, "le_35"),
+        (65.0, "le_65"),
+        (100.0, "le_100"),
+        (150.0, "le_150"),
+        (300.0, "le_300"),
+        (1000.0, "le_1000"),
+    ];
+    if accuracy_m.is_nan() || accuracy_m <= 0.0 {
+        return "unknown";
+    }
+    EDGES
+        .iter()
+        .find(|(edge, _)| accuracy_m <= *edge)
+        .map_or("gt_1000", |(_, label)| label)
+}
+
 /// The fixes in `fixes` the gate would have accepted had each been ingested in time order, judged
 /// against `last_known` and then against each other: for positions that only light exploration
 /// hexes and never reach the wire (`LocationNode::record_visited`).
