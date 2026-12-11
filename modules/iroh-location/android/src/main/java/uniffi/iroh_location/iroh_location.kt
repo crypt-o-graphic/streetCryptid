@@ -9261,6 +9261,46 @@ data class ProcessFootprintSample (
      * Since the process started.
      */
     var `uptimeMs`: kotlin.ULong?
+    , 
+    /**
+     * `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+     */
+    var `internalBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+     */
+    var `compressedBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+     * graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+     */
+    var `graphicsBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+     * Untagged Metal textures and buffers are counted here.
+     */
+    var `purgeableNonvolatileBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+     */
+    var `mediaBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+     * Native, Foundation). Not the Hermes heap, which maps its own segments.
+     */
+    var `mallocBytes`: kotlin.ULong? = null 
+    , 
+    /**
+     * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+     * with. Read only once the app has been on screen, so a background-only process does not
+     * create a Metal device just to report that it has none.
+     */
+    var `metalAllocatedBytes`: kotlin.ULong? = null 
     
 ){
     
@@ -9284,6 +9324,13 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
             FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
         )
     }
 
@@ -9294,7 +9341,14 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.allocationSize(value.`footprintPeakBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`availableBytes`) +
             FfiConverterOptionalULong.allocationSize(value.`residentBytes`) +
-            FfiConverterOptionalULong.allocationSize(value.`uptimeMs`)
+            FfiConverterOptionalULong.allocationSize(value.`uptimeMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`internalBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`compressedBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`graphicsBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`purgeableNonvolatileBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`mediaBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`mallocBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`metalAllocatedBytes`)
     )
 
     override fun write(value: ProcessFootprintSample, buf: ByteBuffer) {
@@ -9305,6 +9359,13 @@ public object FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer<Pro
             FfiConverterOptionalULong.write(value.`availableBytes`, buf)
             FfiConverterOptionalULong.write(value.`residentBytes`, buf)
             FfiConverterOptionalULong.write(value.`uptimeMs`, buf)
+            FfiConverterOptionalULong.write(value.`internalBytes`, buf)
+            FfiConverterOptionalULong.write(value.`compressedBytes`, buf)
+            FfiConverterOptionalULong.write(value.`graphicsBytes`, buf)
+            FfiConverterOptionalULong.write(value.`purgeableNonvolatileBytes`, buf)
+            FfiConverterOptionalULong.write(value.`mediaBytes`, buf)
+            FfiConverterOptionalULong.write(value.`mallocBytes`, buf)
+            FfiConverterOptionalULong.write(value.`metalAllocatedBytes`, buf)
     }
 }
 
