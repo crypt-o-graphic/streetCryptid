@@ -584,10 +584,21 @@ async fn read_frame(recv: &mut RecvStream) -> Result<Vec<u8>> {
         .await
         .map_err(|e| anyhow!("read frame header: {e}"))?;
     let len = declared_len(header)?;
-    let mut body = vec![0u8; len];
-    recv.read_exact(&mut body)
-        .await
-        .map_err(|e| anyhow!("read frame body: {e}"))?;
+    // The header is the peer's word, up to `MAX_FRAME` (2 MiB), and anyone may open this ALPN.
+    // So the body grows with what actually arrives, each reservation fallible: reserving `len`
+    // up front let one unauthenticated header make a 2 MiB allocation, which aborts a repeater
+    // whose heap has no such block (the ESP32's, with megabytes free in pieces).
+    let mut body: Vec<u8> = Vec::new();
+    while body.len() < len {
+        let chunk = recv
+            .read_chunk(len - body.len())
+            .await
+            .map_err(|e| anyhow!("read frame body: {e}"))?
+            .ok_or_else(|| anyhow!("read frame body: stream ended after {} bytes", body.len()))?;
+        body.try_reserve(chunk.len())
+            .map_err(|_| anyhow!("read frame body: no memory for {len} bytes"))?;
+        body.extend_from_slice(&chunk);
+    }
     Ok(body)
 }
 
