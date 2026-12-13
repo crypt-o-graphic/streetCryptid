@@ -17,6 +17,10 @@ noq = { path = "../../third_party/noq" }
 noq-proto = { path = "../../third_party/noq-proto" }
 iroh-blobs = { path = "../../third_party/iroh-blobs" }
 iroh-docs = { path = "../../third_party/iroh-docs" }
+# esp-idf-svc with its NimBLE module building on ESP-IDF 5.3 (third_party/esp-idf-svc/NOTICE).
+esp-idf-svc = { path = "../../third_party/esp-idf-svc" }
+# esp32-nimble with ESP-IDF 5.3's GATT flag width (third_party/esp32-nimble/NOTICE).
+esp32-nimble = { path = "../../third_party/esp32-nimble" }
 
 [[bin]]
 name = "streetcryptid-repeater-esp32"
@@ -33,6 +37,9 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
 qrcode = { version = "0.14", default-features = false }
+# Bluetooth LE setup (src/setup.rs): the phone gives the board its Wi-Fi network and takes its
+# claim link, through the platform accessory pickers. NimBLE, the smaller of ESP-IDF's two hosts.
+esp32-nimble = "0.14"
 n0-error = "1"
 simple-dns = "0.12"
 serde_json = "1"

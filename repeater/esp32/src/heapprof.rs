@@ -49,7 +49,10 @@ struct Tables {
 static ON: AtomicBool = AtomicBool::new(false);
 static mut TABLES: *mut Tables = core::ptr::null_mut();
 static COUNTDOWN: AtomicIsize = AtomicIsize::new(INTERVAL);
-static mut MUX: sys::portMUX_TYPE = sys::portMUX_TYPE { owner: 0xB33F_FFFF, count: 0 };
+static mut MUX: sys::portMUX_TYPE = sys::portMUX_TYPE {
+    owner: 0xB33F_FFFF,
+    count: 0,
+};
 
 #[repr(C)]
 struct Frame {
@@ -66,13 +69,22 @@ extern "C" {
 
 /// Xtensa return addresses carry the window increment in their top bits (`esp_cpu_process_stack_pc`).
 fn pc_of(pc: u32) -> u32 {
-    let pc = if pc & 0x8000_0000 != 0 { (pc & 0x3fff_ffff) | 0x4000_0000 } else { pc };
+    let pc = if pc & 0x8000_0000 != 0 {
+        (pc & 0x3fff_ffff) | 0x4000_0000
+    } else {
+        pc
+    };
     pc.wrapping_sub(3)
 }
 
 #[inline(never)]
 pub(crate) fn capture(pcs: &mut [u32; DEPTH]) {
-    let mut f = Frame { pc: 0, sp: 0, next_pc: 0, exc_frame: core::ptr::null() };
+    let mut f = Frame {
+        pc: 0,
+        sp: 0,
+        next_pc: 0,
+        exc_frame: core::ptr::null(),
+    };
     unsafe { esp_backtrace_get_start(&mut f.pc, &mut f.sp, &mut f.next_pc) };
     // Skip this function, `sample` and the allocator's own frames.
     let mut skip = 3;
@@ -114,7 +126,9 @@ impl Drop for Critical {
 fn sample(p: *mut u8, size: usize) {
     let mut pcs = [0u32; DEPTH];
     capture(&mut pcs);
-    let hash = pcs.iter().fold(0x811c_9dc5u32, |h, pc| (h ^ pc).wrapping_mul(0x0100_0193));
+    let hash = pcs
+        .iter()
+        .fold(0x811c_9dc5u32, |h, pc| (h ^ pc).wrapping_mul(0x0100_0193));
     let weight = (size as isize).max(INTERVAL) as u32;
     let _cs = Critical::enter();
     let t = unsafe { &mut *TABLES };
@@ -141,7 +155,11 @@ fn sample(p: *mut u8, size: usize) {
     let mut i = hash_ptr(p as usize);
     for _ in 0..PTRS {
         if t.ptrs[i].addr <= 1 {
-            t.ptrs[i] = Ptr { addr: p as usize, site: s as u16, weight };
+            t.ptrs[i] = Ptr {
+                addr: p as usize,
+                site: s as u16,
+                weight,
+            };
             t.sites[s].live += weight as i64;
             t.sites[s].count += 1;
             return;
@@ -230,13 +248,18 @@ pub fn start() -> bool {
         return true;
     }
     let size = core::mem::size_of::<Tables>();
-    let t = unsafe { sys::heap_caps_calloc(1, size, sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT) } as *mut Tables;
+    let t = unsafe { sys::heap_caps_calloc(1, size, sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT) }
+        as *mut Tables;
     if t.is_null() {
         return false;
     }
     unsafe { TABLES = t };
     ON.store(true, Ordering::Release);
-    println!("heapprof: on, one sample per {} KiB allocated ({} KiB of tables)", INTERVAL / 1024, size / 1024);
+    println!(
+        "heapprof: on, one sample per {} KiB allocated ({} KiB of tables)",
+        INTERVAL / 1024,
+        size / 1024
+    );
     true
 }
 
@@ -273,13 +296,27 @@ pub fn dump(n: usize) {
         let total: i64 = t.sites.iter().map(|s| s.live.max(0)).sum();
         let dropped = t.dropped;
         drop(_cs);
-        println!("heapprof: {} KiB sampled live, {} samples dropped", total / 1024, dropped);
+        println!(
+            "heapprof: {} KiB sampled live, {} samples dropped",
+            total / 1024,
+            dropped
+        );
         v.extend_from_slice(&out[..got]);
         v
     };
     for s in top.drain(..) {
-        let pcs: Vec<String> = s.pcs.iter().take_while(|p| **p != 0).map(|p| format!("0x{p:08x}")).collect();
-        println!("heapprof: {} {} | {}", s.live / 1024, s.count, pcs.join(" "));
+        let pcs: Vec<String> = s
+            .pcs
+            .iter()
+            .take_while(|p| **p != 0)
+            .map(|p| format!("0x{p:08x}"))
+            .collect();
+        println!(
+            "heapprof: {} {} | {}",
+            s.live / 1024,
+            s.count,
+            pcs.join(" ")
+        );
     }
     println!("heapprof: end");
 }

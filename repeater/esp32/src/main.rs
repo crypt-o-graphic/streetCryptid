@@ -6,9 +6,12 @@
 //! partition. A reboot refills from the next phone that syncs, exactly as REPEATERS.md §5.1 says a
 //! memory repeater does.
 //!
-//! The console is the serial port. It asks for Wi-Fi on first boot, prints the claim link (and a QR
-//! code) while the repeater is unclaimed, and takes `help`, `status`, `name`, `wifi`, `release` and
-//! `reboot`. The claim link is printed and never logged, for the reason the Docker binary gives.
+//! Setup is from the phone, over Bluetooth LE (`setup`): a board with no Wi-Fi, or whose Wi-Fi
+//! does not answer, or whose setup button was held, advertises until the app has given it a
+//! network and claimed it. The serial console can do the same: it asks for Wi-Fi in setup, prints
+//! the claim link (and a QR code) while the repeater is unclaimed, and takes `help`, `status`,
+//! `name`, `wifi`, `release` and `reboot`. The claim link is printed and never logged, for the
+//! reason the Docker binary gives.
 //!
 //! ## Why the runtime is shaped like this
 //! - **One current-thread tokio runtime, on a PSRAM stack; flash on a small internal one.** iroh's
@@ -23,7 +26,7 @@
 
 use std::io::BufRead;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, OnceLock};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::Duration;
 
 use anyhow::{anyhow, Context, Result};
@@ -34,15 +37,16 @@ use esp_idf_svc::sntp::{EspSntp, SyncStatus};
 use esp_idf_svc::sys;
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use iroh::SecretKey;
-use trail_stash::node::{ConnAdmission, default_delivery, default_waker, StashNode, Storage};
+use trail_stash::node::{default_delivery, default_waker, ConnAdmission, StashNode, Storage};
 
 mod crashlog;
 mod dns;
 mod heapprof;
 mod hwcrypto;
-mod tls_cache;
 mod psram_sync;
+mod setup;
 mod telemetry;
+mod tls_cache;
 
 /// The system allocator, sampled once `heapprof on` has been typed (until then a countdown).
 #[global_allocator]
@@ -140,17 +144,28 @@ fn start() -> Result<()> {
     let mut nvs = EspNvs::new(nvs_part.clone(), NVS_NAMESPACE, true)?;
 
     let mut wifi = BlockingWifi::wrap(
-        EspWifi::new(peripherals.modem, sysloop.clone(), Some(nvs_part))?,
+        EspWifi::new(peripherals.modem, sysloop.clone(), Some(nvs_part.clone()))?,
         sysloop,
     )?;
-    connect_wifi(&mut wifi, &mut nvs)?;
+    // The radio on before the identity is read: a new one is generated from `esp_fill_random`,
+    // which is only truly random while a radio runs.
+    wifi.set_configuration(&Configuration::Client(ClientConfiguration::default()))?;
+    wifi.start()?;
+    let secret = load_secret_key(Path::new(STATE_DIR))?;
+    let name = nvs_get(&nvs, "name");
+    let lines = console_lines()?;
+    setup::watch_button()?;
+    let board = Arc::new(BoardInfo {
+        endpoint_id: *secret.public().as_bytes(),
+        name: Mutex::new(name),
+        nvs: nvs_part.clone(),
+    });
+    let setup = connect_wifi(&mut wifi, &mut nvs, &lines, board.clone())?;
     // Latency over power: a repeater is plugged in, and modem sleep delays every inbound packet.
     unsafe { sys::esp_wifi_set_ps(sys::wifi_ps_type_t_WIFI_PS_NONE) };
 
     let _sntp = sync_clock()?;
 
-    let secret = load_secret_key(Path::new(STATE_DIR))?;
-    let name = nvs_get(&nvs, "name");
     // Off unless someone at this console turned it on (`telemetry on`): diagnostics consent, as
     // on the desktop repeaters.
     let collector = (nvs_get(&nvs, "telemetry").as_deref() == Some("on"))
@@ -158,7 +173,8 @@ fn start() -> Result<()> {
         .flatten();
 
     start_tx
-        .send((secret, name, collector))
+        // The name as it stands now: setup may have given it one.
+        .send((secret, board.saved_name(), collector))
         .map_err(|_| anyhow!("the runtime thread is gone"))?;
 
     // The Wi-Fi watchdog: reconnect after a drop, and tell iroh its paths changed.
@@ -181,7 +197,123 @@ fn start() -> Result<()> {
             }
         })?;
 
-    console_loop(nvs)
+    if let Some(setup) = setup {
+        // Internal stack: tearing the Bluetooth host down is not something to do from PSRAM.
+        pthread_cfg(c"setup-watch", false);
+        std::thread::Builder::new()
+            .name("setup-watch".into())
+            .stack_size(6 * 1024)
+            .spawn(move || watch_setup(setup))?;
+    }
+
+    console_loop(nvs, lines)
+}
+
+/// End Bluetooth setup once it has done its job: claimed (with a grace for the phone to finish
+/// and say so), the phone done with a claimed board, or the window over.
+fn watch_setup(setup: setup::Setup) {
+    let opened = std::time::Instant::now();
+    let mut claimed_at: Option<std::time::Instant> = None;
+    loop {
+        std::thread::sleep(Duration::from_secs(2));
+        let claimed = NODE
+            .get()
+            .and_then(|(_, node)| node.repeater().map(|r| r.is_claimed()))
+            .unwrap_or(false);
+        if claimed && claimed_at.is_none() {
+            claimed_at = Some(std::time::Instant::now());
+        }
+        let grace_over = claimed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(60));
+        let window_over = opened.elapsed()
+            > Duration::from_secs(streetcryptid_repeater::setup::SETUP_WINDOW_SECS);
+        if setup.finished() || grace_over || window_over {
+            setup.stop();
+            return;
+        }
+    }
+}
+
+/// What Bluetooth setup reports about this board.
+struct BoardInfo {
+    endpoint_id: [u8; 32],
+    /// The name kept in NVS, for a node that has not started yet.
+    name: Mutex<Option<String>>,
+    nvs: EspDefaultNvsPartition,
+}
+
+impl BoardInfo {
+    fn saved_name(&self) -> Option<String> {
+        self.name.lock().ok().and_then(|n| n.clone())
+    }
+}
+
+impl setup::Board for BoardInfo {
+    fn endpoint_id(&self) -> [u8; 32] {
+        self.endpoint_id
+    }
+
+    fn name(&self) -> Option<String> {
+        NODE.get()
+            .and_then(|(_, node)| node.repeater().and_then(|r| r.name()))
+            .or_else(|| self.saved_name())
+    }
+
+    fn set_name(&self, name: Option<String>) -> Result<Option<String>, String> {
+        let name = match name.as_deref().map(str::trim).filter(|n| !n.is_empty()) {
+            None => None,
+            Some(text) => Some(streetcryptid_repeater::roster::repeater_name(text).ok_or(
+                "That name can't be used: 40 characters at most, letters and spaces.".to_string(),
+            )?),
+        };
+        // Called from the setup worker, whose stack is in PSRAM: NVS (flash) only from a thread
+        // with an internal stack.
+        pthread_cfg(c"setup-nvs", false);
+        let part = self.nvs.clone();
+        let kept = name.clone();
+        std::thread::Builder::new()
+            .stack_size(8 * 1024)
+            .spawn(move || -> Result<(), String> {
+                let nvs = EspNvs::new(part, NVS_NAMESPACE, true).map_err(|e| e.to_string())?;
+                match &kept {
+                    Some(n) => nvs.set_str("name", n).map_err(|e| e.to_string()),
+                    None => nvs.remove("name").map(drop).map_err(|e| e.to_string()),
+                }
+            })
+            .map_err(|e| e.to_string())?
+            .join()
+            .map_err(|_| "Saving the name failed".to_string())??;
+        if let Ok(mut saved) = self.name.lock() {
+            *saved = name.clone();
+        }
+        if let Some(repeater) = NODE.get().and_then(|(_, node)| node.repeater()) {
+            repeater.set_name(name.as_deref());
+        }
+        println!("Named {:?} from the phone.", name.as_deref().unwrap_or(""));
+        Ok(name)
+    }
+
+    fn wifi(&self) -> Option<String> {
+        setup::WIFI_SSID.lock().ok().and_then(|s| s.clone())
+    }
+
+    fn claim(&self) -> streetcryptid_repeater::setup::ClaimState {
+        use streetcryptid_repeater::setup::ClaimState;
+        let Some((_, node)) = NODE.get() else {
+            return ClaimState::Starting;
+        };
+        let Some(repeater) = node.repeater() else {
+            return ClaimState::Starting;
+        };
+        if repeater.is_claimed() {
+            return ClaimState::Claimed;
+        }
+        match repeater.claim_secret() {
+            Some(secret) => ClaimState::Unclaimed {
+                url: streetcryptid_repeater::wire::claim_url(&node.node_ticket(), &secret),
+            },
+            None => ClaimState::Starting,
+        }
+    }
 }
 
 /// Names, and places the stacks of, the threads this one spawns from now on (and, inherited, the
@@ -324,7 +456,10 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
 
     if let Some(endpoint) = collector {
         pthread_cfg(c"otlp", true);
-        telemetry::start(endpoint, trail_stash::telemetry::instance_id(&node.endpoint().id()));
+        telemetry::start(
+            endpoint,
+            trail_stash::telemetry::instance_id(&node.endpoint().id()),
+        );
         pthread_cfg(c"rt-child", true);
         let up_ms = (unsafe { sys::esp_timer_get_time() } / 1000) as i64;
         telemetry::span(
@@ -362,7 +497,10 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
                 telemetry::kv("content.tracked", tracked),
                 telemetry::kv("content.missing", missing),
                 telemetry::kv("repeater.claimed", repeater.is_claimed()),
-                telemetry::kv("uptime_s", (unsafe { sys::esp_timer_get_time() } / 1_000_000) as i64),
+                telemetry::kv(
+                    "uptime_s",
+                    (unsafe { sys::esp_timer_get_time() } / 1_000_000) as i64,
+                ),
                 telemetry::kv("reset.reason", telemetry::reset_reason()),
             ]);
             if let Some(rssi) = telemetry::wifi_rssi() {
@@ -417,20 +555,37 @@ fn console_init() {
     }
 }
 
-fn read_line(prompt: &str) -> String {
-    use std::io::Write;
-    print!("{prompt}");
-    let _ = std::io::stdout().flush();
-    let mut line = String::new();
-    let _ = std::io::stdin().lock().read_line(&mut line);
-    line.trim_end_matches(['\r', '\n']).to_string()
+/// Console lines, read by one thread for the whole run: Wi-Fi setup and the command loop both take
+/// from it, so neither leaves the other a half-read line.
+fn console_lines() -> Result<std::sync::mpsc::Receiver<String>> {
+    let (tx, rx) = std::sync::mpsc::channel();
+    pthread_cfg(c"console", true);
+    std::thread::Builder::new()
+        .name("console".into())
+        .stack_size(6 * 1024)
+        .spawn(move || {
+            for line in std::io::stdin().lock().lines() {
+                let line = line.unwrap_or_default();
+                if tx
+                    .send(line.trim_end_matches(['\r', '\n']).to_string())
+                    .is_err()
+                {
+                    return;
+                }
+            }
+        })?;
+    Ok(rx)
 }
 
-fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
-    let stdin = std::io::stdin();
+fn prompt(text: &str) {
+    use std::io::Write;
+    print!("{text}");
+    let _ = std::io::stdout().flush();
+}
+
+fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String>) -> Result<()> {
     println!("Console ready; type `help`.");
-    for line in stdin.lock().lines() {
-        let line = line.unwrap_or_default();
+    for line in lines {
         let line = line.trim();
         let (cmd, arg) = line.split_once(' ').unwrap_or((line, ""));
         match cmd {
@@ -439,7 +594,8 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                 "status         identity, claim and memory\n\
                  name <name>    the name friends' apps show (40 characters at most)\n\
                  name           clear the name\n\
-                 wifi           forget the Wi-Fi network and ask again (reboots)\n\
+                 wifi           forget the Wi-Fi network and reboot into setup\n\
+                 setup          reboot into Bluetooth setup, keeping the network (as the button)\n\
                  release        forget the owner and everyone carried; prints a new claim link\n\
                  telemetry      whether logs and health go to the collector, and where\n\
                  telemetry on   send them (reboots); `telemetry off` stops (reboots)\n\
@@ -510,6 +666,11 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                 std::thread::sleep(Duration::from_millis(200));
                 unsafe { sys::esp_restart() };
             }
+            "setup" => {
+                println!("Rebooting into Bluetooth setup.");
+                std::thread::sleep(Duration::from_millis(200));
+                setup::reboot_into_setup();
+            }
             "release" => match NODE.get() {
                 Some((rt, node)) => {
                     // On the runtime's own thread: it is the one that drives timers and sockets.
@@ -518,7 +679,10 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                     rt.spawn(async move {
                         let _ = tx.send(node.repeater().expect("repeater").release().await);
                     });
-                    match rx.recv().unwrap_or_else(|_| Err(anyhow!("runtime stopped"))) {
+                    match rx
+                        .recv()
+                        .unwrap_or_else(|_| Err(anyhow!("runtime stopped")))
+                    {
                         Ok(true) => println!("Released. A new claim link follows shortly."),
                         Ok(false) => println!("Not claimed; nothing to release."),
                         Err(e) => println!("Release failed: {e:#}"),
@@ -536,7 +700,8 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                         println!(
                             "telemetry {} (collector: {})",
                             if on { "on" } else { "off" },
-                            url.as_deref().unwrap_or("none in this build; set `telemetry url`")
+                            url.as_deref()
+                                .unwrap_or("none in this build; set `telemetry url`")
                         );
                     }
                     "on" | "off" => {
@@ -574,57 +739,90 @@ fn crypto_bench(which: &str) {
     use ring::{aead, agreement, digest, rand, signature};
     let check = |what: &str| {
         let ok = unsafe { sys::heap_caps_check_integrity_all(true) };
-        println!("bench heap after {what}: {}", if ok { "ok" } else { "CORRUPT" });
+        println!(
+            "bench heap after {what}: {}",
+            if ok { "ok" } else { "CORRUPT" }
+        );
     };
     check("start");
     let rng = rand::SystemRandom::new();
     if which.is_empty() || which == "kx" {
-    let t = std::time::Instant::now();
-    for _ in 0..10 {
-        let k = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
-        let p = k.compute_public_key().unwrap();
-        let k2 = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
-        agreement::agree_ephemeral(k2, &agreement::UnparsedPublicKey::new(&agreement::X25519, p.as_ref()), |_| ()).unwrap();
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            let k = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
+            let p = k.compute_public_key().unwrap();
+            let k2 = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
+            agreement::agree_ephemeral(
+                k2,
+                &agreement::UnparsedPublicKey::new(&agreement::X25519, p.as_ref()),
+                |_| (),
+            )
+            .unwrap();
+        }
+        println!(
+            "bench x25519 keygen+agree x10 pairs: {:?} each",
+            t.elapsed() / 10
+        );
+        check("x25519");
+        let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+        let kp = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+        let t = std::time::Instant::now();
+        let mut sig = kp.sign(b"x");
+        for _ in 0..10 {
+            sig = kp.sign(b"handshake transcript hash");
+        }
+        println!("bench ed25519 sign: {:?}", t.elapsed() / 10);
+        use signature::KeyPair;
+        let pk = signature::UnparsedPublicKey::new(
+            &signature::ED25519,
+            kp.public_key().as_ref().to_vec(),
+        );
+        let t = std::time::Instant::now();
+        for _ in 0..10 {
+            let _ = pk.verify(b"handshake transcript hash", sig.as_ref());
+        }
+        println!("bench ed25519 verify: {:?}", t.elapsed() / 10);
+        check("ed25519");
     }
-    println!("bench x25519 keygen+agree x10 pairs: {:?} each", t.elapsed() / 10);
-    check("x25519");
-    let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
-    let kp = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
-    let t = std::time::Instant::now();
-    let mut sig = kp.sign(b"x");
-    for _ in 0..10 { sig = kp.sign(b"handshake transcript hash"); }
-    println!("bench ed25519 sign: {:?}", t.elapsed() / 10);
-    use signature::KeyPair;
-    let pk = signature::UnparsedPublicKey::new(&signature::ED25519, kp.public_key().as_ref().to_vec());
-    let t = std::time::Instant::now();
-    for _ in 0..10 { let _ = pk.verify(b"handshake transcript hash", sig.as_ref()); }
-    println!("bench ed25519 verify: {:?}", t.elapsed() / 10);
-    check("ed25519");
-    }
-    for (name, alg) in [("chacha20poly1305", &aead::CHACHA20_POLY1305), ("aes128gcm", &aead::AES_128_GCM)] {
+    for (name, alg) in [
+        ("chacha20poly1305", &aead::CHACHA20_POLY1305),
+        ("aes128gcm", &aead::AES_128_GCM),
+    ] {
         if !which.is_empty() && !name.starts_with(which) {
             continue;
         }
         for len in [1200usize, 16 * 1024] {
             let mut buf = vec![0u8; len];
-            let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, &vec![7u8; alg.key_len()]).unwrap());
+            let key = aead::LessSafeKey::new(
+                aead::UnboundKey::new(alg, &vec![7u8; alg.key_len()]).unwrap(),
+            );
             let rounds = (256 * 1024 / len).max(1) as u32;
             let t = std::time::Instant::now();
             for i in 0..rounds {
                 let mut n = [0u8; 12];
                 n[..4].copy_from_slice(&i.to_be_bytes());
-                let _ = key.seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key(n), aead::Aad::empty(), &mut buf);
+                let _ = key.seal_in_place_separate_tag(
+                    aead::Nonce::assume_unique_for_key(n),
+                    aead::Aad::empty(),
+                    &mut buf,
+                );
                 if i < 3 {
                     check(&format!("{name} {len} seal #{i}"));
                 }
             }
             let el = t.elapsed();
-            println!("bench {name} {len} B: {:.2} MB/s", (rounds as usize * len) as f64 / 1e6 / el.as_secs_f64());
+            println!(
+                "bench {name} {len} B: {:.2} MB/s",
+                (rounds as usize * len) as f64 / 1e6 / el.as_secs_f64()
+            );
             check(&format!("{name} {len}"));
         }
     }
     for len in [1200usize, 16 * 1024] {
-        println!("bench mbedtls aes128gcm {len} B: {:.2} MB/s", hwcrypto::bench(len));
+        println!(
+            "bench mbedtls aes128gcm {len} B: {:.2} MB/s",
+            hwcrypto::bench(len)
+        );
         check(&format!("mbedtls {len}"));
     }
     if hwcrypto::self_test().is_ok() {
@@ -632,8 +830,13 @@ fn crypto_bench(which: &str) {
     }
     let buf = vec![0u8; 64 * 1024];
     let t = std::time::Instant::now();
-    for _ in 0..4 { let _ = digest::digest(&digest::SHA256, &buf); }
-    println!("bench sha256: {:.2} MB/s", 0.25 / t.elapsed().as_secs_f64() * 1.048576);
+    for _ in 0..4 {
+        let _ = digest::digest(&digest::SHA256, &buf);
+    }
+    println!(
+        "bench sha256: {:.2} MB/s",
+        0.25 / t.elapsed().as_secs_f64() * 1.048576
+    );
     check("sha256");
 }
 
@@ -656,52 +859,175 @@ fn status() {
 
 // ── platform ────────────────────────────────────────────────────────────────────────────────────
 
-fn connect_wifi(wifi: &mut BlockingWifi<EspWifi<'static>>, nvs: &mut EspNvs<NvsDefault>) -> Result<()> {
-    loop {
-        let (ssid, pass) = match (nvs_get(nvs, "ssid"), nvs_get(nvs, "pass")) {
-            (Some(ssid), Some(pass)) => (ssid, pass),
-            _ => {
-                println!("No Wi-Fi network saved. (Typing is not echoed.)");
-                let ssid = read_line("Wi-Fi network name: ");
-                println!("{ssid}");
-                let pass = read_line("Wi-Fi password (empty for an open network): ");
-                println!();
-                (ssid, pass)
-            }
-        };
-        let config = Configuration::Client(ClientConfiguration {
-            ssid: ssid.as_str().try_into().map_err(|_| anyhow!("network name too long"))?,
-            password: pass.as_str().try_into().map_err(|_| anyhow!("password too long"))?,
-            auth_method: if pass.is_empty() { AuthMethod::None } else { AuthMethod::WPA2Personal },
-            ..Default::default()
-        });
-        wifi.set_configuration(&config)?;
-        if !wifi.is_started()? {
-            wifi.start()?;
+/// Join the saved network, or run setup until someone gives the board one (from the phone over
+/// Bluetooth, or here at the console). Returns the running setup, which outlives the join so the
+/// phone can take the claim link, or `None` when the saved network answered and setup never ran.
+fn connect_wifi(
+    wifi: &mut BlockingWifi<EspWifi<'static>>,
+    nvs: &mut EspNvs<NvsDefault>,
+    lines: &std::sync::mpsc::Receiver<String>,
+    board: Arc<BoardInfo>,
+) -> Result<Option<setup::Setup>> {
+    let saved = nvs_get(nvs, "ssid").zip(nvs_get(nvs, "pass"));
+    let asked = setup::take_setup_request();
+    if let (Some((ssid, pass)), false) = (&saved, asked) {
+        if join(wifi, ssid, pass, 3).is_ok() {
+            // Not in setup this boot: Bluetooth's reserved RAM goes back to Wi-Fi and lwIP.
+            setup::release_memory();
+            return Ok(None);
         }
-        println!("Joining {ssid:?}…");
-        let mut joined = false;
-        for attempt in 1..=3 {
-            match wifi.connect().and_then(|_| wifi.wait_netif_up()) {
-                Ok(()) => {
-                    joined = true;
-                    break;
-                }
-                Err(e) => println!("  attempt {attempt}: {e}"),
-            }
-        }
-        if joined {
-            let ip = wifi.wifi().sta_netif().get_ip_info()?;
-            println!("On {ssid:?} as {}.", ip.ip);
-            nvs.set_str("ssid", &ssid)?;
-            nvs.set_str("pass", &pass)?;
-            return Ok(());
-        }
-        println!("Could not join {ssid:?}.");
-        let _ = nvs.remove("ssid");
-        let _ = nvs.remove("pass");
-        let _ = wifi.disconnect();
+        println!("Could not join {ssid:?}; starting setup, and trying it again every minute.");
     }
+
+    let (cmd_tx, cmd_rx) = std::sync::mpsc::channel();
+    pthread_cfg(c"ble-setup", true);
+    let running = setup::Setup::start(board, cmd_tx)?;
+    println!(
+        "Or set it up here: type the Wi-Fi network name, then its password (typing is not echoed)."
+    );
+    prompt("Wi-Fi network name: ");
+    let mut typed_ssid: Option<String> = None;
+    let mut last_retry = std::time::Instant::now();
+    loop {
+        // From the phone.
+        match cmd_rx.recv_timeout(Duration::from_millis(100)) {
+            Ok(setup::WifiCmd::Scan(reply)) => {
+                let _ = reply.send(scan(wifi));
+            }
+            Ok(setup::WifiCmd::Join {
+                ssid,
+                password,
+                reply,
+            }) => {
+                let result = join(wifi, &ssid, &password, 2);
+                let joined = result.is_ok();
+                if joined {
+                    nvs.set_str("ssid", &ssid)?;
+                    nvs.set_str("pass", &password)?;
+                }
+                let _ = reply.send(result);
+                if joined {
+                    return Ok(Some(running));
+                }
+            }
+            Err(_) => {}
+        }
+        // From the console.
+        if let Ok(line) = lines.try_recv() {
+            match typed_ssid.take() {
+                None => {
+                    println!("{line}");
+                    typed_ssid = Some(line);
+                    prompt("Wi-Fi password (empty for an open network): ");
+                }
+                Some(ssid) => {
+                    println!();
+                    if join(wifi, &ssid, &line, 3).is_ok() {
+                        nvs.set_str("ssid", &ssid)?;
+                        nvs.set_str("pass", &line)?;
+                        return Ok(Some(running));
+                    }
+                    prompt("Wi-Fi network name: ");
+                }
+            }
+        }
+        // The saved network, in case it was only down.
+        if let Some((ssid, pass)) = &saved {
+            if last_retry.elapsed() > Duration::from_secs(60) {
+                last_retry = std::time::Instant::now();
+                if join(wifi, ssid, pass, 1).is_ok() {
+                    return Ok(Some(running));
+                }
+            }
+        }
+    }
+}
+
+/// Join a network; `Ok` names the address. Errors are for a person.
+fn join(
+    wifi: &mut BlockingWifi<EspWifi<'static>>,
+    ssid: &str,
+    pass: &str,
+    attempts: u32,
+) -> std::result::Result<String, String> {
+    let config = Configuration::Client(ClientConfiguration {
+        ssid: ssid
+            .try_into()
+            .map_err(|_| "That network name is too long".to_string())?,
+        password: pass
+            .try_into()
+            .map_err(|_| "That password is too long".to_string())?,
+        auth_method: if pass.is_empty() {
+            AuthMethod::None
+        } else {
+            AuthMethod::WPA2Personal
+        },
+        ..Default::default()
+    });
+    let _ = wifi.disconnect();
+    wifi.set_configuration(&config)
+        .map_err(|e| format!("Wi-Fi: {e}"))?;
+    println!("Joining {ssid:?}…");
+    let mut last = String::new();
+    for attempt in 1..=attempts {
+        match wifi.connect().and_then(|_| wifi.wait_netif_up()) {
+            Ok(()) => {
+                let ip = wifi
+                    .wifi()
+                    .sta_netif()
+                    .get_ip_info()
+                    .map(|info| info.ip.to_string())
+                    .unwrap_or_default();
+                println!("On {ssid:?} as {ip}.");
+                if let Ok(mut current) = setup::WIFI_SSID.lock() {
+                    *current = Some(ssid.to_string());
+                }
+                return Ok(ip);
+            }
+            Err(e) => {
+                println!("  attempt {attempt}: {e}");
+                last = e.to_string();
+            }
+        }
+    }
+    let _ = wifi.disconnect();
+    Err(format!(
+        "Could not join {ssid:?} (check the password): {last}"
+    ))
+}
+
+/// The networks in range, strongest first, one row per name.
+fn scan(wifi: &mut BlockingWifi<EspWifi<'static>>) -> Vec<streetcryptid_repeater::setup::Network> {
+    let found = match wifi.scan() {
+        Ok(found) => found,
+        Err(e) => {
+            tracing::warn!(error = %e, "wifi: scan failed");
+            return Vec::new();
+        }
+    };
+    let mut best: std::collections::BTreeMap<String, streetcryptid_repeater::setup::Network> =
+        std::collections::BTreeMap::new();
+    for ap in found {
+        let ssid = ap.ssid.to_string();
+        if ssid.is_empty() {
+            continue;
+        }
+        let row = streetcryptid_repeater::setup::Network {
+            ssid: ssid.clone(),
+            rssi: ap.signal_strength,
+            open: matches!(ap.auth_method, Some(AuthMethod::None) | None),
+        };
+        match best.get(&ssid) {
+            Some(old) if old.rssi >= row.rssi => {}
+            _ => {
+                best.insert(ssid, row);
+            }
+        }
+    }
+    let mut rows: Vec<_> = best.into_values().collect();
+    rows.sort_by(|a, b| b.rssi.cmp(&a.rssi));
+    rows.truncate(30);
+    rows
 }
 
 fn sync_clock() -> Result<EspSntp<'static>> {
@@ -715,7 +1041,9 @@ fn sync_clock() -> Result<EspSntp<'static>> {
         print!(".");
         std::thread::sleep(Duration::from_millis(500));
     }
-    Err(anyhow!("no SNTP answer in 60 s; relay TLS and claim windows need the time"))
+    Err(anyhow!(
+        "no SNTP answer in 60 s; relay TLS and claim windows need the time"
+    ))
 }
 
 fn mount_storage() -> Result<()> {
@@ -752,7 +1080,11 @@ fn load_secret_key(dir: &Path) -> Result<SecretKey> {
         }
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             let secret = SecretKey::generate();
-            let hex: String = secret.to_bytes().iter().map(|b| format!("{b:02x}")).collect();
+            let hex: String = secret
+                .to_bytes()
+                .iter()
+                .map(|b| format!("{b:02x}"))
+                .collect();
             std::fs::write(&path, hex).with_context(|| format!("write {}", path.display()))?;
             println!("Generated a new repeater identity.");
             Ok(secret)
@@ -763,15 +1095,26 @@ fn load_secret_key(dir: &Path) -> Result<SecretKey> {
 
 fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
     let mut buf = [0u8; 128];
-    nvs.get_str(key, &mut buf).ok().flatten().map(str::to_string)
+    nvs.get_str(key, &mut buf)
+        .ok()
+        .flatten()
+        .map(str::to_string)
 }
 
 /// Whether the node may take on another connection: enough PSRAM, in a big enough piece.
 fn admit(at: ConnAdmission, live: usize) -> bool {
     let caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
-    let (free, block) =
-        unsafe { (sys::heap_caps_get_free_size(caps), sys::heap_caps_get_largest_free_block(caps)) };
-    let floor = if at == ConnAdmission::Incoming { ADMIT_MIN_FREE_INCOMING } else { ADMIT_MIN_FREE };
+    let (free, block) = unsafe {
+        (
+            sys::heap_caps_get_free_size(caps),
+            sys::heap_caps_get_largest_free_block(caps),
+        )
+    };
+    let floor = if at == ConnAdmission::Incoming {
+        ADMIT_MIN_FREE_INCOMING
+    } else {
+        ADMIT_MIN_FREE
+    };
     let ok = live < MAX_CONNECTIONS
         && free >= floor
         && block >= ADMIT_MIN_BLOCK
@@ -784,11 +1127,13 @@ fn admit(at: ConnAdmission, live: usize) -> bool {
 
 /// The handshake token bucket (`HANDSHAKES_PER_SEC`, `HANDSHAKE_BURST`).
 fn take_handshake_token() -> bool {
-    static BUCKET: std::sync::Mutex<Option<(f32, std::time::Instant)>> = std::sync::Mutex::new(None);
+    static BUCKET: std::sync::Mutex<Option<(f32, std::time::Instant)>> =
+        std::sync::Mutex::new(None);
     let mut b = BUCKET.lock().unwrap();
     let now = std::time::Instant::now();
     let (tokens, at) = b.get_or_insert((HANDSHAKE_BURST, now));
-    *tokens = (*tokens + now.duration_since(*at).as_secs_f32() * HANDSHAKES_PER_SEC).min(HANDSHAKE_BURST);
+    *tokens =
+        (*tokens + now.duration_since(*at).as_secs_f32() * HANDSHAKES_PER_SEC).min(HANDSHAKE_BURST);
     *at = now;
     if *tokens >= 1.0 {
         *tokens -= 1.0;
@@ -829,7 +1174,8 @@ fn task_cpu() -> String {
     let n = unsafe { sys::uxTaskGetNumberOfTasks() } as usize + 4;
     let mut tasks: Vec<sys::TaskStatus_t> = vec![unsafe { std::mem::zeroed() }; n];
     let mut total: u32 = 0;
-    let got = unsafe { sys::uxTaskGetSystemState(tasks.as_mut_ptr(), n as u32, &mut total) } as usize;
+    let got =
+        unsafe { sys::uxTaskGetSystemState(tasks.as_mut_ptr(), n as u32, &mut total) } as usize;
     let now: HashMap<usize, (String, u32)> = tasks[..got]
         .iter()
         .map(|t| {
@@ -920,7 +1266,10 @@ fn report_heap(when: &str) -> Vec<serde_json::Value> {
         telemetry::kv("sync.psram_mutexes", mutexes),
         telemetry::kv("sync.mutex_fallbacks", mutex_fallbacks),
         telemetry::kv("conn.live", StashNode::live_connections()),
-        telemetry::kv("conn.refused", REFUSED.load(std::sync::atomic::Ordering::Relaxed)),
+        telemetry::kv(
+            "conn.refused",
+            REFUSED.load(std::sync::atomic::Ordering::Relaxed),
+        ),
     ]
 }
 

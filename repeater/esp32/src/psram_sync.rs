@@ -38,7 +38,10 @@ static FALLBACKS: AtomicUsize = AtomicUsize::new(0);
 
 /// Mutexes alive with a PSRAM semaphore, and how many fell back to internal RAM.
 pub fn stats() -> (usize, usize) {
-    (LIVE.load(Ordering::Relaxed), FALLBACKS.load(Ordering::Relaxed))
+    (
+        LIVE.load(Ordering::Relaxed),
+        FALLBACKS.load(Ordering::Relaxed),
+    )
 }
 
 extern "C" {

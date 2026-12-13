@@ -14,16 +14,16 @@
 use std::sync::{Arc, Mutex};
 
 use esp_idf_svc::sys;
+use rustls::crypto::cipher::UnsupportedOperationError;
 use rustls::crypto::cipher::{
     make_tls13_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter,
     MessageEncrypter, Nonce, OutboundChunks, OutboundOpaqueMessage, OutboundPlainMessage,
     PrefixedPayload, Tls13AeadAlgorithm,
 };
-use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion};
-use rustls::crypto::cipher::UnsupportedOperationError;
 use rustls::crypto::CryptoProvider;
 use rustls::quic;
 use rustls::{CipherSuite, Error, SupportedCipherSuite, Tls13CipherSuite};
+use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion};
 
 const TAG_LEN: usize = 16;
 const MBEDTLS_GCM_ENCRYPT: i32 = 1;
@@ -67,12 +67,22 @@ impl Gcm {
                 tag.as_mut_ptr(),
             )
         };
-        if rc == 0 { Ok(tag) } else { Err(()) }
+        if rc == 0 {
+            Ok(tag)
+        } else {
+            Err(())
+        }
     }
 
     /// Check `tag` and decrypt `body` in place. ESP-IDF's GCM cannot decrypt in place
     /// (`esp_aes_gcm_auth_decrypt`), so the ciphertext is copied first.
-    fn open(&mut self, nonce: &[u8; 12], aad: &[u8], body: &mut [u8], tag: &[u8]) -> Result<(), ()> {
+    fn open(
+        &mut self,
+        nonce: &[u8; 12],
+        aad: &[u8],
+        body: &mut [u8],
+        tag: &[u8],
+    ) -> Result<(), ()> {
         let cipher = body.to_vec();
         let rc = unsafe {
             sys::esp_aes_gcm_auth_decrypt(
@@ -88,7 +98,11 @@ impl Gcm {
                 body.as_mut_ptr(),
             )
         };
-        if rc == 0 { Ok(()) } else { Err(()) }
+        if rc == 0 {
+            Ok(())
+        } else {
+            Err(())
+        }
     }
 }
 
@@ -115,23 +129,36 @@ pub struct PacketKey {
 impl PacketKey {
     fn seal(&self, nonce: Nonce, header: &[u8], payload: &mut [u8]) -> Result<quic::Tag, Error> {
         let mut gcm = self.gcm.lock().map_err(|_| Error::EncryptError)?;
-        let tag = gcm.seal(&nonce.0, header, payload).map_err(|_| Error::EncryptError)?;
+        let tag = gcm
+            .seal(&nonce.0, header, payload)
+            .map_err(|_| Error::EncryptError)?;
         Ok(quic::Tag::from(&tag[..]))
     }
 
-    fn open<'a>(&self, nonce: Nonce, header: &[u8], payload: &'a mut [u8]) -> Result<&'a [u8], Error> {
+    fn open<'a>(
+        &self,
+        nonce: Nonce,
+        header: &[u8],
+        payload: &'a mut [u8],
+    ) -> Result<&'a [u8], Error> {
         let Some(plain_len) = payload.len().checked_sub(TAG_LEN) else {
             return Err(Error::DecryptError);
         };
         let (body, tag) = payload.split_at_mut(plain_len);
         let mut gcm = self.gcm.lock().map_err(|_| Error::DecryptError)?;
-        gcm.open(&nonce.0, header, body, tag).map_err(|_| Error::DecryptError)?;
+        gcm.open(&nonce.0, header, body, tag)
+            .map_err(|_| Error::DecryptError)?;
         Ok(&payload[..plain_len])
     }
 }
 
 impl quic::PacketKey for PacketKey {
-    fn encrypt_in_place(&self, pn: u64, header: &[u8], payload: &mut [u8]) -> Result<quic::Tag, Error> {
+    fn encrypt_in_place(
+        &self,
+        pn: u64,
+        header: &[u8],
+        payload: &mut [u8],
+    ) -> Result<quic::Tag, Error> {
         self.seal(Nonce::new(&self.iv, pn), header, payload)
     }
 
@@ -145,7 +172,12 @@ impl quic::PacketKey for PacketKey {
         self.seal(Nonce::for_path(path_id, &self.iv, pn), header, payload)
     }
 
-    fn decrypt_in_place<'a>(&self, pn: u64, header: &[u8], payload: &'a mut [u8]) -> Result<&'a [u8], Error> {
+    fn decrypt_in_place<'a>(
+        &self,
+        pn: u64,
+        header: &[u8],
+        payload: &'a mut [u8],
+    ) -> Result<&'a [u8], Error> {
         self.open(Nonce::new(&self.iv, pn), header, payload)
     }
 
@@ -176,7 +208,13 @@ impl quic::PacketKey for PacketKey {
 pub struct HeaderProtectionKey(Mutex<Aes>);
 
 impl HeaderProtectionKey {
-    fn xor_in_place(&self, sample: &[u8], first: &mut u8, pn: &mut [u8], masked: bool) -> Result<(), Error> {
+    fn xor_in_place(
+        &self,
+        sample: &[u8],
+        first: &mut u8,
+        pn: &mut [u8],
+        masked: bool,
+    ) -> Result<(), Error> {
         let sample: &[u8; 16] = sample
             .get(..16)
             .and_then(|s| s.try_into().ok())
@@ -185,7 +223,12 @@ impl HeaderProtectionKey {
         {
             let mut aes = self.0.lock().map_err(|_| Error::EncryptError)?;
             let rc = unsafe {
-                sys::esp_aes_crypt_ecb(&mut *aes.0, MBEDTLS_AES_ENCRYPT, sample.as_ptr(), mask.as_mut_ptr())
+                sys::esp_aes_crypt_ecb(
+                    &mut *aes.0,
+                    MBEDTLS_AES_ENCRYPT,
+                    sample.as_ptr(),
+                    mask.as_mut_ptr(),
+                )
             };
             if rc != 0 {
                 return Err(Error::EncryptError);
@@ -197,7 +240,11 @@ impl HeaderProtectionKey {
         }
         // RFC 9001 §5.4.1: four bits of a long header's first byte, five of a short one's.
         let bits = if *first & 0x80 == 0x80 { 0x0f } else { 0x1f };
-        let first_plain = if masked { *first ^ (first_mask & bits) } else { *first };
+        let first_plain = if masked {
+            *first ^ (first_mask & bits)
+        } else {
+            *first
+        };
         let pn_len = (first_plain & 0x03) as usize + 1;
         *first ^= first_mask & bits;
         for (dst, m) in pn.iter_mut().zip(pn_mask).take(pn_len) {
@@ -225,7 +272,10 @@ pub struct MbedAes128Gcm;
 
 impl quic::Algorithm for MbedAes128Gcm {
     fn packet_key(&self, key: AeadKey, iv: Iv) -> Box<dyn quic::PacketKey> {
-        Box::new(PacketKey { gcm: Mutex::new(Gcm::new(key.as_ref())), iv })
+        Box::new(PacketKey {
+            gcm: Mutex::new(Gcm::new(key.as_ref())),
+            iv,
+        })
     }
 
     fn header_protection_key(&self, key: AeadKey) -> Box<dyn quic::HeaderProtectionKey> {
@@ -261,16 +311,27 @@ struct RecordDecrypter {
 }
 
 impl MessageEncrypter for RecordEncrypter {
-    fn encrypt(&mut self, msg: OutboundPlainMessage<'_>, seq: u64) -> Result<OutboundOpaqueMessage, Error> {
+    fn encrypt(
+        &mut self,
+        msg: OutboundPlainMessage<'_>,
+        seq: u64,
+    ) -> Result<OutboundOpaqueMessage, Error> {
         let total_len = self.encrypted_payload_len(msg.payload.len());
         let mut payload = PrefixedPayload::with_capacity(total_len);
         payload.extend_from_chunks(&msg.payload);
         payload.extend_from_slice(&msg.typ.to_array());
         let nonce = Nonce::new(&self.iv, seq);
         let aad = make_tls13_aad(total_len);
-        let tag = self.gcm.seal(&nonce.0, &aad, payload.as_mut()).map_err(|_| Error::EncryptError)?;
+        let tag = self
+            .gcm
+            .seal(&nonce.0, &aad, payload.as_mut())
+            .map_err(|_| Error::EncryptError)?;
         payload.extend_from_slice(&tag);
-        Ok(OutboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, payload))
+        Ok(OutboundOpaqueMessage::new(
+            ContentType::ApplicationData,
+            ProtocolVersion::TLSv1_2,
+            payload,
+        ))
     }
 
     fn encrypted_payload_len(&self, payload_len: usize) -> usize {
@@ -279,7 +340,11 @@ impl MessageEncrypter for RecordEncrypter {
 }
 
 impl MessageDecrypter for RecordDecrypter {
-    fn decrypt<'a>(&mut self, mut msg: InboundOpaqueMessage<'a>, seq: u64) -> Result<InboundPlainMessage<'a>, Error> {
+    fn decrypt<'a>(
+        &mut self,
+        mut msg: InboundOpaqueMessage<'a>,
+        seq: u64,
+    ) -> Result<InboundPlainMessage<'a>, Error> {
         let payload = &mut msg.payload;
         let Some(plain_len) = payload.len().checked_sub(TAG_LEN) else {
             return Err(Error::DecryptError);
@@ -288,7 +353,9 @@ impl MessageDecrypter for RecordDecrypter {
         let aad = make_tls13_aad(payload.len());
         {
             let (body, tag) = payload.split_at_mut(plain_len);
-            self.gcm.open(&nonce.0, &aad, body, tag).map_err(|_| Error::DecryptError)?;
+            self.gcm
+                .open(&nonce.0, &aad, body, tag)
+                .map_err(|_| Error::DecryptError)?;
         }
         payload.truncate(plain_len);
         msg.into_tls13_unpadded_message()
@@ -297,18 +364,28 @@ impl MessageDecrypter for RecordDecrypter {
 
 impl Tls13AeadAlgorithm for MbedTls13Aead {
     fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
-        Box::new(RecordEncrypter { gcm: Gcm::new(key.as_ref()), iv })
+        Box::new(RecordEncrypter {
+            gcm: Gcm::new(key.as_ref()),
+            iv,
+        })
     }
 
     fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
-        Box::new(RecordDecrypter { gcm: Gcm::new(key.as_ref()), iv })
+        Box::new(RecordDecrypter {
+            gcm: Gcm::new(key.as_ref()),
+            iv,
+        })
     }
 
     fn key_len(&self) -> usize {
         16
     }
 
-    fn extract_keys(&self, key: AeadKey, iv: Iv) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+    fn extract_keys(
+        &self,
+        key: AeadKey,
+        iv: Iv,
+    ) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
         Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
     }
 }
@@ -340,7 +417,13 @@ fn hw_suite() -> &'static Tls13CipherSuite {
 /// QUIC Initial keys for a fixed connection id, built over `quic`: both implementations get the
 /// same secrets this way, through rustls's public API.
 fn initial_keys(quic: &'static dyn quic::Algorithm) -> quic::Keys {
-    quic::Keys::initial(quic::Version::V1, ring_aes128(), quic, b"selftest", rustls::Side::Client)
+    quic::Keys::initial(
+        quic::Version::V1,
+        ring_aes128(),
+        quic,
+        b"selftest",
+        rustls::Side::Client,
+    )
 }
 
 /// Seal and open one packet with both implementations, and protect its header with both: they
@@ -351,8 +434,16 @@ pub fn self_test() -> Result<(), &'static str> {
     let header = b"short header bytes";
     let mut a: Vec<u8> = (0..1200u32).map(|i| i as u8).collect();
     let mut b = a.clone();
-    let ta = ring.local.packet.encrypt_in_place(77, header, &mut a).map_err(|_| "ring seal")?;
-    let tb = hw.local.packet.encrypt_in_place(77, header, &mut b).map_err(|_| "mbedtls seal")?;
+    let ta = ring
+        .local
+        .packet
+        .encrypt_in_place(77, header, &mut a)
+        .map_err(|_| "ring seal")?;
+    let tb = hw
+        .local
+        .packet
+        .encrypt_in_place(77, header, &mut b)
+        .map_err(|_| "mbedtls seal")?;
     if a != b || ta.as_ref() != tb.as_ref() {
         return Err("ciphertexts differ");
     }
@@ -376,8 +467,14 @@ pub fn self_test() -> Result<(), &'static str> {
     let sample = [9u8; 16];
     let (mut fa, mut fb) = (0x41u8, 0x41u8);
     let (mut pa, mut pb) = ([1u8, 2, 3, 4], [1u8, 2, 3, 4]);
-    ring.local.header.encrypt_in_place(&sample, &mut fa, &mut pa).map_err(|_| "ring hp")?;
-    hw.local.header.encrypt_in_place(&sample, &mut fb, &mut pb).map_err(|_| "mbedtls hp")?;
+    ring.local
+        .header
+        .encrypt_in_place(&sample, &mut fa, &mut pa)
+        .map_err(|_| "ring hp")?;
+    hw.local
+        .header
+        .encrypt_in_place(&sample, &mut fb, &mut pb)
+        .map_err(|_| "mbedtls hp")?;
     if fa != fb || pa != pb {
         return Err("header protection differs");
     }
@@ -390,14 +487,22 @@ fn record_self_test() -> Result<(), &'static str> {
     let suite = ring_aes128();
     let ring = suite.aead_alg;
     // A 16-byte traffic key the way a handshake makes one (`AeadKey::from` is 32 bytes).
-    let expander = suite.hkdf_provider.extract_from_secret(None, b"record self-test");
+    let expander = suite
+        .hkdf_provider
+        .extract_from_secret(None, b"record self-test");
     let key = || rustls::internal::derive_traffic_key(&*expander, ring);
     let iv = || rustls::internal::derive_traffic_iv(&*expander);
     for len in [1200usize, 16 * 1024] {
         let plain: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
         for (enc, dec) in [
-            (ring.encrypter(key(), iv()), MBED_TLS13.decrypter(key(), iv())),
-            (MBED_TLS13.encrypter(key(), iv()), ring.decrypter(key(), iv())),
+            (
+                ring.encrypter(key(), iv()),
+                MBED_TLS13.decrypter(key(), iv()),
+            ),
+            (
+                MBED_TLS13.encrypter(key(), iv()),
+                ring.decrypter(key(), iv()),
+            ),
         ] {
             let (mut enc, mut dec) = (enc, dec);
             let msg = OutboundPlainMessage {
@@ -409,7 +514,14 @@ fn record_self_test() -> Result<(), &'static str> {
             let mut wire = sealed.encode();
             let body = &mut wire[5..];
             let opened = dec
-                .decrypt(InboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, body), 9)
+                .decrypt(
+                    InboundOpaqueMessage::new(
+                        ContentType::ApplicationData,
+                        ProtocolVersion::TLSv1_2,
+                        body,
+                    ),
+                    9,
+                )
                 .map_err(|_| "record open")?;
             if opened.payload != &plain[..] || opened.typ != ContentType::ApplicationData {
                 return Err("record round trip differs");

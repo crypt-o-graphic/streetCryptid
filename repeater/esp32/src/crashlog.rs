@@ -114,7 +114,12 @@ fn describe(r: &Record) -> Option<String> {
         parts.push(format!("panic at {}s: {msg}", r.panic_uptime_ms / 1000));
     }
     if r.oom_size > 0 {
-        let pcs: Vec<String> = r.oom_pcs.iter().take_while(|&&p| p != 0).map(|p| format!("{p:#x}")).collect();
+        let pcs: Vec<String> = r
+            .oom_pcs
+            .iter()
+            .take_while(|&&p| p != 0)
+            .map(|p| format!("{p:#x}"))
+            .collect();
         parts.push(format!(
             "allocation of {} bytes failed at {}s | {}",
             r.oom_size,

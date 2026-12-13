@@ -39,15 +39,24 @@ pub struct CachingVerifier {
 
 impl CachingVerifier {
     pub fn new(provider: Arc<CryptoProvider>) -> std::io::Result<Self> {
-        let roots = rustls::RootCertStore { roots: webpki_roots::TLS_SERVER_ROOTS.to_vec() };
+        let roots = rustls::RootCertStore {
+            roots: webpki_roots::TLS_SERVER_ROOTS.to_vec(),
+        };
         let inner = WebPkiServerVerifier::builder_with_provider(Arc::new(roots), provider)
             .build()
             .map_err(std::io::Error::other)?;
-        Ok(Self { inner, verified: Mutex::new(HashMap::new()) })
+        Ok(Self {
+            inner,
+            verified: Mutex::new(HashMap::new()),
+        })
     }
 }
 
-fn chain_key(end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_>], name: &ServerName<'_>) -> [u8; 32] {
+fn chain_key(
+    end_entity: &CertificateDer<'_>,
+    intermediates: &[CertificateDer<'_>],
+    name: &ServerName<'_>,
+) -> [u8; 32] {
     let mut ctx = ring::digest::Context::new(&ring::digest::SHA256);
     let name = name.to_str();
     for part in std::iter::once(name.as_bytes())
@@ -57,7 +66,10 @@ fn chain_key(end_entity: &CertificateDer<'_>, intermediates: &[CertificateDer<'_
         ctx.update(&(part.len() as u32).to_be_bytes());
         ctx.update(part);
     }
-    ctx.finish().as_ref().try_into().expect("sha256 is 32 bytes")
+    ctx.finish()
+        .as_ref()
+        .try_into()
+        .expect("sha256 is 32 bytes")
 }
 
 impl ServerCertVerifier for CachingVerifier {
@@ -78,7 +90,13 @@ impl ServerCertVerifier for CachingVerifier {
             }
         }
         MISSES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let verified = self.inner.verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)?;
+        let verified = self.inner.verify_server_cert(
+            end_entity,
+            intermediates,
+            server_name,
+            ocsp_response,
+            now,
+        )?;
         let mut cache = self.verified.lock().unwrap();
         cache.retain(|_, until| *until > secs);
         if cache.len() >= MAX_ENTRIES {

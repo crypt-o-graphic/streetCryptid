@@ -1,0 +1,12 @@
+esp-idf-svc 0.54.2, vendored from crates.io (https://github.com/esp-rs/esp-idf-svc),
+MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE). Used only by repeater/esp32.
+
+Modified by the streetCryptid authors:
+
+- src/ble.rs: `BleGap::set_security` assigns `ble_hs_cfg.sm_sec_lvl` only when the ESP-IDF version
+  is not 5.3. ESP-IDF 5.3's NimBLE host config has no such field, and the module is compiled
+  whenever NimBLE is enabled, so with NimBLE on (repeater/esp32's Bluetooth setup) the crate did
+  not build at all. The firmware does not use this module; esp32-nimble drives NimBLE.
+
+Drop this copy once an esp-idf-svc release builds against ESP-IDF 5.3 with NimBLE enabled, or once
+the firmware moves to an ESP-IDF that has the field.

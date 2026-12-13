@@ -229,24 +229,44 @@ fn export_loop() {
         if !enabled() {
             continue;
         }
-        let logs = state.logs.lock().map(|q| q.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
-        let spans = state.spans.lock().map(|q| q.iter().cloned().collect::<Vec<_>>()).unwrap_or_default();
+        let logs = state
+            .logs
+            .lock()
+            .map(|q| q.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
+        let spans = state
+            .spans
+            .lock()
+            .map(|q| q.iter().cloned().collect::<Vec<_>>())
+            .unwrap_or_default();
         let mut ok = true;
         if !logs.is_empty() {
             let body = json!({ "resourceLogs": [{
                 "resource": state.resource,
                 "scopeLogs": [{ "scope": { "name": SERVICE_NAME }, "logRecords": logs }],
             }]});
-            ok &= settle(&state.logs, logs.len(), post(&mut conn, &state.endpoint, "/v1/logs", &body));
+            ok &= settle(
+                &state.logs,
+                logs.len(),
+                post(&mut conn, &state.endpoint, "/v1/logs", &body),
+            );
         }
         if !spans.is_empty() {
             let body = json!({ "resourceSpans": [{
                 "resource": state.resource,
                 "scopeSpans": [{ "scope": { "name": SERVICE_NAME }, "spans": spans }],
             }]});
-            ok &= settle(&state.spans, spans.len(), post(&mut conn, &state.endpoint, "/v1/traces", &body));
+            ok &= settle(
+                &state.spans,
+                spans.len(),
+                post(&mut conn, &state.endpoint, "/v1/traces", &body),
+            );
         }
-        backoff = if ok { EXPORT_EVERY } else { (backoff * 2).min(MAX_BACKOFF) };
+        backoff = if ok {
+            EXPORT_EVERY
+        } else {
+            (backoff * 2).min(MAX_BACKOFF)
+        };
     }
 }
 
@@ -299,7 +319,10 @@ fn post(conn: &mut Option<EspHttpConnection>, endpoint: &str, path: &str, body: 
         let c = conn.as_mut().expect("just set");
         let len = bytes.len().to_string();
         let url = format!("{endpoint}{path}");
-        let headers = [("content-type", "application/json"), ("content-length", len.as_str())];
+        let headers = [
+            ("content-type", "application/json"),
+            ("content-length", len.as_str()),
+        ];
         c.initiate_request(Method::Post, &url, &headers)?;
         c.write_all(&bytes)?;
         c.initiate_response()?;
@@ -329,7 +352,9 @@ fn push(queue: &Mutex<VecDeque<Value>>, record: Value, cap: usize) {
 }
 
 fn nanos(t: SystemTime) -> u128 {
-    t.duration_since(UNIX_EPOCH).map(|d| d.as_nanos()).unwrap_or(0)
+    t.duration_since(UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0)
 }
 
 fn random<const N: usize>() -> [u8; N] {

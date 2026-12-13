@@ -26,12 +26,33 @@ The first build downloads ESP-IDF (v5.3, into `~/.espressif`) and takes a while.
 `SC_REPEATER_RELAY_URLS` / `SC_REPEATER_RELAY_TOKEN` at build time compile in relay defaults, as
 for the desktop repeaters; without them it uses iroh's public relays.
 
+## Setting it up
+
+From the phone, over Bluetooth LE (`src/setup.rs`, protocol in `repeater/protocol/src/setup.rs`):
+in streetCryptid, **Settings → Repeaters → Add a repeater → New board over Bluetooth**. The app finds
+the board, lets you name it (the name friends' apps show, kept in NVS and signed into its cert
+from the first claim), lists the networks it can see, sends the password encrypted, waits for the board to come
+online and claims it with the link the board hands back, as if its QR code had been scanned.
+
+A board is in setup, and advertises as `streetCryptid <4 hex>`, while it has no Wi-Fi saved, while
+its saved Wi-Fi does not answer (it keeps retrying that network every minute), or after its setup
+button (GPIO0, the BOOT button on most ESP32-S3 boards; `SC_SETUP_BUTTON_GPIO` at build time picks
+another, `-1` none) was held for 5 seconds, which reboots into setup. Setup ends once the board is
+claimed (a minute's grace for the phone to finish), when the phone says it is done with a claimed
+board, or 15 minutes after it opened; then the Bluetooth stack is torn down and its memory released
+for good. A board that boots onto its saved network never starts Bluetooth at all, and releases its
+reserved memory at boot.
+
+The exchange is encrypted (X25519, AES-128-GCM) against anyone listening, but not authenticated:
+there is no screen to compare a code on. Someone in Bluetooth range during the minutes a board is
+in setup could stand in the middle; a claimed board never hands out a claim link.
+
 ## Console
 
-On first boot the serial console asks for the Wi-Fi network and password (not echoed), then
+In setup the serial console also asks for the Wi-Fi network and password (not echoed), and it
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
-network and ask again), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
+network and reboot into setup), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
 this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the
 runtime, below).
 
@@ -93,6 +114,10 @@ sites, not bytes, and compare dumps taken at the same load. Load comes from
   B-trees whose leaves reserve eleven entries for the one path a connection usually has, and it
   issued twelve connection ids per path, each a routing-table entry; on this target it issues
   four. Together about a third of the memory a connection cost here (~290 KiB to ~200 KiB).
+- **esp-idf-svc and esp32-nimble are vendored** (`third_party/esp-idf-svc`,
+  `third_party/esp32-nimble`, each with a NOTICE). Both releases assume a later ESP-IDF's NimBLE
+  (a host-config field, a GATT flag width) and did not build against 5.3 with Bluetooth on; a cast
+  and a cfg each, rather than moving the ESP-IDF that every soak so far ran on.
 - **LittleFS, not FAT.** The book and roster save by renaming a temp file over the old one, which
   ESP-IDF's FAT refuses when the target exists.
 - **SNTP before the node.** Relay TLS checks certificate validity, and claim windows are wall

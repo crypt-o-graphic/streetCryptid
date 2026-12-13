@@ -16,8 +16,8 @@ use std::pin::Pin;
 use std::time::Duration;
 
 use esp_idf_svc::sys;
-use simple_dns::rdata::RData;
 use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
+use simple_dns::rdata::RData;
 
 type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -60,7 +60,10 @@ fn current_nameserver() -> Option<SocketAddr> {
 
 /// One question to the nameserver lwIP holds now, over tokio's UDP on the runtime thread: no
 /// blocking thread, no wake from another one.
-async fn query(host: &str, qtype: simple_dns::TYPE) -> Result<Vec<simple_dns::rdata::RData<'static>>, DnsError> {
+async fn query(
+    host: &str,
+    qtype: simple_dns::TYPE,
+) -> Result<Vec<simple_dns::rdata::RData<'static>>, DnsError> {
     use simple_dns::{Name, Packet, PacketFlag, Question, CLASS, QCLASS, QTYPE};
 
     let server = current_nameserver().ok_or_else(|| other("lwIP holds no nameserver"))?;
@@ -91,7 +94,9 @@ async fn query(host: &str, qtype: simple_dns::TYPE) -> Result<Vec<simple_dns::rd
                 Err(_) => break,
                 Ok(r) => r.map_err(err)?,
             };
-            let Ok(reply) = Packet::parse(&buf[..n]) else { continue };
+            let Ok(reply) = Packet::parse(&buf[..n]) else {
+                continue;
+            };
             if reply.id() != id {
                 continue;
             }

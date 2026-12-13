@@ -1,0 +1,434 @@
+//! Bluetooth LE setup: the phone gives the board its Wi-Fi network and takes its claim link
+//! (`streetcryptid_repeater::setup` has the protocol and the threat model).
+//!
+//! Only while the board is in setup: no Wi-Fi saved, saved Wi-Fi that does not answer, or the
+//! setup button held ([`SETUP_BUTTON_GPIO`]). Setup ends once the repeater is claimed (or the
+//! phone says it is done with a claimed board) or after `SETUP_WINDOW_SECS`, and then the stack
+//! is torn down and its memory handed back for good, because internal RAM is what Wi-Fi and lwIP
+//! live on: a board that is not in setup never starts Bluetooth at all ([`release_memory`]).
+//!
+//! Threads: NimBLE calls `on_write` on its host task, which must not block, so every chunk goes
+//! to the `ble-setup` worker. Wi-Fi belongs to the main task (it also writes NVS, which a task
+//! with a PSRAM stack must not), so the worker asks it through [`WifiCmd`] and waits.
+
+use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
+use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::{Arc, Mutex};
+use std::time::{Duration, Instant};
+
+use anyhow::{anyhow, Result};
+use esp32_nimble::utilities::BleUuid;
+use esp32_nimble::{BLEAdvertisementData, BLEDevice, NimbleProperties};
+use esp_idf_svc::sys;
+use streetcryptid_repeater::setup::{
+    self, BoardSession, ClaimState, Network, Reassembler, Reply, Request,
+};
+
+/// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup. GPIO0 is the BOOT
+/// button on nearly every ESP32-S3 board; `SC_SETUP_BUTTON_GPIO=-1` at build time turns it off
+/// (a board whose GPIO0 is wired to something else).
+pub const SETUP_BUTTON_GPIO: i32 = match option_env!("SC_SETUP_BUTTON_GPIO") {
+    Some(v) => parse_i32(v),
+    None => 0,
+};
+const HOLD_SECS: u64 = 5;
+
+const fn parse_i32(s: &str) -> i32 {
+    let b = s.as_bytes();
+    let (neg, mut i) = if !b.is_empty() && b[0] == b'-' {
+        (true, 1)
+    } else {
+        (false, 0)
+    };
+    let mut n: i32 = 0;
+    while i < b.len() {
+        n = n * 10 + (b[i] - b'0') as i32;
+        i += 1;
+    }
+    if neg {
+        -n
+    } else {
+        n
+    }
+}
+
+/// What the worker asks the main task to do with Wi-Fi.
+pub enum WifiCmd {
+    Scan(SyncSender<Vec<Network>>),
+    /// `Ok` names the address it got.
+    Join {
+        ssid: String,
+        password: String,
+        reply: SyncSender<Result<String, String>>,
+    },
+}
+
+/// What the board knows that a [`Reply::Info`] or [`Reply::Claim`] says. Implemented by `main`.
+pub trait Board: Send + Sync + 'static {
+    fn endpoint_id(&self) -> [u8; 32];
+    fn name(&self) -> Option<String>;
+    fn wifi(&self) -> Option<String>;
+    fn claim(&self) -> ClaimState;
+    /// Keep a new name (`None` clears it); `Ok` is the name as kept, `Err` a reason for a person.
+    fn set_name(&self, name: Option<String>) -> Result<Option<String>, String>;
+}
+
+/// A reboot into setup asked for by the button, kept across the restart in RAM that is not
+/// cleared on a software reset (like `crashlog`).
+#[unsafe(link_section = ".noinit.sc_setup")]
+static mut SETUP_REQUEST: u32 = 0;
+const SETUP_MAGIC: u32 = 0x5e7_0b1e;
+
+/// Whether the last reset was the button asking for setup; clears the request.
+pub fn take_setup_request() -> bool {
+    unsafe {
+        let asked = core::ptr::read_volatile(&raw const SETUP_REQUEST) == SETUP_MAGIC;
+        core::ptr::write_volatile(&raw mut SETUP_REQUEST, 0);
+        asked
+    }
+}
+
+/// Reboot into setup, keeping the saved network: the button, or `setup` on the console.
+pub fn reboot_into_setup() -> ! {
+    unsafe {
+        core::ptr::write_volatile(&raw mut SETUP_REQUEST, SETUP_MAGIC);
+        sys::esp_restart()
+    }
+}
+
+/// Watch the setup button; held for [`HOLD_SECS`], reboot into setup.
+pub fn watch_button() -> Result<()> {
+    if SETUP_BUTTON_GPIO < 0 {
+        return Ok(());
+    }
+    unsafe {
+        let pin = SETUP_BUTTON_GPIO;
+        sys::esp!(sys::gpio_reset_pin(pin))?;
+        sys::esp!(sys::gpio_set_direction(
+            pin,
+            sys::gpio_mode_t_GPIO_MODE_INPUT
+        ))?;
+        sys::esp!(sys::gpio_set_pull_mode(
+            pin,
+            sys::gpio_pull_mode_t_GPIO_PULLUP_ONLY
+        ))?;
+    }
+    std::thread::Builder::new()
+        .name("setup-button".into())
+        .stack_size(4 * 1024)
+        .spawn(|| {
+            let mut held = 0u64;
+            loop {
+                std::thread::sleep(Duration::from_millis(100));
+                let down = unsafe { sys::gpio_get_level(SETUP_BUTTON_GPIO) } == 0;
+                held = if down { held + 1 } else { 0 };
+                if held == HOLD_SECS * 10 {
+                    println!("Setup button held: rebooting into Bluetooth setup.");
+                    reboot_into_setup();
+                }
+            }
+        })?;
+    Ok(())
+}
+
+/// Hand Bluetooth's reserved memory back to the heap. For a board that will not run setup this
+/// boot; afterwards Bluetooth cannot start again until a reboot.
+pub fn release_memory() {
+    unsafe {
+        let rc = sys::esp_bt_mem_release(sys::esp_bt_mode_t_ESP_BT_MODE_BTDM);
+        if rc != 0 {
+            tracing::debug!(rc, "setup: bluetooth memory release");
+        }
+    }
+}
+
+/// Running setup. Dropping it does nothing; call [`Setup::stop`].
+pub struct Setup {
+    stopped: Arc<AtomicBool>,
+}
+
+fn uuid(s: &str) -> BleUuid {
+    BleUuid::from_uuid128_string(s).expect("a valid UUID constant")
+}
+
+fn random32() -> [u8; 32] {
+    let mut out = [0u8; 32];
+    // Truly random while a radio is on, and Bluetooth is.
+    unsafe { sys::esp_fill_random(out.as_mut_ptr().cast(), out.len()) };
+    out
+}
+
+impl Setup {
+    /// Start advertising and serving the setup service. Call from the main task (NimBLE's init
+    /// touches NVS).
+    pub fn start(board: Arc<dyn Board>, wifi: mpsc::Sender<WifiCmd>) -> Result<Self> {
+        let device = BLEDevice::take();
+        device
+            .set_preferred_mtu(256)
+            .map_err(|e| anyhow!("ble mtu: {e:?}"))?;
+        let server = device.get_server();
+        let service = server.create_service(uuid(setup::SERVICE_UUID));
+        let tx = service
+            .lock()
+            .create_characteristic(uuid(setup::TX_UUID), NimbleProperties::NOTIFY);
+        let rx = service
+            .lock()
+            .create_characteristic(uuid(setup::RX_UUID), NimbleProperties::WRITE);
+
+        // The connection being served; a second phone is refused while one is (MAX_CONNECTIONS
+        // is 1, and this is the belt to that).
+        let current = Arc::new(AtomicU16::new(u16::MAX));
+        let (chunks_tx, chunks_rx) = mpsc::sync_channel::<Event>(32);
+        {
+            let chunks_tx = chunks_tx.clone();
+            let current = current.clone();
+            server.on_connect(move |_server, desc| {
+                current.store(desc.conn_handle(), Ordering::Relaxed);
+                let _ = chunks_tx.try_send(Event::Connected);
+            });
+        }
+        {
+            let chunks_tx = chunks_tx.clone();
+            server.on_disconnect(move |_desc, _reason| {
+                let _ = chunks_tx.try_send(Event::Disconnected);
+            });
+        }
+        server.advertise_on_disconnect(true);
+        {
+            let current = current.clone();
+            rx.lock().on_write(move |args| {
+                let conn = args.desc().conn_handle();
+                if conn != current.load(Ordering::Relaxed) {
+                    args.reject();
+                    return;
+                }
+                let mtu = args.desc().mtu();
+                if chunks_tx
+                    .try_send(Event::Chunk {
+                        conn,
+                        mtu,
+                        data: args.recv_data().to_vec(),
+                    })
+                    .is_err()
+                {
+                    args.reject();
+                }
+            });
+        }
+
+        let short = streetcryptid_hex(&board.endpoint_id()[..2]);
+        let name = format!("{} {short}", setup::ADVERTISED_NAME);
+        let advertising = device.get_advertising();
+        advertising
+            .lock()
+            .scan_response(true)
+            .set_data(BLEAdvertisementData::new().add_service_uuid(uuid(setup::SERVICE_UUID)))
+            .map_err(|e| anyhow!("ble advertising data: {e:?}"))?;
+        // The name rides in the scan response: the 128-bit service id fills most of the 31-byte
+        // advertisement on its own.
+        let mut scan = Vec::with_capacity(2 + name.len());
+        scan.push((name.len() + 1) as u8);
+        scan.push(0x09); // complete local name
+        scan.extend_from_slice(name.as_bytes());
+        advertising
+            .lock()
+            .set_raw_scan_response_data(&scan)
+            .map_err(|e| anyhow!("ble scan response: {e:?}"))?;
+        advertising
+            .lock()
+            .start()
+            .map_err(|e| anyhow!("ble advertising: {e:?}"))?;
+        println!("Bluetooth setup is on: add this board from streetCryptid (Settings > Repeaters > Add a repeater) as \"{name}\".");
+
+        let stopped = Arc::new(AtomicBool::new(false));
+        let worker = Worker {
+            board,
+            wifi,
+            tx,
+            session: None,
+            reassembler: Reassembler::default(),
+            stopped: stopped.clone(),
+        };
+        std::thread::Builder::new()
+            .name("ble-setup".into())
+            .stack_size(16 * 1024)
+            .spawn(move || worker.run(chunks_rx))?;
+        Ok(Self { stopped })
+    }
+
+    /// Whether the worker has asked setup to end (a claimed board's phone said it was done).
+    pub fn finished(&self) -> bool {
+        self.stopped.load(Ordering::Relaxed)
+    }
+
+    /// Tear the stack down and hand its memory back. Bluetooth cannot start again this boot.
+    pub fn stop(self) {
+        self.stopped.store(true, Ordering::Relaxed);
+        let device = BLEDevice::take();
+        let _ = device.get_advertising().lock().stop();
+        let server = device.get_server();
+        for desc in server.connections().collect::<Vec<_>>() {
+            let _ = server.disconnect(desc.conn_handle());
+        }
+        std::thread::sleep(Duration::from_millis(300));
+        if let Err(e) = BLEDevice::deinit_full() {
+            tracing::warn!(error = %e, "setup: bluetooth deinit");
+            return;
+        }
+        release_memory();
+        println!("Bluetooth setup is off.");
+    }
+}
+
+fn streetcryptid_hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|b| format!("{b:02x}")).collect()
+}
+
+enum Event {
+    Connected,
+    Disconnected,
+    Chunk { conn: u16, mtu: u16, data: Vec<u8> },
+}
+
+struct Worker {
+    board: Arc<dyn Board>,
+    wifi: mpsc::Sender<WifiCmd>,
+    tx: Arc<esp32_nimble::utilities::mutex::Mutex<esp32_nimble::BLECharacteristic>>,
+    session: Option<BoardSession>,
+    reassembler: Reassembler,
+    stopped: Arc<AtomicBool>,
+}
+
+impl Worker {
+    fn run(mut self, events: Receiver<Event>) {
+        while let Ok(event) = events.recv() {
+            if self.stopped.load(Ordering::Relaxed) {
+                return;
+            }
+            match event {
+                // A new connection starts a new conversation.
+                Event::Connected | Event::Disconnected => {
+                    self.session = None;
+                    self.reassembler = Reassembler::default();
+                }
+                Event::Chunk { conn, mtu, data } => {
+                    let message = match self.reassembler.push(&data) {
+                        Ok(Some(message)) => message,
+                        Ok(None) => continue,
+                        Err(e) => {
+                            tracing::debug!(error = %e, "setup: bad chunk");
+                            continue;
+                        }
+                    };
+                    if let Some(out) = self.handle(&message) {
+                        self.send(conn, mtu, &out);
+                    }
+                }
+            }
+        }
+    }
+
+    /// One whole message in; the message to send back, if any.
+    fn handle(&mut self, message: &[u8]) -> Option<Vec<u8>> {
+        let Some(session) = self.session.as_mut() else {
+            return match BoardSession::accept(message, random32()) {
+                Ok((session, welcome)) => {
+                    self.session = Some(session);
+                    Some(welcome)
+                }
+                Err(e) => {
+                    tracing::debug!(error = %e, "setup: bad hello");
+                    None
+                }
+            };
+        };
+        let request = match session.open(message) {
+            Ok(request) => request,
+            Err(e) => {
+                // Out of step (a replay, or a phone that started over without reconnecting):
+                // forget the session so its next hello starts a fresh one.
+                tracing::debug!(error = %e, "setup: could not open a request");
+                self.session = None;
+                return None;
+            }
+        };
+        let reply = self.serve(request);
+        Some(self.session.as_mut()?.seal(&reply))
+    }
+
+    fn serve(&mut self, request: Request) -> Reply {
+        match request {
+            Request::Info => Reply::Info {
+                endpoint_id: self.board.endpoint_id(),
+                name: self.board.name(),
+                firmware: env!("CARGO_PKG_VERSION").to_string(),
+                wifi: self.board.wifi(),
+                claimed: matches!(self.board.claim(), ClaimState::Claimed),
+            },
+            Request::Scan => {
+                let (reply, answer) = mpsc::sync_channel(1);
+                // The main task stops taking Wi-Fi commands once the board has joined.
+                if self.wifi.send(WifiCmd::Scan(reply)).is_err() {
+                    return Reply::Error(ALREADY_ONLINE.into());
+                }
+                match answer.recv_timeout(Duration::from_secs(15)) {
+                    Ok(networks) => Reply::Networks(networks),
+                    Err(_) => Reply::Error("The Wi-Fi scan did not finish".into()),
+                }
+            }
+            Request::Join { ssid, password } => {
+                let (reply, answer) = mpsc::sync_channel(1);
+                let cmd = WifiCmd::Join {
+                    ssid,
+                    password,
+                    reply,
+                };
+                if self.wifi.send(cmd).is_err() {
+                    return Reply::Joined(Err(ALREADY_ONLINE.into()));
+                }
+                match answer.recv_timeout(Duration::from_secs(55)) {
+                    Ok(result) => Reply::Joined(result),
+                    Err(_) => Reply::Joined(Err("Joining took too long".into())),
+                }
+            }
+            Request::Claim => Reply::Claim(self.board.claim()),
+            Request::Name { name } => Reply::Named(self.board.set_name(name)),
+            Request::Done => {
+                if matches!(self.board.claim(), ClaimState::Claimed) {
+                    self.stopped.store(true, Ordering::Relaxed);
+                }
+                Reply::Bye
+            }
+        }
+    }
+
+    fn send(&self, conn: u16, mtu: u16, message: &[u8]) {
+        let size = (mtu as usize).saturating_sub(3).max(20);
+        let Ok(chunks) = setup::chunks(message, size) else {
+            return;
+        };
+        for chunk in chunks {
+            // The host's buffers can run out mid-message; give them a moment.
+            let deadline = Instant::now() + Duration::from_secs(2);
+            loop {
+                let sent = self.tx.lock().notify_with(&chunk, conn);
+                match sent {
+                    Ok(()) => break,
+                    Err(_) if Instant::now() < deadline => {
+                        std::thread::sleep(Duration::from_millis(20))
+                    }
+                    Err(e) => {
+                        tracing::debug!(error = ?e, "setup: notify failed");
+                        return;
+                    }
+                }
+            }
+        }
+    }
+}
+
+const ALREADY_ONLINE: &str =
+    "The repeater is already online. Hold its setup button for 5 seconds to change its Wi-Fi.";
+
+/// The last network joined, for [`Reply::Info`].
+pub static WIFI_SSID: Mutex<Option<String>> = Mutex::new(None);
