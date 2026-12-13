@@ -489,6 +489,14 @@ internal class RepeaterSetup(
     return mapOf("address" to joined.address, "error" to joined.error)
   }
 
+  /** Name the board (`null` clears it); resolves with the name as the board kept it. */
+  suspend fun name(name: String?): Map<String, Any?> {
+    val reply = request("name", RepeaterSetupRequest.Name(name), CLAIM_TIMEOUT_MS)
+    val named = (reply as? RepeaterSetupReply.Named) ?: throw unexpected(reply)
+    named.error?.let { throw RepeaterSetupException("RepeaterSetupBoard", it) }
+    return mapOf("name" to named.name)
+  }
+
   suspend fun claim(): Map<String, Any?> {
     val reply = request("claim", RepeaterSetupRequest.Claim, CLAIM_TIMEOUT_MS)
     val claim = (reply as? RepeaterSetupReply.Claim) ?: throw unexpected(reply)

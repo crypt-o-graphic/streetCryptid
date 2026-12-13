@@ -499,6 +499,11 @@ export declare class IrohLocationNativeModule
   repeaterSetupScan?(): Promise<NativeRepeaterSetupNetwork[]>;
   /** Have the board join a network (an empty password is an open one). Takes up to a minute. */
   repeaterSetupJoin?(ssid: string, password: string): Promise<NativeRepeaterSetupJoin>;
+  /**
+   * Name the board (`null` clears it): the name friends' apps show, signed into its cert. Resolves
+   * with the name as the board kept it (tidied); an unusable name rejects with `RepeaterSetupBoard`.
+   */
+  repeaterSetupName?(name: string | null): Promise<{ name: string | null }>;
   /** The board's claim link, once it is online. Poll while `url` is null and not `claimed`. */
   repeaterSetupClaim?(): Promise<NativeRepeaterSetupClaim>;
   /** Say goodbye and disconnect; `forget` also drops the accessory pairing. Never rejects. */

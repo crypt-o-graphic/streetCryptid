@@ -10454,6 +10454,11 @@ public enum RepeaterSetupReply: Equatable, Hashable {
     case error(message: String
     )
     case bye
+    /**
+     * `name` as the board kept it (tidied; `None` cleared) when `error` is `None`.
+     */
+    case named(name: String?, error: String?
+    )
 
 
 
@@ -10493,6 +10498,9 @@ public struct FfiConverterTypeRepeaterSetupReply: FfiConverterRustBuffer {
         )
         
         case 7: return .bye
+        
+        case 8: return .named(name: try FfiConverterOptionString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        )
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10540,6 +10548,12 @@ public struct FfiConverterTypeRepeaterSetupReply: FfiConverterRustBuffer {
         case .bye:
             writeInt(&buf, Int32(7))
         
+        
+        case let .named(name,error):
+            writeInt(&buf, Int32(8))
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            
         }
     }
 }
@@ -10589,6 +10603,11 @@ public enum RepeaterSetupRequest: Equatable, Hashable {
      * Finished.
      */
     case done
+    /**
+     * Name the board (`None` clears it).
+     */
+    case name(name: String?
+    )
 
 
 
@@ -10621,6 +10640,9 @@ public struct FfiConverterTypeRepeaterSetupRequest: FfiConverterRustBuffer {
         
         case 5: return .done
         
+        case 6: return .name(name: try FfiConverterOptionString.read(from: &buf)
+        )
+        
         default: throw UniffiInternalError.unexpectedEnumCase
         }
     }
@@ -10650,6 +10672,11 @@ public struct FfiConverterTypeRepeaterSetupRequest: FfiConverterRustBuffer {
         case .done:
             writeInt(&buf, Int32(5))
         
+        
+        case let .name(name):
+            writeInt(&buf, Int32(6))
+            FfiConverterOptionString.write(name, into: &buf)
+            
         }
     }
 }

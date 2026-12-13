@@ -31,6 +31,12 @@ export type SetupStep =
   | { readonly step: 'finding' }
   | { readonly step: 'connecting'; readonly board: NativeRepeaterSetupAccessory }
   | {
+      readonly step: 'name';
+      readonly info: NativeRepeaterSetupInfo;
+      readonly saving: boolean;
+      readonly error: string | null;
+    }
+  | {
       readonly step: 'networks';
       readonly info: NativeRepeaterSetupInfo;
       readonly networks: readonly NativeRepeaterSetupNetwork[] | null;
@@ -67,6 +73,7 @@ export default function SetupBoardScreen() {
   const client = useMemo(() => getBoardSetupClient(), []);
   const [state, setState] = useState<SetupStep>({ step: 'find', error: null });
   const [password, setPassword] = useState('');
+  const [nameInput, setNameInput] = useState('');
   const alive = useRef(true);
   const panelMargin = Math.max(insets.bottom, Spacing.two);
 
@@ -115,14 +122,44 @@ export default function SetupBoardScreen() {
       setState({ step: 'connecting', board });
       const info = await client.connect(board.accessoryId);
       if (!alive.current) return;
-      // Online and unclaimed already (a phone set its Wi-Fi and went away): straight to the claim.
-      if (info.wifi && !info.claimed) {
-        void startClaim(info);
+      if (client.name) {
+        setNameInput(info.name ?? '');
+        setState({ step: 'name', info, saving: false, error: null });
         return;
       }
-      void listNetworks(info);
+      afterName(info);
     } catch (e) {
       fail(e);
+    }
+  }
+
+  /** On from the name: Wi-Fi, or straight to the claim for a board already online. */
+  function afterName(info: NativeRepeaterSetupInfo) {
+    // Online and unclaimed already (a phone set its Wi-Fi and went away): straight to the claim.
+    if (info.wifi && !info.claimed) void startClaim(info);
+    else void listNetworks(info);
+  }
+
+  async function saveName(info: NativeRepeaterSetupInfo) {
+    if (!client?.name) return;
+    Keyboard.dismiss();
+    const wanted = nameInput.trim() || null;
+    if (wanted === (info.name ?? null)) {
+      afterName(info);
+      return;
+    }
+    setState({ step: 'name', info, saving: true, error: null });
+    try {
+      const kept = await client.name(wanted);
+      if (!alive.current) return;
+      afterName({ ...info, name: kept });
+    } catch (e) {
+      if (!alive.current) return;
+      const code = (e as { code?: unknown } | null)?.code;
+      // The board refusing the name keeps the conversation; anything else ends it.
+      if (code !== 'RepeaterSetupBoard') return fail(e);
+      void warningHaptic();
+      setState({ step: 'name', info, saving: false, error: setupErrorMessage(e) });
     }
   }
 
@@ -259,6 +296,69 @@ export default function SetupBoardScreen() {
           />
         );
         break;
+
+      case 'name': {
+        const { info, saving } = state;
+        mode = 'NAME IT';
+        stage = (
+          <View style={styles.centred}>
+            <MachineArt color={chrome.steel} small />
+            <Text style={[styles.ssid, { color: chrome.ink }]}>{shortId(info.endpointId)}</Text>
+          </View>
+        );
+        panel = (
+          <IslandPanel
+            chrome={chrome}
+            status="NAME THIS REPEATER"
+            statusColor={state.error ? chrome.amber : undefined}
+            detail={
+              state.error ??
+              (info.claimed
+                ? 'Friends’ apps show the new name after you next open Repeaters.'
+                : 'What friends’ apps call it, like “Living room”. You can skip this.')
+            }
+            marginBottom={panelMargin}
+          >
+            <View style={styles.inputRow}>
+              <TextInput
+                accessibilityLabel="Repeater name"
+                autoCorrect={false}
+                editable={!saving}
+                maxLength={40}
+                onChangeText={setNameInput}
+                onSubmitEditing={() => void saveName(info)}
+                placeholder="Name"
+                placeholderTextColor={chrome.steel}
+                returnKeyType="next"
+                selectionColor={chrome.green}
+                style={[
+                  styles.input,
+                  { borderColor: state.error ? chrome.amber : chrome.hairline, color: chrome.ink },
+                ]}
+                value={nameInput}
+              />
+            </View>
+            <PanelActions>
+              <PanelButton
+                chrome={chrome}
+                kind="outline"
+                label="SKIP"
+                disabled={saving}
+                accessibilityLabel="Skip naming the repeater"
+                onPress={() => afterName(info)}
+              />
+              <PanelButton
+                chrome={chrome}
+                label={saving ? 'SAVING…' : 'NEXT'}
+                disabled={saving}
+                accessibilityLabel="Save the name and continue"
+                onPress={() => void saveName(info)}
+              />
+            </PanelActions>
+          </IslandPanel>
+        );
+        break;
+      }
 
       case 'networks': {
         const { info, networks } = state;

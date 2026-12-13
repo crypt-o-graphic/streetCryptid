@@ -11923,6 +11923,19 @@ sealed class RepeaterSetupReply {
     object Bye : RepeaterSetupReply()
     
     
+    /**
+     * `name` as the board kept it (tidied; `None` cleared) when `error` is `None`.
+     */
+    data class Named(
+        val `name`: kotlin.String?, 
+        val `error`: kotlin.String?) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -11962,6 +11975,10 @@ public object FfiConverterTypeRepeaterSetupReply : FfiConverterRustBuffer<Repeat
                 FfiConverterString.read(buf),
                 )
             7 -> RepeaterSetupReply.Bye
+            8 -> RepeaterSetupReply.Named(
+                FfiConverterOptionalString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -12020,6 +12037,14 @@ public object FfiConverterTypeRepeaterSetupReply : FfiConverterRustBuffer<Repeat
                 4UL
             )
         }
+        is RepeaterSetupReply.Named -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalString.allocationSize(value.`name`)
+                + FfiConverterOptionalString.allocationSize(value.`error`)
+            )
+        }
     }
 
     override fun write(value: RepeaterSetupReply, buf: ByteBuffer) {
@@ -12061,6 +12086,12 @@ public object FfiConverterTypeRepeaterSetupReply : FfiConverterRustBuffer<Repeat
             }
             is RepeaterSetupReply.Bye -> {
                 buf.putInt(7)
+                Unit
+            }
+            is RepeaterSetupReply.Named -> {
+                buf.putInt(8)
+                FfiConverterOptionalString.write(value.`name`, buf)
+                FfiConverterOptionalString.write(value.`error`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
@@ -12113,6 +12144,18 @@ sealed class RepeaterSetupRequest {
     object Done : RepeaterSetupRequest()
     
     
+    /**
+     * Name the board (`None` clears it).
+     */
+    data class Name(
+        val `name`: kotlin.String?) : RepeaterSetupRequest()
+        
+    {
+        
+
+        companion object
+    }
+    
 
     
 
@@ -12137,6 +12180,9 @@ public object FfiConverterTypeRepeaterSetupRequest : FfiConverterRustBuffer<Repe
                 )
             4 -> RepeaterSetupRequest.Claim
             5 -> RepeaterSetupRequest.Done
+            6 -> RepeaterSetupRequest.Name(
+                FfiConverterOptionalString.read(buf),
+                )
             else -> throw RuntimeException("invalid enum value, something is very wrong!!")
         }
     }
@@ -12174,6 +12220,13 @@ public object FfiConverterTypeRepeaterSetupRequest : FfiConverterRustBuffer<Repe
                 4UL
             )
         }
+        is RepeaterSetupRequest.Name -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalString.allocationSize(value.`name`)
+            )
+        }
     }
 
     override fun write(value: RepeaterSetupRequest, buf: ByteBuffer) {
@@ -12198,6 +12251,11 @@ public object FfiConverterTypeRepeaterSetupRequest : FfiConverterRustBuffer<Repe
             }
             is RepeaterSetupRequest.Done -> {
                 buf.putInt(5)
+                Unit
+            }
+            is RepeaterSetupRequest.Name -> {
+                buf.putInt(6)
+                FfiConverterOptionalString.write(value.`name`, buf)
                 Unit
             }
         }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }

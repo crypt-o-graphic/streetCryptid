@@ -33,6 +33,8 @@ pub enum RepeaterSetupRequest {
     Claim,
     /// Finished.
     Done,
+    /// Name the board (`None` clears it).
+    Name { name: Option<String> },
 }
 
 /// One network a scan found.
@@ -69,6 +71,11 @@ pub enum RepeaterSetupReply {
     Claim { url: Option<String>, claimed: bool },
     Error { message: String },
     Bye,
+    /// `name` as the board kept it (tidied; `None` cleared) when `error` is `None`.
+    Named {
+        name: Option<String>,
+        error: Option<String>,
+    },
 }
 
 struct State {
@@ -123,6 +130,7 @@ impl RepeaterSetupSession {
             RepeaterSetupRequest::Join { ssid, password } => Request::Join { ssid, password },
             RepeaterSetupRequest::Claim => Request::Claim,
             RepeaterSetupRequest::Done => Request::Done,
+            RepeaterSetupRequest::Name { name } => Request::Name { name },
         };
         let sealed = state.phone.seal(&request);
         setup::chunks(&sealed, state.max_chunk).map_err(err)
@@ -184,6 +192,11 @@ impl RepeaterSetupSession {
             },
             Reply::Error(message) => RepeaterSetupReply::Error { message },
             Reply::Bye => RepeaterSetupReply::Bye,
+            Reply::Named(Ok(name)) => RepeaterSetupReply::Named { name, error: None },
+            Reply::Named(Err(error)) => RepeaterSetupReply::Named {
+                name: None,
+                error: Some(error),
+            },
         }))
     }
 }

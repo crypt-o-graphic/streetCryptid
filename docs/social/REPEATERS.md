@@ -374,6 +374,27 @@ The claim works like this:
 Losing `secret.key` means claiming a new repeater, which is why the daemon never regenerates it
 over an unreadable one.
 
+**A board with no screen hands the link over Bluetooth** (`repeater/protocol/src/setup.rs`,
+`repeater/esp32/src/setup.rs`). An ESP32 has no console anyone is looking at, so while it has no
+working Wi-Fi (or its setup button was held for 5 s) it serves a GATT setup service. The phone
+(Settings → Repeaters → Add a repeater → New board over Bluetooth) finds it, with
+CompanionDeviceManager on Android and a plain CoreBluetooth scan on iOS, offers to name it (the
+board keeps the name and signs it into the cert it issues at the claim, as **Naming a machine**
+below; renaming a claimed board reaches the roster the usual way), then lists the networks
+the board sees, sends the password, and asks for the claim link once the board is online. From
+there it is the claim above, unchanged: the link carries the endpoint ticket and the single-use
+secret, and step 4 still decides who owns the machine. The Bluetooth exchange is X25519 then
+AES-128-GCM, which keeps the Wi-Fi password and the secret from a listener, but it is not
+authenticated, because there is nothing to compare a code on. Someone in radio range while a board
+is in setup could stand in the middle and claim it first; the owner would then see the claim
+refused (a claimed board answers nobody else), and releasing the machine at the machine starts
+over. A claimed board never hands out a link. Setup closes once the board is claimed, after
+15 minutes, or when the phone finishes, and the board then tears its Bluetooth stack down for good.
+
+iOS does not use AccessorySetupKit for this. Declaring `NSAccessorySetupKitSupports` Bluetooth
+puts the whole app's CoreBluetooth behind the accessory picker, peripheral role included, which
+would end Bump's advertising (Apple developer forums 797137, 770082, 769613; WWDC24 10203).
+
 **Releasing a machine is done at the machine.** Two ordinary events need it: the owner's phone is
 gone (§10), or someone wants to hand the machine to another owner. The daemon has
 `trail-stash release` (run with the repeater stopped: it removes `roster.bin`, and the next start

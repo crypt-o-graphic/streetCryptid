@@ -1080,6 +1080,9 @@ public final class IrohLocationModule: Module {
     AsyncFunction("repeaterSetupJoin") { (ssid: String, password: String) async throws -> [String: Any] in
       try await RepeaterSetup.join(ssid: ssid, password: password)
     }
+    AsyncFunction("repeaterSetupName") { (name: String?) async throws -> [String: Any] in
+      try await RepeaterSetup.name(name)
+    }
     AsyncFunction("repeaterSetupClaim") { () async throws -> [String: Any] in
       try await RepeaterSetup.claim()
     }

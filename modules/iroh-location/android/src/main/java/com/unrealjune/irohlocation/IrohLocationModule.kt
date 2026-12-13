@@ -1237,6 +1237,7 @@ class IrohLocationModule : Module() {
     AsyncFunction("repeaterSetupScan") Coroutine { -> repeaterSetup.scan() }
     AsyncFunction("repeaterSetupJoin") Coroutine
       { ssid: String, password: String -> repeaterSetup.join(ssid, password) }
+    AsyncFunction("repeaterSetupName") Coroutine { name: String? -> repeaterSetup.name(name) }
     AsyncFunction("repeaterSetupClaim") Coroutine { -> repeaterSetup.claim() }
     AsyncFunction("repeaterSetupEnd") Coroutine { forget: Boolean -> repeaterSetup.end(forget) }
     // The picker's IntentSender answers through the activity.

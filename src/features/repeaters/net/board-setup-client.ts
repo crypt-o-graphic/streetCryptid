@@ -21,6 +21,11 @@ export interface BoardSetupClient {
   scan(): Promise<NativeRepeaterSetupNetwork[]>;
   join(ssid: string, password: string): Promise<NativeRepeaterSetupJoin>;
   claim(): Promise<NativeRepeaterSetupClaim>;
+  /**
+   * Name the board (`null` clears it); resolves with the name as it kept it. `null` itself on a
+   * binary without the call, where setup goes on without a name step.
+   */
+  readonly name: ((name: string | null) => Promise<string | null>) | null;
   /** Never rejects. */
   end(forget: boolean): Promise<void>;
 }
@@ -47,6 +52,7 @@ export function getBoardSetupClient(): BoardSetupClient | null {
     repeaterSetupJoin,
     repeaterSetupClaim,
     repeaterSetupEnd,
+    repeaterSetupName,
   } = mod;
   return {
     supported: () => repeaterSetupSupported.call(mod).catch(() => false),
@@ -55,6 +61,10 @@ export function getBoardSetupClient(): BoardSetupClient | null {
     scan: () => repeaterSetupScan.call(mod),
     join: (ssid, password) => repeaterSetupJoin.call(mod, ssid, password),
     claim: () => repeaterSetupClaim.call(mod),
+    name:
+      typeof repeaterSetupName === 'function'
+        ? async (name) => (await repeaterSetupName.call(mod, name)).name
+        : null,
     end: (forget) => repeaterSetupEnd.call(mod, forget).catch(() => undefined),
   };
 }

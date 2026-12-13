@@ -93,6 +93,9 @@ pub enum Request {
     Claim,
     /// The phone is finished; the board may close setup if it is claimed.
     Done,
+    /// Name the board (`None` clears it): the name friends' apps show, signed into its cert
+    /// (`roster::repeater_name` decides what is usable). Kept across reboots.
+    Name { name: Option<String> },
 }
 
 /// One network a [`Request::Scan`] found.
@@ -138,6 +141,8 @@ pub enum Reply {
     Error(String),
     /// Answer to [`Request::Done`].
     Bye,
+    /// The outcome of a [`Request::Name`]: `Ok` is the name as kept (tidied; `None` cleared).
+    Named(Result<Option<String>, String>),
 }
 
 /// Split one message into chunks of at most `max_chunk` bytes, header included.

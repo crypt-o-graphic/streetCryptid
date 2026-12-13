@@ -48,6 +48,14 @@ enum RepeaterSetup {
     return ["address": address ?? NSNull(), "error": error ?? NSNull()]
   }
 
+  /// Name the board (`nil` clears it); resolves with the name as the board kept it.
+  static func name(_ name: String?) async throws -> [String: Any] {
+    let reply = try await RepeaterSetupLink.shared.call(.name(name: name), seconds: 15)
+    guard case .named(let kept, let error) = reply else { throw unexpected() }
+    if let error { throw setupError(boardCode, error) }
+    return ["name": kept ?? NSNull()]
+  }
+
   static func claim() async throws -> [String: Any] {
     guard case .claim(let url, let claimed) = try await RepeaterSetupLink.shared.call(.claim, seconds: 15)
     else { throw unexpected() }
