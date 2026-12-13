@@ -47,6 +47,10 @@ a cross-core interrupt that prints its backtrace (the task watchdog's own path).
 and symbolize the `Backtrace:` lines against the ELF with `xtensa-esp32s3-elf-addr2line -aifC`;
 the first two frames are the interrupt.
 
+A crash leaves a record for the next boot (`crashlog.rs`): the panic message, or the failed
+allocation's size and call sites, printed as `Last run ended with: …` and sent as `reset.detail`
+on `repeater.boot`. `crash oom|panic` tests it.
+
 `heapprof on` starts a sampling heap profiler (`heapprof.rs`: one allocation in every 16 KiB
 allocated is recorded with a 12-frame backtrace, its tables in PSRAM); `heapprof [n]` prints the
 `n` call sites holding the most sampled live memory as `heapprof: <KiB> <count> | <pcs>`, ending

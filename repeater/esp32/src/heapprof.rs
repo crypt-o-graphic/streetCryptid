@@ -18,7 +18,7 @@ use std::alloc::System;
 use esp_idf_svc::sys;
 
 const INTERVAL: isize = 16 * 1024;
-const DEPTH: usize = 12;
+pub(crate) const DEPTH: usize = 12;
 const SITES: usize = 1024;
 const PTRS: usize = 16384; // power of two
 
@@ -71,7 +71,7 @@ fn pc_of(pc: u32) -> u32 {
 }
 
 #[inline(never)]
-fn capture(pcs: &mut [u32; DEPTH]) {
+pub(crate) fn capture(pcs: &mut [u32; DEPTH]) {
     let mut f = Frame { pc: 0, sp: 0, next_pc: 0, exc_frame: core::ptr::null() };
     unsafe { esp_backtrace_get_start(&mut f.pc, &mut f.sp, &mut f.next_pc) };
     // Skip this function, `sample` and the allocator's own frames.
@@ -184,7 +184,9 @@ pub struct Sampler;
 unsafe impl GlobalAlloc for Sampler {
     unsafe fn alloc(&self, layout: Layout) -> *mut u8 {
         let p = System.alloc(layout);
-        if !p.is_null() && ON.load(Ordering::Relaxed) {
+        if p.is_null() {
+            crate::crashlog::oom(layout.size());
+        } else if ON.load(Ordering::Relaxed) {
             maybe_sample(p, layout.size());
         }
         p
@@ -192,7 +194,9 @@ unsafe impl GlobalAlloc for Sampler {
 
     unsafe fn alloc_zeroed(&self, layout: Layout) -> *mut u8 {
         let p = System.alloc_zeroed(layout);
-        if !p.is_null() && ON.load(Ordering::Relaxed) {
+        if p.is_null() {
+            crate::crashlog::oom(layout.size());
+        } else if ON.load(Ordering::Relaxed) {
             maybe_sample(p, layout.size());
         }
         p
@@ -211,7 +215,9 @@ unsafe impl GlobalAlloc for Sampler {
             forget(p);
         }
         let q = System.realloc(p, layout, new_size);
-        if on && !q.is_null() {
+        if q.is_null() {
+            crate::crashlog::oom(new_size);
+        } else if on {
             maybe_sample(q, new_size);
         }
         q

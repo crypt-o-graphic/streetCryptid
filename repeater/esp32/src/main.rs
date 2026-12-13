@@ -36,6 +36,7 @@ use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configura
 use iroh::SecretKey;
 use trail_stash::node::{ConnAdmission, default_delivery, default_waker, StashNode, Storage};
 
+mod crashlog;
 mod dns;
 mod heapprof;
 mod hwcrypto;
@@ -86,8 +87,17 @@ static MAX_LAG_MS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsi
 /// The running node and the runtime it lives on, for the console.
 static NODE: OnceLock<(tokio::runtime::Handle, Arc<StashNode>)> = OnceLock::new();
 
+/// What the last run died of (`crashlog`), read before anything can overwrite it.
+static LAST_CRASH: std::sync::OnceLock<Option<String>> = std::sync::OnceLock::new();
+
 fn main() {
     sys::link_patches();
+    let last = crashlog::take();
+    crashlog::install_panic_hook();
+    if let Some(last) = &last {
+        println!("Last run ended with: {last}");
+    }
+    let _ = LAST_CRASH.set(last);
     // A repeater nobody is watching must come back by itself: any startup failure (no Wi-Fi
     // answer, no SNTP, an unreadable partition) reboots rather than leaving the board idle.
     if let Err(e) = start() {
@@ -323,6 +333,12 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
             vec![
                 // How the LAST run ended: `panic` / `*_wdt` / `brownout` is a crash.
                 telemetry::kv("reset.reason", telemetry::reset_reason()),
+                // The record behind a `panic`: the message, or the failed allocation and its
+                // call sites (symbolize against this build's ELF).
+                telemetry::kv(
+                    "reset.detail",
+                    LAST_CRASH.get().cloned().flatten().unwrap_or_default(),
+                ),
                 telemetry::kv("boot.node_up_ms", up_ms),
                 telemetry::kv("repeater.claimed", repeater.is_claimed()),
             ],
@@ -439,6 +455,12 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                     }
                 }
                 n => heapprof::dump(n.parse().unwrap_or(30)),
+            },
+            // Development: die on purpose, to check the next boot reports it (`crashlog`).
+            "crash" => match arg.trim() {
+                "oom" => drop(std::hint::black_box(Vec::<u8>::with_capacity(64 << 20))),
+                "panic" => panic!("crash requested on the console"),
+                _ => println!("crash oom|panic"),
             },
             // Samples what core 1 (the runtime) is executing; see `profile`.
             "prof" => {
