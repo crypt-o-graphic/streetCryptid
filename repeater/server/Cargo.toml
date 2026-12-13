@@ -24,6 +24,7 @@ node = [
     "dep:iroh-blobs",
     "dep:iroh-gossip",
     "dep:iroh-tickets",
+    "dep:rustls",
     "dep:tokio",
     "dep:n0-future",
     "dep:anyhow",
@@ -93,6 +94,8 @@ portable-atomic = { version = "1", features = ["fallback"], optional = true }
 bytes = { version = "1", optional = true }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 n0-future = { version = "0.2", optional = true }
+# Only the CryptoProvider type, for `StashNode::set_crypto_provider` (the ESP32 repeater).
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
 anyhow = { version = "1", optional = true }
 axum = { version = "0.7", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"], optional = true }
@@ -121,3 +124,7 @@ opentelemetry-appender-tracing = { version = "0.31", optional = true }
 name = "trail-stash"
 path = "src/bin/trail-stash.rs"
 required-features = ["live"]
+
+[dev-dependencies]
+# examples/repeater_profile.rs: where a repeater's heap goes under load.
+dhat = "0.3"

@@ -33,8 +33,12 @@ mod state;
 
 /// Capacity of the channel for the [`ToLiveActor`] messages.
 const ACTOR_CHANNEL_CAP: usize = 64;
-/// Capacity for the channels for [`Engine::subscribe`].
+/// Capacity for the channels for [`Engine::subscribe`]. The slots are preallocated, per channel and
+/// per subscribe; the ESP32 repeater has 8 MiB of PSRAM for everything (NOTICE).
+#[cfg(not(target_os = "espidf"))]
 const SUBSCRIBE_CHANNEL_CAP: usize = 256;
+#[cfg(target_os = "espidf")]
+const SUBSCRIBE_CHANNEL_CAP: usize = 32;
 
 /// The sync engine coordinates actors that manage open documents, set-reconciliation syncs with
 /// peers and a gossip swarm for each syncing document.

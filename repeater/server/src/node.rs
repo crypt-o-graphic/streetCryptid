@@ -161,6 +161,56 @@ pub enum PutOutcome {
     HashMismatch,
 }
 
+/// See [`StashNode::set_admission`].
+static ADMISSION: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Refuses connections, both ways, while [`StashNode::set_admission`]'s check says no.
+#[derive(Debug)]
+struct AdmissionHook;
+
+impl iroh::endpoint::EndpointHooks for AdmissionHook {
+    fn before_connect<'a>(
+        &'a self,
+        _remote_addr: &'a iroh::EndpointAddr,
+        _alpn: &'a [u8],
+    ) -> impl std::future::Future<Output = iroh::endpoint::BeforeConnectOutcome> + Send + 'a {
+        async {
+            if ADMISSION.get().is_none_or(|admit| admit()) {
+                iroh::endpoint::BeforeConnectOutcome::Accept
+            } else {
+                iroh::endpoint::BeforeConnectOutcome::Reject
+            }
+        }
+    }
+
+    fn after_handshake<'a>(
+        &'a self,
+        _conn: &'a iroh::endpoint::Connection,
+    ) -> impl std::future::Future<Output = iroh::endpoint::AfterHandshakeOutcome> + Send + 'a {
+        async {
+            if ADMISSION.get().is_none_or(|admit| admit()) {
+                iroh::endpoint::AfterHandshakeOutcome::Accept
+            } else {
+                iroh::endpoint::AfterHandshakeOutcome::Reject {
+                    error_code: iroh::endpoint::VarInt::from_u32(ADMISSION_REFUSED),
+                    reason: b"busy".to_vec(),
+                }
+            }
+        }
+    }
+}
+
+/// The close code a connection refused by [`StashNode::set_admission`] carries.
+pub const ADMISSION_REFUSED: u32 = 0x5c_b5;
+
+/// See [`StashNode::set_crypto_provider`].
+static CRYPTO_PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
+    std::sync::OnceLock::new();
+
+/// See [`StashNode::set_dns_resolver`].
+static DNS_RESOLVER: std::sync::OnceLock<iroh::dns::DnsResolver> = std::sync::OnceLock::new();
+
 /// Where a node keeps its replica.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Storage {
@@ -303,6 +353,32 @@ impl StashNode {
         Self::spawn_with_relays(storage, secret, retention, relays, delivery, waker).await
     }
 
+    /// Hand every node this process builds afterwards `resolver` for iroh's DNS (relay hosts,
+    /// endpoint lookups). The ESP32 repeater sets one that asks lwIP, the board's own resolver:
+    /// iroh's default reads `/etc/resolv.conf`, which ESP-IDF has not got, and falls back to a
+    /// fixed public nameserver list (root `AGENTS.md`: iroh's DNS is the OS resolver). First call
+    /// wins; elsewhere nothing is set and iroh keeps its own.
+    pub fn set_dns_resolver(resolver: iroh::dns::DnsResolver) {
+        let _ = DNS_RESOLVER.set(resolver);
+    }
+
+    /// Before every connection this process's nodes make or accept (after the handshake, for an
+    /// incoming one), ask `admit`; a `false` refuses it. The ESP32 repeater says no while its
+    /// PSRAM is short: under ten clients' worth of syncs it ran out of all 8 MiB in a minute and
+    /// aborted, where a refused phone simply retries later or goes to another carrier. Set before
+    /// the node is built. First call wins; elsewhere nothing is set and every connection is
+    /// admitted.
+    pub fn set_admission(admit: impl Fn() -> bool + Send + Sync + 'static) {
+        let _ = ADMISSION.set(Arc::new(admit));
+    }
+
+    /// Build every node's endpoint over `provider` instead of iroh's default. The ESP32 repeater
+    /// passes one with AES-128-GCM alone, in hardware: ring's is 0.35 MB/s on that core, and its
+    /// ChaCha20-Poly1305 corrupts the heap there. First call wins; elsewhere iroh's default.
+    pub fn set_crypto_provider(provider: Arc<rustls::crypto::CryptoProvider>) {
+        let _ = CRYPTO_PROVIDER.set(provider);
+    }
+
     /// [`Self::spawn_with`] with independently authenticated relay entries. `None` preserves
     /// the N0 preset; desktop settings supply a map without changing the server's env contract.
     pub async fn spawn_with_relays(
@@ -318,6 +394,15 @@ impl StashNode {
             Endpoint::builder(iroh::endpoint::presets::N0).secret_key(secret);
         if let Some(relays) = relays {
             endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays));
+        }
+        if let Some(resolver) = DNS_RESOLVER.get() {
+            endpoint_builder = endpoint_builder.dns_resolver(resolver.clone());
+        }
+        if let Some(provider) = CRYPTO_PROVIDER.get() {
+            endpoint_builder = endpoint_builder.crypto_provider(provider.clone());
+        }
+        if ADMISSION.get().is_some() {
+            endpoint_builder = endpoint_builder.hooks(AdmissionHook);
         }
         let endpoint = endpoint_builder
             .bind()
@@ -340,7 +425,7 @@ impl StashNode {
             Storage::Memory | Storage::MemoryRepeater(_) => {
                 let (book, repeater) = match &storage {
                     Storage::MemoryRepeater(dir) => {
-                        std::fs::create_dir_all(dir)
+                        crate::disk::create_dir_all(dir)
                             .map_err(|e| anyhow!("create {}: {e}", dir.display()))?;
                         let book = NamespaceBook::load(dir.join("namespaces.json"))
                             .map_err(|e| anyhow!("{e}"))?;

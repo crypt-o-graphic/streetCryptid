@@ -89,7 +89,7 @@ impl Repeater {
         let key = SigningKey::from_bytes(secret);
         let id = key.verifying_key().to_bytes();
         let path = dir.join(ROSTER_FILE);
-        let roster = match std::fs::read(&path) {
+        let roster = match crate::disk::read(&path) {
             Ok(bytes) => {
                 let ops: Vec<SignedOp> = postcard::from_bytes(&bytes)
                     .map_err(|e| anyhow!("{} is unreadable: {e}", path.display()))?;
@@ -202,8 +202,8 @@ impl Repeater {
     fn persist(&self, roster: &Roster) -> Result<()> {
         let bytes = postcard::to_allocvec(&roster.export()).context("encode roster")?;
         let tmp = self.path.with_extension("tmp");
-        std::fs::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
-        std::fs::rename(&tmp, &self.path)
+        crate::disk::write(&tmp, bytes).with_context(|| format!("write {}", tmp.display()))?;
+        crate::disk::rename(&tmp, &self.path)
             .with_context(|| format!("replace {}", self.path.display()))?;
         Ok(())
     }
@@ -410,7 +410,7 @@ impl Repeater {
             let mut guard = self.roster.lock().expect("roster poisoned");
             let had = guard.is_some();
             if had {
-                match std::fs::remove_file(&self.path) {
+                match crate::disk::remove_file(&self.path) {
                     Ok(()) => {}
                     Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
                     Err(e) => return Err(anyhow!("remove {}: {e}", self.path.display())),

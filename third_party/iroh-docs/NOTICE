@@ -56,6 +56,16 @@ Modifications by the streetCryptid project
     one QUIC connection per namespace and per blob (~20-40 KB of handshake and path probing each,
     measured 2026-11-21).
 
+2026-12-13 — the ESP32 repeater (`repeater/esp32`, 8 MiB of PSRAM for the whole node), on
+`target_os = "espidf"` only:
+
+  * src/engine.rs: `SUBSCRIBE_CHANNEL_CAP` 32 instead of 256.
+  * src/actor.rs: `ACTION_CAP` 128 instead of 1024.
+      Both channels preallocate every slot (a dhat profile of a memory repeater put ~290 KB on
+      each of the action inbox and one event subscription). A full channel makes the sender wait.
+  * src/store/fs.rs: the in-memory store's redb page cache is 256 KiB. Its backend is already RAM,
+    so the cache only holds second copies of pages.
+
 The crate's Cargo.lock, Cargo.toml.orig, .cargo_vcs_info.json, CI config, examples, tests and
 proptest regressions were not vendored, and the [[example]] / [[test]] entries are removed from
 Cargo.toml. No other file differs from the published 0.101.0 crate.
