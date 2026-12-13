@@ -268,6 +268,11 @@ pub struct StashNode {
     endpoint: Endpoint,
     docs: Docs,
     blobs: iroh_blobs::api::Store,
+    /// One blob downloader for the node's life ([`Self::fetch_content`]). Each `Downloader` owns a
+    /// connection-pool actor that holds a sender to itself, so dropping the handle never stops
+    /// it: one per fetch leaked a pool (about 64 KiB of channels and preallocated futures) per
+    /// fetch for the life of the process, which on the ESP32 was most of what a load left behind.
+    downloader: iroh_blobs::api::downloader::Downloader,
     registry: Arc<NamespaceRegistry>,
     delivery: Arc<dyn DeliveryService>,
     waker: Arc<dyn Waker>,
@@ -570,6 +575,7 @@ impl StashNode {
         let router = router.spawn();
 
         let node = Arc::new(Self {
+            downloader: blobs.downloader(&endpoint),
             endpoint,
             docs,
             blobs,
@@ -1667,10 +1673,9 @@ impl StashNode {
                 }
             }
         }
-        let downloader = self.blobs.downloader(&self.endpoint);
         let attempt = tokio::time::timeout(
             tokio::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
-            downloader.download(iroh_blobs::HashAndFormat::raw(hash), sources),
+            self.downloader.download(iroh_blobs::HashAndFormat::raw(hash), sources),
         )
         .await;
         match attempt {
