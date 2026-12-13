@@ -38,6 +38,7 @@ default-members = ["repeater/protocol", "repeater/server"]
 noq = { path = "third_party/noq" }
 # noq-proto 1.4.0 with the per-connection path tables as sorted Vecs (third_party/noq-proto/NOTICE).
 noq-proto = { path = "third_party/noq-proto" }
+iroh-blobs = { path = "third_party/iroh-blobs" }
 # iroh-docs 0.101.0 with one fix, vendored (MIT OR Apache-2.0; third_party/iroh-docs/NOTICE): the
 # accept side of a sync panicked whenever processing a message failed, and that one panic stopped
 # the live engine and the replica store for the rest of the process — every later docs call
