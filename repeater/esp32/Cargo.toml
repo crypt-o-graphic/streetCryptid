@@ -13,6 +13,8 @@ description = "The streetCryptid repeater on an ESP32-S3 (first board: Seeed reT
 
 [patch.crates-io]
 noq = { path = "../../third_party/noq" }
+# noq-proto 1.4.0 with the per-connection path tables as sorted Vecs (third_party/noq-proto/NOTICE).
+noq-proto = { path = "../../third_party/noq-proto" }
 iroh-docs = { path = "../../third_party/iroh-docs" }
 
 [[bin]]
