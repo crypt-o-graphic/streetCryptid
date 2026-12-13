@@ -24,9 +24,10 @@ use streetcryptid_repeater::setup::{
     self, BoardSession, ClaimState, Network, Reassembler, Reply, Request,
 };
 
-/// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup. GPIO0 is the BOOT
-/// button on nearly every ESP32-S3 board; `SC_SETUP_BUTTON_GPIO=-1` at build time turns it off
-/// (a board whose GPIO0 is wired to something else).
+/// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup, unless the console
+/// chose another (`button`, kept in NVS). GPIO0 is the BOOT button on nearly every ESP32-S3 dev
+/// board, and wired to no button at all on others (the reTerminal E1002's three are GPIO3, 4 and
+/// 5); `SC_SETUP_BUTTON_GPIO` at build time picks another default, `-1` none.
 pub const SETUP_BUTTON_GPIO: i32 = match option_env!("SC_SETUP_BUTTON_GPIO") {
     Some(v) => parse_i32(v),
     None => 0,
@@ -96,13 +97,16 @@ pub fn reboot_into_setup() -> ! {
     }
 }
 
-/// Watch the setup button; held for [`HOLD_SECS`], reboot into setup.
-pub fn watch_button() -> Result<()> {
-    if SETUP_BUTTON_GPIO < 0 {
+/// The highest GPIO an ESP32-S3 has.
+pub const MAX_GPIO: i32 = 48;
+
+/// Watch the setup button on `pin` (negative: none); held for [`HOLD_SECS`], reboot into setup.
+pub fn watch_button(pin: i32) -> Result<()> {
+    if !(0..=MAX_GPIO).contains(&pin) {
+        println!("No setup button (`button <gpio>` on this console sets one).");
         return Ok(());
     }
     unsafe {
-        let pin = SETUP_BUTTON_GPIO;
         sys::esp!(sys::gpio_reset_pin(pin))?;
         sys::esp!(sys::gpio_set_direction(
             pin,
@@ -116,11 +120,11 @@ pub fn watch_button() -> Result<()> {
     std::thread::Builder::new()
         .name("setup-button".into())
         .stack_size(4 * 1024)
-        .spawn(|| {
+        .spawn(move || {
             let mut held = 0u64;
             loop {
                 std::thread::sleep(Duration::from_millis(100));
-                let down = unsafe { sys::gpio_get_level(SETUP_BUTTON_GPIO) } == 0;
+                let down = unsafe { sys::gpio_get_level(pin) } == 0;
                 held = if down { held + 1 } else { 0 };
                 if held == HOLD_SECS * 10 {
                     println!("Setup button held: rebooting into Bluetooth setup.");
@@ -128,6 +132,7 @@ pub fn watch_button() -> Result<()> {
                 }
             }
         })?;
+    println!("Setup button: GPIO{pin}; hold it for {HOLD_SECS} seconds to set the board up again.");
     Ok(())
 }
 
@@ -180,12 +185,19 @@ impl Setup {
         // is 1, and this is the belt to that).
         let current = Arc::new(AtomicU16::new(u16::MAX));
         let phone = Arc::new(AtomicBool::new(false));
+        let stopped = Arc::new(AtomicBool::new(false));
         let (chunks_tx, chunks_rx) = mpsc::sync_channel::<Event>(32);
         {
             let chunks_tx = chunks_tx.clone();
             let current = current.clone();
             let phone = phone.clone();
-            server.on_connect(move |_server, desc| {
+            let stopped = stopped.clone();
+            server.on_connect(move |server, desc| {
+                // Setup is over: nobody gets a conversation, whatever the stack is still doing.
+                if stopped.load(Ordering::Relaxed) {
+                    let _ = server.disconnect(desc.conn_handle());
+                    return;
+                }
                 current.store(desc.conn_handle(), Ordering::Relaxed);
                 phone.store(true, Ordering::Relaxed);
                 let _ = chunks_tx.try_send(Event::Connected);
@@ -246,7 +258,6 @@ impl Setup {
             .map_err(|e| anyhow!("ble advertising: {e:?}"))?;
         println!("Bluetooth setup is on: add this board from streetCryptid (Settings > Repeaters > Add a repeater) as \"{name}\".");
 
-        let stopped = Arc::new(AtomicBool::new(false));
         let worker = Worker {
             board,
             wifi,
@@ -277,14 +288,19 @@ impl Setup {
     pub fn stop(self) {
         self.stopped.store(true, Ordering::Relaxed);
         let device = BLEDevice::take();
-        let _ = device.get_advertising().lock().stop();
         let server = device.get_server();
+        // First, or disconnecting the phone below starts advertising again (NimBLE's default),
+        // and a board whose teardown then failed went on advertising setup to anyone.
+        server.advertise_on_disconnect(false);
+        let _ = device.get_advertising().lock().stop();
         for desc in server.connections().collect::<Vec<_>>() {
             let _ = server.disconnect(desc.conn_handle());
         }
         std::thread::sleep(Duration::from_millis(300));
+        let _ = device.get_advertising().lock().stop();
         if let Err(e) = BLEDevice::deinit_full() {
-            tracing::warn!(error = %e, "setup: bluetooth deinit");
+            // Not advertising, and refusing connections; its memory stays reserved until reboot.
+            println!("Bluetooth setup is off (its memory is held until a reboot: {e}).");
             return;
         }
         release_memory();

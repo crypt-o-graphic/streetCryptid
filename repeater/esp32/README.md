@@ -28,6 +28,20 @@ for the desktop repeaters; without them it uses iroh's public relays.
 
 ## Setting it up
 
+> **First time?** A new board needs no button: with no Wi-Fi saved it starts in setup on its own,
+> so flash it, power it, and add it from the app (below). The **setup button** is for later, to
+> move a board to another network, and **which button it is depends on the board**:
+>
+> | Board | Setup button | Do this once, on the serial console |
+> |---|---|---|
+> | Seeed reTerminal E1002 | the green button on top (GPIO3) | `button 3` |
+> | most ESP32-S3 dev boards | BOOT (GPIO0) | nothing, it is the default |
+> | anything else | any free button to ground | `button <its GPIO>` |
+>
+> Hold it for 5 seconds and the board reboots into setup. `button` alone says which one it is
+> using, and the board prints it at every boot (`Setup button: GPIO…`). Without a button, `setup`
+> on the console does the same.
+
 From the phone, over Bluetooth LE (`src/setup.rs`, protocol in `repeater/protocol/src/setup.rs`):
 in streetCryptid, **Settings → Repeaters → Add a repeater → New board over Bluetooth**. The app finds
 the board, lets you name it (the name friends' apps show, kept in NVS and signed into its cert
@@ -36,10 +50,11 @@ online and claims it with the link the board hands back, as if its QR code had b
 
 A board is in setup, and advertises as `streetCryptid <4 hex>`, while it has no Wi-Fi saved, while
 its saved Wi-Fi does not answer (it keeps retrying that network every minute), or after its setup
-button (GPIO0, the BOOT button on most ESP32-S3 boards; `SC_SETUP_BUTTON_GPIO` at build time picks
-another, `-1` none) was held for 5 seconds, which reboots into setup. Setup ends once the board is
-claimed (a minute's grace for the phone to finish), when the phone says it is done with a claimed
-board, or 15 minutes after it opened; then the Bluetooth stack is torn down and its memory released
+button (above; `button` on the console, kept in NVS, or `SC_SETUP_BUTTON_GPIO` at build time for
+the default, `-1` none) was held for 5 seconds, which reboots into setup. A board asked into setup
+waits 10 minutes before trying its saved network again, and never tries it while a phone is
+connected. Setup ends once the board is claimed (as soon as the phone disconnects, at most a
+minute later), when the phone says it is done with a claimed board, or 15 minutes after it opened; then the Bluetooth stack is torn down and its memory released
 for good. A board that boots onto its saved network never starts Bluetooth at all, and releases its
 reserved memory at boot.
 
@@ -52,7 +67,8 @@ in setup could stand in the middle; a claimed board never hands out a claim link
 In setup the serial console also asks for the Wi-Fi network and password (not echoed), and it
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
-network and reboot into setup), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
+network and reboot into setup), `setup` (reboot into setup, keeping the network), `button
+[<gpio>|off|default]` (which GPIO is the setup button), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
 this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the
 runtime, below).
 

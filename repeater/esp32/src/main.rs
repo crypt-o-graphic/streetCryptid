@@ -154,7 +154,11 @@ fn start() -> Result<()> {
     let secret = load_secret_key(Path::new(STATE_DIR))?;
     let name = nvs_get(&nvs, "name");
     let lines = console_lines()?;
-    setup::watch_button()?;
+    setup::watch_button(
+        nvs_get(&nvs, "button")
+            .and_then(|pin| pin.parse().ok())
+            .unwrap_or(setup::SETUP_BUTTON_GPIO),
+    )?;
     let board = Arc::new(BoardInfo {
         endpoint_id: *secret.public().as_bytes(),
         name: Mutex::new(name),
@@ -209,8 +213,9 @@ fn start() -> Result<()> {
     console_loop(nvs, lines)
 }
 
-/// End Bluetooth setup once it has done its job: claimed (with a grace for the phone to finish
-/// and say so), the phone done with a claimed board, or the window over.
+/// End Bluetooth setup once it has done its job: claimed (as soon as no phone is connected, or
+/// after a minute's grace for the one that is), the phone done with a claimed board, or the
+/// window over. A claimed board must not stay open to the next phone that comes along.
 fn watch_setup(setup: setup::Setup) {
     let opened = std::time::Instant::now();
     let mut claimed_at: Option<std::time::Instant> = None;
@@ -223,7 +228,8 @@ fn watch_setup(setup: setup::Setup) {
         if claimed && claimed_at.is_none() {
             claimed_at = Some(std::time::Instant::now());
         }
-        let grace_over = claimed_at.is_some_and(|at| at.elapsed() > Duration::from_secs(60));
+        let grace_over = claimed_at
+            .is_some_and(|at| !setup.phone_connected() || at.elapsed() > Duration::from_secs(60));
         let window_over = opened.elapsed()
             > Duration::from_secs(streetcryptid_repeater::setup::SETUP_WINDOW_SECS);
         if setup.finished() || grace_over || window_over {
@@ -596,6 +602,7 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                  name           clear the name\n\
                  wifi           forget the Wi-Fi network and reboot into setup\n\
                  setup          reboot into Bluetooth setup, keeping the network (as the button)\n\
+                 button         which GPIO is the setup button; `button <gpio>|off|default` (reboots)\n\
                  release        forget the owner and everyone carried; prints a new claim link\n\
                  telemetry      whether logs and health go to the collector, and where\n\
                  telemetry on   send them (reboots); `telemetry off` stops (reboots)\n\
@@ -670,6 +677,39 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                 println!("Rebooting into Bluetooth setup.");
                 std::thread::sleep(Duration::from_millis(200));
                 setup::reboot_into_setup();
+            }
+            "button" => {
+                let saved = nvs_get(&nvs, "button").and_then(|pin| pin.parse::<i32>().ok());
+                let wanted = match arg.trim() {
+                    "" => {
+                        match saved.unwrap_or(setup::SETUP_BUTTON_GPIO) {
+                            pin if pin < 0 => println!("No setup button."),
+                            pin => println!(
+                                "Setup button: GPIO{pin}{}.",
+                                if saved.is_some() { "" } else { " (the build's default)" }
+                            ),
+                        }
+                        continue;
+                    }
+                    "off" => Some(-1),
+                    "default" => None,
+                    n => match n.parse::<i32>() {
+                        Ok(pin) if (0..=setup::MAX_GPIO).contains(&pin) => Some(pin),
+                        _ => {
+                            println!("button <gpio 0-{}>|off|default", setup::MAX_GPIO);
+                            continue;
+                        }
+                    },
+                };
+                match wanted {
+                    Some(pin) => nvs.set_str("button", &pin.to_string())?,
+                    None => {
+                        let _ = nvs.remove("button");
+                    }
+                }
+                println!("Saved. Rebooting to use it.");
+                std::thread::sleep(Duration::from_millis(200));
+                unsafe { sys::esp_restart() };
             }
             "release" => match NODE.get() {
                 Some((rt, node)) => {
