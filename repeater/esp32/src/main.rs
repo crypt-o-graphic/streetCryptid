@@ -37,10 +37,15 @@ use iroh::SecretKey;
 use trail_stash::node::{ConnAdmission, default_delivery, default_waker, StashNode, Storage};
 
 mod dns;
+mod heapprof;
 mod hwcrypto;
 mod tls_cache;
 mod psram_sync;
 mod telemetry;
+
+/// The system allocator, sampled once `heapprof on` has been typed (until then a countdown).
+#[global_allocator]
+static ALLOC: heapprof::Sampler = heapprof::Sampler;
 
 /// What the runtime thread waits for: identity, name, and the collector if telemetry is on.
 type StartArgs = (SecretKey, Option<String>, Option<String>);
@@ -426,8 +431,15 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                  reboot         restart"
             ),
             "status" => status(),
-            // Its own thread: ring's C needs more stack than this console task's 16 KiB (an
-            // overflow here trashed the heap's free list and Wi-Fi faulted on its next malloc).
+            // A sampling heap profile (heapprof.rs): `heapprof on`, then `heapprof [n]`.
+            "heapprof" => match arg.trim() {
+                "on" => {
+                    if !heapprof::start() {
+                        println!("heapprof: no PSRAM for the tables");
+                    }
+                }
+                n => heapprof::dump(n.parse().unwrap_or(30)),
+            },
             // Samples what core 1 (the runtime) is executing; see `profile`.
             "prof" => {
                 let secs = arg.trim().parse().unwrap_or(30);
@@ -436,6 +448,8 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                     .stack_size(4 * 1024)
                     .spawn(move || profile(secs));
             }
+            // Its own thread: ring's C needs more stack than this console task's 16 KiB (an
+            // overflow here trashed the heap's free list and Wi-Fi faulted on its next malloc).
             "bench" => {
                 let which = arg.to_string();
                 let _ = std::thread::Builder::new()

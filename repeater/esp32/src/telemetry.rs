@@ -221,6 +221,9 @@ impl Visit for BodyVisitor {
 fn export_loop() {
     let state = STATE.get().expect("started");
     let mut backoff = EXPORT_EVERY;
+    // One HTTPS connection kept across exports: a fresh one per POST was two TLS handshakes
+    // every interval, 17-30% of a core on this board. Dropped on any error.
+    let mut conn: Option<EspHttpConnection> = None;
     loop {
         std::thread::sleep(backoff);
         if !enabled() {
@@ -234,14 +237,14 @@ fn export_loop() {
                 "resource": state.resource,
                 "scopeLogs": [{ "scope": { "name": SERVICE_NAME }, "logRecords": logs }],
             }]});
-            ok &= settle(&state.logs, logs.len(), post(&state.endpoint, "/v1/logs", &body));
+            ok &= settle(&state.logs, logs.len(), post(&mut conn, &state.endpoint, "/v1/logs", &body));
         }
         if !spans.is_empty() {
             let body = json!({ "resourceSpans": [{
                 "resource": state.resource,
                 "scopeSpans": [{ "scope": { "name": SERVICE_NAME }, "spans": spans }],
             }]});
-            ok &= settle(&state.spans, spans.len(), post(&state.endpoint, "/v1/traces", &body));
+            ok &= settle(&state.spans, spans.len(), post(&mut conn, &state.endpoint, "/v1/traces", &body));
         }
         backoff = if ok { EXPORT_EVERY } else { (backoff * 2).min(MAX_BACKOFF) };
     }
@@ -280,25 +283,34 @@ fn settle(queue: &Mutex<VecDeque<Value>>, sent: usize, outcome: Outcome) -> bool
     }
 }
 
-fn post(endpoint: &str, path: &str, body: &Value) -> Outcome {
+fn post(conn: &mut Option<EspHttpConnection>, endpoint: &str, path: &str, body: &Value) -> Outcome {
     let bytes = match serde_json::to_vec(body) {
         Ok(b) => b,
         Err(e) => return Outcome::Failed(e.to_string()),
     };
     let result = (|| -> Result<u16, sys::EspError> {
-        let mut conn = EspHttpConnection::new(&HttpConfig {
-            timeout: Some(Duration::from_secs(20)),
-            crt_bundle_attach: Some(sys::esp_crt_bundle_attach),
-            ..Default::default()
-        })?;
+        if conn.is_none() {
+            *conn = Some(EspHttpConnection::new(&HttpConfig {
+                timeout: Some(Duration::from_secs(20)),
+                crt_bundle_attach: Some(sys::esp_crt_bundle_attach),
+                ..Default::default()
+            })?);
+        }
+        let c = conn.as_mut().expect("just set");
         let len = bytes.len().to_string();
         let url = format!("{endpoint}{path}");
         let headers = [("content-type", "application/json"), ("content-length", len.as_str())];
-        conn.initiate_request(Method::Post, &url, &headers)?;
-        conn.write_all(&bytes)?;
-        conn.initiate_response()?;
-        Ok(conn.status())
+        c.initiate_request(Method::Post, &url, &headers)?;
+        c.write_all(&bytes)?;
+        c.initiate_response()?;
+        // Read the body to its end, or the connection cannot carry the next request.
+        let mut sink = [0u8; 256];
+        while c.read(&mut sink)? > 0 {}
+        Ok(c.status())
     })();
+    if result.is_err() {
+        *conn = None;
+    }
     match result {
         Ok(status) if (200..300).contains(&status) => Outcome::Sent,
         Ok(status) if (400..500).contains(&status) && status != 429 => Outcome::Refused(status),

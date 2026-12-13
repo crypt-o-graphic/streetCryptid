@@ -31,7 +31,29 @@ for the desktop repeaters; without them it uses iroh's public relays.
 On first boot the serial console asks for the Wi-Fi network and password (not echoed), then
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
-network and ask again), `release`, `reboot`.
+network and ask again), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
+this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the
+runtime, below).
+
+Every 10 s the console prints a line like
+`[300s] internal 210 KiB, psram 2003 KiB (min 1366), 1275 mutexes, lag 140 ms, 8 conns, 415 refused, tls 5+19 cached`
+and the busiest FreeRTOS tasks' CPU share. `lag` is how late a 100 ms timer on the runtime ran:
+how far behind its work the one runtime thread is.
+
+## Profiling
+
+`prof <secs>` switches the console to 921600 baud, then five times a second has core 0 send core 1
+a cross-core interrupt that prints its backtrace (the task watchdog's own path). Read it at 921600
+and symbolize the `Backtrace:` lines against the ELF with `xtensa-esp32s3-elf-addr2line -aifC`;
+the first two frames are the interrupt.
+
+`heapprof on` starts a sampling heap profiler (`heapprof.rs`: one allocation in every 16 KiB
+allocated is recorded with a 12-frame backtrace, its tables in PSRAM); `heapprof [n]` prints the
+`n` call sites holding the most sampled live memory as `heapprof: <KiB> <count> | <pcs>`, ending
+`heapprof: end`. Symbolize the pcs the same way. Each sample stands for about 16 KiB, so read
+sites, not bytes, and compare dumps taken at the same load. Load comes from
+`cargo run -p trail-stash --features live --release --example repeater_load -- <endpoint-id>
+[clients] [docs] [seconds] [rejoin-secs]` on a desktop.
 
 ## Why it is built like this
 
@@ -40,8 +62,33 @@ network and ask again), `release`, `reboot`.
   `[patch.crates-io]`. Keep those patches in step with the root `Cargo.toml`.
 - **`node`, not `live`.** reqwest's rustls pulls in aws-lc-rs, which does not build for Xtensa;
   iroh's own TLS is ring.
-- **One current-thread runtime on an internal-RAM stack.** ESP-IDF asserts when a task whose stack
-  is in PSRAM writes flash, and the grant book and roster are saved from inside async calls.
+- **One current-thread runtime, its stack in PSRAM, pinned to core 1; flash IO on a `disk`
+  thread.** ESP-IDF asserts when a task whose stack is in PSRAM touches flash, so every file the
+  node writes goes through `trail_stash::disk` to a small thread with an internal-RAM stack.
+  Internal RAM (~300 KiB) is for Wi-Fi, lwIP and DMA. Tokio's multi-thread runtime faulted in
+  `worker::create`; not understood yet.
+- **std mutexes get PSRAM semaphores** (`psram_sync.rs`, `-Wl,--wrap=pthread_mutex_init`).
+  FreeRTOS allocates every semaphore from internal RAM, iroh and tokio make one per channel and
+  connection, and internal RAM fell to 2 KiB under one phone's sync before this.
+- **iroh's DNS is ours** (`dns.rs`): a UDP query to the nameserver lwIP holds at that moment, on
+  the runtime. iroh's default reads `/etc/resolv.conf`; lwIP has no TXT lookup; and
+  `spawn_blocking` + `getaddrinfo` tripped a tokio assertion.
+- **AES-128-GCM only, in hardware** (`hwcrypto.rs`). QUIC packets and the relay's TLS records go
+  through ESP-IDF's GCM on the S3's AES block (1.8 MB/s against ring's 0.35), checked against
+  ring at boot. ring's ChaCha20-Poly1305 corrupts the heap on this target from its first seal,
+  and TLS 1.3 lets the client's preference win, so it is never offered.
+- **Relay certificate chains are verified once an hour, not once a connection**
+  (`tls_cache.rs`). P-384 in ring's portable code was a third of the runtime's CPU, because
+  iroh-relay starts every redial with an empty session cache.
+- **Admission before the handshake.** A peer's first packet is refused (cheaply, before any key
+  exchange) past 3 new handshakes a second, below 2 MiB of free PSRAM, or at 48 live
+  connections. Without it, peers abandoned handshakes the saturated core had not finished and
+  retried, and noq's connection-id table took all 8 MiB within two minutes while fewer than ten
+  connections were ever open.
+- **noq-proto is vendored** (`third_party/noq-proto`, NOTICE). Its per-connection path tables were
+  B-trees whose leaves reserve eleven entries for the one path a connection usually has, and it
+  issued twelve connection ids per path, each a routing-table entry; on this target it issues
+  four. Together about a third of the memory a connection cost here (~290 KiB to ~200 KiB).
 - **LittleFS, not FAT.** The book and roster save by renaming a temp file over the old one, which
   ESP-IDF's FAT refuses when the target exists.
 - **SNTP before the node.** Relay TLS checks certificate validity, and claim windows are wall

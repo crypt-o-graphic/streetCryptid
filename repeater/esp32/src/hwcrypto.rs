@@ -14,7 +14,13 @@
 use std::sync::{Arc, Mutex};
 
 use esp_idf_svc::sys;
-use rustls::crypto::cipher::{AeadKey, Iv, Nonce};
+use rustls::crypto::cipher::{
+    make_tls13_aad, AeadKey, InboundOpaqueMessage, InboundPlainMessage, Iv, MessageDecrypter,
+    MessageEncrypter, Nonce, OutboundChunks, OutboundOpaqueMessage, OutboundPlainMessage,
+    PrefixedPayload, Tls13AeadAlgorithm,
+};
+use rustls::{ConnectionTrafficSecrets, ContentType, ProtocolVersion};
+use rustls::crypto::cipher::UnsupportedOperationError;
 use rustls::crypto::CryptoProvider;
 use rustls::quic;
 use rustls::{CipherSuite, Error, SupportedCipherSuite, Tls13CipherSuite};
@@ -25,8 +31,10 @@ const MBEDTLS_AES_ENCRYPT: i32 = 1;
 const MBEDTLS_CIPHER_ID_AES: sys::mbedtls_cipher_id_t = 2;
 
 struct Gcm(Box<sys::esp_gcm_context>);
-// The context is only touched under the Mutex that owns it.
+// The context is plain memory owned by this value, and every method that touches it takes
+// `&mut self`, so moving it between threads or sharing `&Gcm` is sound.
 unsafe impl Send for Gcm {}
+unsafe impl Sync for Gcm {}
 
 impl Gcm {
     fn new(key: &[u8]) -> Self {
@@ -37,6 +45,50 @@ impl Gcm {
             assert_eq!(rc, 0, "mbedtls_gcm_setkey");
         }
         Self(ctx)
+    }
+}
+
+impl Gcm {
+    /// Encrypt `buf` in place under `nonce` and `aad`; the tag.
+    fn seal(&mut self, nonce: &[u8; 12], aad: &[u8], buf: &mut [u8]) -> Result<[u8; TAG_LEN], ()> {
+        let mut tag = [0u8; TAG_LEN];
+        let rc = unsafe {
+            sys::esp_aes_gcm_crypt_and_tag(
+                &mut *self.0,
+                MBEDTLS_GCM_ENCRYPT,
+                buf.len(),
+                nonce.as_ptr(),
+                nonce.len(),
+                aad.as_ptr(),
+                aad.len(),
+                buf.as_ptr(),
+                buf.as_mut_ptr(),
+                TAG_LEN,
+                tag.as_mut_ptr(),
+            )
+        };
+        if rc == 0 { Ok(tag) } else { Err(()) }
+    }
+
+    /// Check `tag` and decrypt `body` in place. ESP-IDF's GCM cannot decrypt in place
+    /// (`esp_aes_gcm_auth_decrypt`), so the ciphertext is copied first.
+    fn open(&mut self, nonce: &[u8; 12], aad: &[u8], body: &mut [u8], tag: &[u8]) -> Result<(), ()> {
+        let cipher = body.to_vec();
+        let rc = unsafe {
+            sys::esp_aes_gcm_auth_decrypt(
+                &mut *self.0,
+                body.len(),
+                nonce.as_ptr(),
+                nonce.len(),
+                aad.as_ptr(),
+                aad.len(),
+                tag.as_ptr(),
+                tag.len(),
+                cipher.as_ptr(),
+                body.as_mut_ptr(),
+            )
+        };
+        if rc == 0 { Ok(()) } else { Err(()) }
     }
 }
 
@@ -62,26 +114,8 @@ pub struct PacketKey {
 
 impl PacketKey {
     fn seal(&self, nonce: Nonce, header: &[u8], payload: &mut [u8]) -> Result<quic::Tag, Error> {
-        let mut tag = [0u8; TAG_LEN];
         let mut gcm = self.gcm.lock().map_err(|_| Error::EncryptError)?;
-        let rc = unsafe {
-            sys::esp_aes_gcm_crypt_and_tag(
-                &mut *gcm.0,
-                MBEDTLS_GCM_ENCRYPT,
-                payload.len(),
-                nonce.0.as_ptr(),
-                nonce.0.len(),
-                header.as_ptr(),
-                header.len(),
-                payload.as_ptr(),
-                payload.as_mut_ptr(),
-                TAG_LEN,
-                tag.as_mut_ptr(),
-            )
-        };
-        if rc != 0 {
-            return Err(Error::EncryptError);
-        }
+        let tag = gcm.seal(&nonce.0, header, payload).map_err(|_| Error::EncryptError)?;
         Ok(quic::Tag::from(&tag[..]))
     }
 
@@ -89,27 +123,9 @@ impl PacketKey {
         let Some(plain_len) = payload.len().checked_sub(TAG_LEN) else {
             return Err(Error::DecryptError);
         };
-        // ESP-IDF's GCM cannot decrypt in place (`esp_aes_gcm_auth_decrypt`).
-        let cipher = payload[..plain_len].to_vec();
         let (body, tag) = payload.split_at_mut(plain_len);
         let mut gcm = self.gcm.lock().map_err(|_| Error::DecryptError)?;
-        let rc = unsafe {
-            sys::esp_aes_gcm_auth_decrypt(
-                &mut *gcm.0,
-                body.len(),
-                nonce.0.as_ptr(),
-                nonce.0.len(),
-                header.as_ptr(),
-                header.len(),
-                tag.as_ptr(),
-                TAG_LEN,
-                cipher.as_ptr(),
-                body.as_mut_ptr(),
-            )
-        };
-        if rc != 0 {
-            return Err(Error::DecryptError);
-        }
+        gcm.open(&nonce.0, header, body, tag).map_err(|_| Error::DecryptError)?;
         Ok(&payload[..plain_len])
     }
 }
@@ -229,6 +245,76 @@ impl quic::Algorithm for MbedAes128Gcm {
 
 static MBED_AES128: MbedAes128Gcm = MbedAes128Gcm;
 
+/// TLS 1.3 records (the relay's HTTPS/WebSocket stream, which carries every relayed QUIC
+/// packet a second time) through the same hardware GCM. RFC 8446 §5.2: the inner content type
+/// trails the plaintext, and the AAD is the record header.
+struct MbedTls13Aead;
+
+struct RecordEncrypter {
+    gcm: Gcm,
+    iv: Iv,
+}
+
+struct RecordDecrypter {
+    gcm: Gcm,
+    iv: Iv,
+}
+
+impl MessageEncrypter for RecordEncrypter {
+    fn encrypt(&mut self, msg: OutboundPlainMessage<'_>, seq: u64) -> Result<OutboundOpaqueMessage, Error> {
+        let total_len = self.encrypted_payload_len(msg.payload.len());
+        let mut payload = PrefixedPayload::with_capacity(total_len);
+        payload.extend_from_chunks(&msg.payload);
+        payload.extend_from_slice(&msg.typ.to_array());
+        let nonce = Nonce::new(&self.iv, seq);
+        let aad = make_tls13_aad(total_len);
+        let tag = self.gcm.seal(&nonce.0, &aad, payload.as_mut()).map_err(|_| Error::EncryptError)?;
+        payload.extend_from_slice(&tag);
+        Ok(OutboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, payload))
+    }
+
+    fn encrypted_payload_len(&self, payload_len: usize) -> usize {
+        payload_len + 1 + TAG_LEN
+    }
+}
+
+impl MessageDecrypter for RecordDecrypter {
+    fn decrypt<'a>(&mut self, mut msg: InboundOpaqueMessage<'a>, seq: u64) -> Result<InboundPlainMessage<'a>, Error> {
+        let payload = &mut msg.payload;
+        let Some(plain_len) = payload.len().checked_sub(TAG_LEN) else {
+            return Err(Error::DecryptError);
+        };
+        let nonce = Nonce::new(&self.iv, seq);
+        let aad = make_tls13_aad(payload.len());
+        {
+            let (body, tag) = payload.split_at_mut(plain_len);
+            self.gcm.open(&nonce.0, &aad, body, tag).map_err(|_| Error::DecryptError)?;
+        }
+        payload.truncate(plain_len);
+        msg.into_tls13_unpadded_message()
+    }
+}
+
+impl Tls13AeadAlgorithm for MbedTls13Aead {
+    fn encrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageEncrypter> {
+        Box::new(RecordEncrypter { gcm: Gcm::new(key.as_ref()), iv })
+    }
+
+    fn decrypter(&self, key: AeadKey, iv: Iv) -> Box<dyn MessageDecrypter> {
+        Box::new(RecordDecrypter { gcm: Gcm::new(key.as_ref()), iv })
+    }
+
+    fn key_len(&self) -> usize {
+        16
+    }
+
+    fn extract_keys(&self, key: AeadKey, iv: Iv) -> Result<ConnectionTrafficSecrets, UnsupportedOperationError> {
+        Ok(ConnectionTrafficSecrets::Aes128Gcm { key, iv })
+    }
+}
+
+static MBED_TLS13: MbedTls13Aead = MbedTls13Aead;
+
 fn ring_aes128() -> &'static Tls13CipherSuite {
     match rustls::crypto::ring::cipher_suite::TLS13_AES_128_GCM_SHA256 {
         SupportedCipherSuite::Tls13(s) => s,
@@ -246,7 +332,7 @@ fn hw_suite() -> &'static Tls13CipherSuite {
             confidentiality_limit: ring.common.confidentiality_limit,
         },
         hkdf_provider: ring.hkdf_provider,
-        aead_alg: ring.aead_alg,
+        aead_alg: &MBED_TLS13,
         quic: Some(&MBED_AES128),
     }))
 }
@@ -295,6 +381,41 @@ pub fn self_test() -> Result<(), &'static str> {
     if fa != fb || pa != pb {
         return Err("header protection differs");
     }
+    record_self_test()
+}
+
+/// A TLS 1.3 record sealed by ring opens with the hardware path and the reverse, at a QUIC-sized
+/// and a full-sized record.
+fn record_self_test() -> Result<(), &'static str> {
+    let suite = ring_aes128();
+    let ring = suite.aead_alg;
+    // A 16-byte traffic key the way a handshake makes one (`AeadKey::from` is 32 bytes).
+    let expander = suite.hkdf_provider.extract_from_secret(None, b"record self-test");
+    let key = || rustls::internal::derive_traffic_key(&*expander, ring);
+    let iv = || rustls::internal::derive_traffic_iv(&*expander);
+    for len in [1200usize, 16 * 1024] {
+        let plain: Vec<u8> = (0..len).map(|i| (i * 7) as u8).collect();
+        for (enc, dec) in [
+            (ring.encrypter(key(), iv()), MBED_TLS13.decrypter(key(), iv())),
+            (MBED_TLS13.encrypter(key(), iv()), ring.decrypter(key(), iv())),
+        ] {
+            let (mut enc, mut dec) = (enc, dec);
+            let msg = OutboundPlainMessage {
+                typ: ContentType::ApplicationData,
+                version: ProtocolVersion::TLSv1_2,
+                payload: OutboundChunks::Single(&plain),
+            };
+            let sealed = enc.encrypt(msg, 9).map_err(|_| "record seal")?;
+            let mut wire = sealed.encode();
+            let body = &mut wire[5..];
+            let opened = dec
+                .decrypt(InboundOpaqueMessage::new(ContentType::ApplicationData, ProtocolVersion::TLSv1_2, body), 9)
+                .map_err(|_| "record open")?;
+            if opened.payload != &plain[..] || opened.typ != ContentType::ApplicationData {
+                return Err("record round trip differs");
+            }
+        }
+    }
     Ok(())
 }
 
@@ -302,11 +423,11 @@ pub fn self_test() -> Result<(), &'static str> {
 pub fn provider() -> Arc<CryptoProvider> {
     let suite = match self_test() {
         Ok(()) => {
-            println!("QUIC packet protection: mbedTLS AES-128-GCM (hardware AES).");
+            println!("QUIC packets and TLS records: ESP-IDF AES-128-GCM (hardware AES).");
             hw_suite()
         }
         Err(why) => {
-            println!("QUIC packet protection: ring AES-128-GCM (mbedTLS self-test failed: {why}).");
+            println!("QUIC packets and TLS records: ring AES-128-GCM (hardware self-test failed: {why}).");
             ring_aes128()
         }
     };
