@@ -12,6 +12,8 @@
 !repeater/protocol/
 !repeater/server/Cargo.toml
 !repeater/server/src/
+# Declared `[[example]]`s must exist for Cargo to read the manifest, though they are never built.
+!repeater/server/examples/
 !modules/iroh-location/rust/
 !modules/iroh-location/rust-wasm/
 !repeater/host/Cargo.toml
