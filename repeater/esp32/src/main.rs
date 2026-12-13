@@ -34,10 +34,11 @@ use esp_idf_svc::sntp::{EspSntp, SyncStatus};
 use esp_idf_svc::sys;
 use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configuration, EspWifi};
 use iroh::SecretKey;
-use trail_stash::node::{default_delivery, default_waker, StashNode, Storage};
+use trail_stash::node::{ConnAdmission, default_delivery, default_waker, StashNode, Storage};
 
 mod dns;
 mod hwcrypto;
+mod tls_cache;
 mod psram_sync;
 mod telemetry;
 
@@ -56,9 +57,20 @@ const RUNTIME_STACK: usize = 192 * 1024;
 const DISK_STACK: usize = 12 * 1024;
 const HEAP_REPORT_EVERY: Duration = Duration::from_secs(60);
 /// New connections are refused while less PSRAM than this is free, or no block this large is
-/// (`admit`). A sync's working set is a few hundred KiB, and an allocation that fails aborts.
+/// (`admit`). A sync's working set is a few hundred KiB, and an allocation that fails aborts. A
+/// handshake not yet started must leave more room than one already paid for.
+const ADMIT_MIN_FREE_INCOMING: usize = 2048 * 1024;
 const ADMIT_MIN_FREE: usize = 1536 * 1024;
 const ADMIT_MIN_BLOCK: usize = 128 * 1024;
+/// Connections held at once, both ways.
+const MAX_CONNECTIONS: usize = 48;
+/// New incoming handshakes per second, and the burst allowed above it. A handshake is ~100 ms of
+/// this core's crypto (X25519 31 ms twice, Ed25519 17 + 25 ms); past the rate the runtime
+/// fell seconds behind, peers abandoned handshakes half done and retried, and each abandoned
+/// one held noq connection ids until its timeout: 8 MiB were gone in two minutes with fewer
+/// than ten connections ever open.
+const HANDSHAKES_PER_SEC: f32 = 3.0;
+const HANDSHAKE_BURST: f32 = 6.0;
 
 /// Connections refused by `admit` since boot.
 static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
@@ -92,7 +104,7 @@ fn start() -> Result<()> {
     // Threads that name no size get CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (sdkconfig.defaults),
     // not this cfg's: std passes a pthread attr, and the attr's default wins. Not RUST_MIN_STACK
     // either: `set_var` with other threads running can free environment strings under a reader.
-    pthread_cfg(c"repeater", true);
+    pthread_cfg_on(c"repeater", true, Some(1));
     let (start_tx, start_rx) = std::sync::mpsc::channel::<StartArgs>();
     spawn_runtime(start_rx)?;
 
@@ -161,8 +173,17 @@ fn start() -> Result<()> {
 /// threads THEY spawn): the per-task CPU line can then tell them apart, where every Rust thread
 /// is otherwise "pthread".
 fn pthread_cfg(name: &'static std::ffi::CStr, psram: bool) {
+    pthread_cfg_on(name, psram, None)
+}
+
+/// [`pthread_cfg`], pinned to `core` when given. The runtime is pinned to core 1, away from
+/// Wi-Fi and lwIP on core 0, and so that one core's samples are the runtime's (`prof`).
+fn pthread_cfg_on(name: &'static std::ffi::CStr, psram: bool, core: Option<i32>) {
     unsafe {
         let mut cfg = sys::esp_pthread_get_default_config();
+        if let Some(core) = core {
+            cfg.pin_to_core = core;
+        }
         if psram {
             cfg.stack_alloc_caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
         }
@@ -239,6 +260,7 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
     StashNode::set_dns_resolver(dns::resolver());
     StashNode::set_admission(admit);
     StashNode::set_crypto_provider(hwcrypto::provider());
+    StashNode::set_ca_tls_config(tls_cache::ca_tls_config());
     tokio::spawn(async {
         loop {
             let t = tokio::time::Instant::now();
@@ -406,6 +428,14 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
             "status" => status(),
             // Its own thread: ring's C needs more stack than this console task's 16 KiB (an
             // overflow here trashed the heap's free list and Wi-Fi faulted on its next malloc).
+            // Samples what core 1 (the runtime) is executing; see `profile`.
+            "prof" => {
+                let secs = arg.trim().parse().unwrap_or(30);
+                pthread_cfg_on(c"prof", false, Some(0));
+                let _ = std::thread::Builder::new()
+                    .stack_size(4 * 1024)
+                    .spawn(move || profile(secs));
+            }
             "bench" => {
                 let which = arg.to_string();
                 let _ = std::thread::Builder::new()
@@ -701,16 +731,58 @@ fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
 }
 
 /// Whether the node may take on another connection: enough PSRAM, in a big enough piece.
-fn admit() -> bool {
+fn admit(at: ConnAdmission, live: usize) -> bool {
     let caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
-    let ok = unsafe {
-        sys::heap_caps_get_free_size(caps) >= ADMIT_MIN_FREE
-            && sys::heap_caps_get_largest_free_block(caps) >= ADMIT_MIN_BLOCK
-    };
+    let (free, block) =
+        unsafe { (sys::heap_caps_get_free_size(caps), sys::heap_caps_get_largest_free_block(caps)) };
+    let floor = if at == ConnAdmission::Incoming { ADMIT_MIN_FREE_INCOMING } else { ADMIT_MIN_FREE };
+    let ok = live < MAX_CONNECTIONS
+        && free >= floor
+        && block >= ADMIT_MIN_BLOCK
+        && (at != ConnAdmission::Incoming || take_handshake_token());
     if !ok {
         REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     ok
+}
+
+/// The handshake token bucket (`HANDSHAKES_PER_SEC`, `HANDSHAKE_BURST`).
+fn take_handshake_token() -> bool {
+    static BUCKET: std::sync::Mutex<Option<(f32, std::time::Instant)>> = std::sync::Mutex::new(None);
+    let mut b = BUCKET.lock().unwrap();
+    let now = std::time::Instant::now();
+    let (tokens, at) = b.get_or_insert((HANDSHAKE_BURST, now));
+    *tokens = (*tokens + now.duration_since(*at).as_secs_f32() * HANDSHAKES_PER_SEC).min(HANDSHAKE_BURST);
+    *at = now;
+    if *tokens >= 1.0 {
+        *tokens -= 1.0;
+        true
+    } else {
+        false
+    }
+}
+
+/// A sampling profile of core 1: five times a second, a cross-core interrupt makes it print the
+/// backtrace of whatever it is running (`esp_backtrace_print`, the task watchdog's own path), for
+/// `secs` seconds. The console runs at 921600 baud meanwhile so a sample costs core 1 ~25 ms,
+/// not 200; "prof: start"/"prof: end" bracket it, and the host symbolizes the addresses.
+fn profile(secs: u64) {
+    extern "C" {
+        fn esp_crosscore_int_send_print_backtrace(core_id: i32);
+    }
+    println!("prof: {secs} s at 921600 baud");
+    std::thread::sleep(Duration::from_millis(100));
+    unsafe { sys::uart_set_baudrate(0, 921_600) };
+    std::thread::sleep(Duration::from_millis(500));
+    println!("prof: start");
+    let end = std::time::Instant::now() + Duration::from_secs(secs);
+    while std::time::Instant::now() < end {
+        unsafe { esp_crosscore_int_send_print_backtrace(1) };
+        std::thread::sleep(Duration::from_millis(200));
+    }
+    println!("prof: end");
+    std::thread::sleep(Duration::from_millis(200));
+    unsafe { sys::uart_set_baudrate(0, 115_200) };
 }
 
 /// CPU share of every FreeRTOS task since the last call, busiest first, as "name pct%" pairs.
@@ -764,13 +836,16 @@ fn heap_line() {
     };
     let up = unsafe { sys::esp_timer_get_time() } / 1_000_000;
     println!(
-        "[{up}s] internal {} KiB, psram {} KiB (min {}), {} mutexes, lag {} ms, {} refused",
+        "[{up}s] internal {} KiB, psram {} KiB (min {}), {} mutexes, lag {} ms, {} conns, {} refused, tls {}+{} cached",
         internal / 1024,
         psram / 1024,
         psram_min / 1024,
         psram_sync::stats().0,
         MAX_LAG_MS.swap(0, std::sync::atomic::Ordering::Relaxed),
+        StashNode::live_connections(),
         REFUSED.load(std::sync::atomic::Ordering::Relaxed),
+        tls_cache::MISSES.load(std::sync::atomic::Ordering::Relaxed),
+        tls_cache::HITS.load(std::sync::atomic::Ordering::Relaxed),
     );
     println!("[{up}s] cpu: {}", task_cpu());
 }
@@ -808,6 +883,7 @@ fn report_heap(when: &str) -> Vec<serde_json::Value> {
         telemetry::kv("stack.unused", stack_left),
         telemetry::kv("sync.psram_mutexes", mutexes),
         telemetry::kv("sync.mutex_fallbacks", mutex_fallbacks),
+        telemetry::kv("conn.live", StashNode::live_connections()),
         telemetry::kv("conn.refused", REFUSED.load(std::sync::atomic::Ordering::Relaxed)),
     ]
 }

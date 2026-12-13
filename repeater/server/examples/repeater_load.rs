@@ -1,5 +1,5 @@
 //! Load for a repeater you can watch: `cargo run -p trail-stash --features live --release
-//! --example repeater_load -- <endpoint-id> [clients] [docs-per-client] [seconds]`.
+//! --example repeater_load -- <endpoint-id> [clients] [docs-per-client] [seconds] [rejoin-secs]`.
 //!
 //! Each client is its own iroh endpoint with an in-memory iroh-docs, the way a phone is. It makes
 //! `docs-per-client` documents and keeps live sync with the repeater running on all of them,
@@ -23,10 +23,12 @@ use iroh_gossip::net::Gossip;
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let target = EndpointId::from_str(&args.next().ok_or_else(|| anyhow!("usage: <endpoint-id> [clients] [docs] [seconds]"))?)?;
+    let target = EndpointId::from_str(&args.next().ok_or_else(|| anyhow!("usage: <endpoint-id> [clients] [docs] [seconds] [rejoin-secs]"))?)?;
     let clients: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(10);
     let docs_per: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(3);
     let secs: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(120);
+    // Seconds between one client's rejoins; each client adds 0-4 so they do not march in step.
+    let every: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(3);
 
     let rejoins = Arc::new(AtomicU64::new(0));
     let failures = Arc::new(AtomicU64::new(0));
@@ -36,7 +38,7 @@ async fn main() -> Result<()> {
         let rejoins = rejoins.clone();
         let failures = failures.clone();
         tasks.push(tokio::spawn(async move {
-            if let Err(e) = client(c, target, docs_per, secs, rejoins, failures.clone()).await {
+            if let Err(e) = client(c, target, docs_per, secs, every, rejoins, failures.clone()).await {
                 failures.fetch_add(1, Ordering::Relaxed);
                 eprintln!("client {c}: {e:#}");
             }
@@ -77,6 +79,7 @@ async fn client(
     target: EndpointId,
     docs_per: usize,
     secs: u64,
+    every: u64,
     rejoins: Arc<AtomicU64>,
     failures: Arc<AtomicU64>,
 ) -> Result<()> {
@@ -104,7 +107,7 @@ async fn client(
     let deadline = Instant::now() + Duration::from_secs(secs);
     let mut turn = 0usize;
     while Instant::now() < deadline {
-        tokio::time::sleep(Duration::from_secs(3 + (index % 5) as u64)).await;
+        tokio::time::sleep(Duration::from_secs(every + (index % 5) as u64)).await;
         let doc = &open[turn % open.len()];
         turn += 1;
         if doc.leave().await.is_err() || doc.start_sync(vec![peer.clone()]).await.is_err() {

@@ -37,6 +37,7 @@ serde_json = "1"
 # getrandom, whose ESP-IDF backend is `esp_fill_random`. "Less safe" because that is only truly
 # random while the radio is on (Wi-Fi is, before the node starts: see main.rs).
 rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
 ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
 
 [build-dependencies]

@@ -162,10 +162,34 @@ pub enum PutOutcome {
 }
 
 /// See [`StashNode::set_admission`].
-static ADMISSION: std::sync::OnceLock<Arc<dyn Fn() -> bool + Send + Sync>> =
+static ADMISSION: std::sync::OnceLock<Arc<dyn Fn(ConnAdmission, usize) -> bool + Send + Sync>> =
     std::sync::OnceLock::new();
 
-/// Refuses connections, both ways, while [`StashNode::set_admission`]'s check says no.
+/// Where [`StashNode::set_admission`]'s check is being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnAdmission {
+    /// A peer's first packet, before any handshake work: refusing here costs one Initial close,
+    /// and nothing the handshake would have allocated (connection ids, TLS state) is ever made.
+    Incoming,
+    /// One of our own dials, before it starts.
+    Dial,
+    /// A connection either way whose handshake just finished: the last chance to refuse it
+    /// before a protocol handler holds it.
+    Handshaken,
+}
+
+/// Connections this process's nodes hold that passed the handshake and have not closed, counted
+/// by [`AdmissionHook`] (so only while an admission check is set). See
+/// [`StashNode::live_connections`].
+static LIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+fn admitted(at: ConnAdmission) -> bool {
+    let live = LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    ADMISSION.get().is_none_or(|admit| admit(at, live))
+}
+
+/// Refuses connections, both ways, while [`StashNode::set_admission`]'s check says no, and counts
+/// the ones it lets through until they close.
 #[derive(Debug)]
 struct AdmissionHook;
 
@@ -176,7 +200,7 @@ impl iroh::endpoint::EndpointHooks for AdmissionHook {
         _alpn: &'a [u8],
     ) -> impl std::future::Future<Output = iroh::endpoint::BeforeConnectOutcome> + Send + 'a {
         async {
-            if ADMISSION.get().is_none_or(|admit| admit()) {
+            if admitted(ConnAdmission::Dial) {
                 iroh::endpoint::BeforeConnectOutcome::Accept
             } else {
                 iroh::endpoint::BeforeConnectOutcome::Reject
@@ -186,17 +210,25 @@ impl iroh::endpoint::EndpointHooks for AdmissionHook {
 
     fn after_handshake<'a>(
         &'a self,
-        _conn: &'a iroh::endpoint::Connection,
+        conn: &'a iroh::endpoint::Connection,
     ) -> impl std::future::Future<Output = iroh::endpoint::AfterHandshakeOutcome> + Send + 'a {
-        async {
-            if ADMISSION.get().is_none_or(|admit| admit()) {
-                iroh::endpoint::AfterHandshakeOutcome::Accept
-            } else {
-                iroh::endpoint::AfterHandshakeOutcome::Reject {
+        async move {
+            if !admitted(ConnAdmission::Handshaken) {
+                return iroh::endpoint::AfterHandshakeOutcome::Reject {
                     error_code: iroh::endpoint::VarInt::from_u32(ADMISSION_REFUSED),
                     reason: b"busy".to_vec(),
-                }
+                };
             }
+            // Registered while the hook's caller still holds the connection, so `closed`
+            // is guaranteed to resolve (iroh's `WeakConnectionHandle::closed`); the weak
+            // handle does not keep it open.
+            let closed = conn.weak_handle().closed();
+            LIVE_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            tokio::spawn(async move {
+                let _ = closed.await;
+                LIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+            });
+            iroh::endpoint::AfterHandshakeOutcome::Accept
         }
     }
 }
@@ -207,6 +239,9 @@ pub const ADMISSION_REFUSED: u32 = 0x5c_b5;
 /// See [`StashNode::set_crypto_provider`].
 static CRYPTO_PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
     std::sync::OnceLock::new();
+
+/// See [`StashNode::set_ca_tls_config`].
+static CA_TLS_CONFIG: std::sync::OnceLock<iroh::tls::CaTlsConfig> = std::sync::OnceLock::new();
 
 /// See [`StashNode::set_dns_resolver`].
 static DNS_RESOLVER: std::sync::OnceLock<iroh::dns::DnsResolver> = std::sync::OnceLock::new();
@@ -362,14 +397,20 @@ impl StashNode {
         let _ = DNS_RESOLVER.set(resolver);
     }
 
-    /// Before every connection this process's nodes make or accept (after the handshake, for an
-    /// incoming one), ask `admit`; a `false` refuses it. The ESP32 repeater says no while its
-    /// PSRAM is short: under ten clients' worth of syncs it ran out of all 8 MiB in a minute and
-    /// aborted, where a refused phone simply retries later or goes to another carrier. Set before
-    /// the node is built. First call wins; elsewhere nothing is set and every connection is
-    /// admitted.
-    pub fn set_admission(admit: impl Fn() -> bool + Send + Sync + 'static) {
+    /// Before every connection this process's nodes make or accept, ask `admit` where it is
+    /// being asked ([`ConnAdmission`]) and how many connections are already live; a `false` refuses
+    /// it. An incoming one is asked twice: on its first packet, and after its handshake. The ESP32 repeater says no past a connection cap and while its PSRAM is short: under
+    /// ten clients' worth of syncs it ran out of all 8 MiB in a minute and aborted, where a
+    /// refused phone simply retries later or goes to another carrier. Set before the node is
+    /// built. First call wins; elsewhere nothing is set and every connection is admitted.
+    pub fn set_admission(admit: impl Fn(ConnAdmission, usize) -> bool + Send + Sync + 'static) {
         let _ = ADMISSION.set(Arc::new(admit));
+    }
+
+    /// Connections past the handshake and not yet closed, across this process's nodes. Counted
+    /// only while [`Self::set_admission`] is set; 0 otherwise.
+    pub fn live_connections() -> usize {
+        LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed)
     }
 
     /// Build every node's endpoint over `provider` instead of iroh's default. The ESP32 repeater
@@ -377,6 +418,14 @@ impl StashNode {
     /// ChaCha20-Poly1305 corrupts the heap there. First call wins; elsewhere iroh's default.
     pub fn set_crypto_provider(provider: Arc<rustls::crypto::CryptoProvider>) {
         let _ = CRYPTO_PROVIDER.set(provider);
+    }
+
+    /// Verify relay (and other HTTPS) certificates with `config` instead of iroh's embedded
+    /// webpki roots. The ESP32 repeater passes one that remembers chains it already verified:
+    /// relay reconnects otherwise redo the chain's P-384 signatures, a third of that core's CPU.
+    /// First call wins; elsewhere iroh's default.
+    pub fn set_ca_tls_config(config: iroh::tls::CaTlsConfig) {
+        let _ = CA_TLS_CONFIG.set(config);
     }
 
     /// [`Self::spawn_with`] with independently authenticated relay entries. `None` preserves
@@ -397,6 +446,9 @@ impl StashNode {
         }
         if let Some(resolver) = DNS_RESOLVER.get() {
             endpoint_builder = endpoint_builder.dns_resolver(resolver.clone());
+        }
+        if let Some(config) = CA_TLS_CONFIG.get() {
+            endpoint_builder = endpoint_builder.ca_tls_config(config.clone());
         }
         if let Some(provider) = CRYPTO_PROVIDER.get() {
             endpoint_builder = endpoint_builder.crypto_provider(provider.clone());
@@ -500,6 +552,15 @@ impl StashNode {
             .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(iroh_blobs::ALPN, BlobsProtocol::new(&blobs, None))
             .accept(iroh_docs::ALPN, docs.clone());
+        if ADMISSION.get().is_some() {
+            router = router.incoming_filter(Arc::new(|_| {
+                if admitted(ConnAdmission::Incoming) {
+                    iroh::protocol::IncomingFilterOutcome::Accept
+                } else {
+                    iroh::protocol::IncomingFilterOutcome::Reject
+                }
+            }));
+        }
         if let Some(repeater) = &repeater {
             router = router.accept(
                 streetcryptid_repeater::wire::ALPN,
