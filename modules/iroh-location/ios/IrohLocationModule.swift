@@ -1063,6 +1063,30 @@ public final class IrohLocationModule: Module {
       }
     }
 
+    // Setting a repeater board up over Bluetooth: a CoreBluetooth scan finds it, the Rust
+    // `RepeaterSetupSession` speaks to it. The logic is in RepeaterSetup.swift; none needs a node.
+    AsyncFunction("repeaterSetupSupported") { () async -> Bool in
+      await RepeaterSetup.supported()
+    }
+    AsyncFunction("repeaterSetupPick") { () async throws -> [String: Any]? in
+      try await RepeaterSetup.pick()
+    }
+    AsyncFunction("repeaterSetupConnect") { (accessoryId: String) async throws -> [String: Any] in
+      try await RepeaterSetup.connect(accessoryId: accessoryId)
+    }
+    AsyncFunction("repeaterSetupScan") { () async throws -> [[String: Any]] in
+      try await RepeaterSetup.scan()
+    }
+    AsyncFunction("repeaterSetupJoin") { (ssid: String, password: String) async throws -> [String: Any] in
+      try await RepeaterSetup.join(ssid: ssid, password: password)
+    }
+    AsyncFunction("repeaterSetupClaim") { () async throws -> [String: Any] in
+      try await RepeaterSetup.claim()
+    }
+    AsyncFunction("repeaterSetupEnd") { (forget: Bool) async in
+      await RepeaterSetup.end(forget: forget)
+    }
+
     // Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") { (rosterId: String, carry: Bool) async throws -> Bool in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }

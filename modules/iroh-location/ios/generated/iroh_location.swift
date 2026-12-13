@@ -473,6 +473,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -4420,6 +4436,179 @@ public func FfiConverterTypeNodeHost_lift(_ handle: UInt64) throws -> NodeHost {
 #endif
 public func FfiConverterTypeNodeHost_lower(_ value: NodeHost) -> UInt64 {
     return FfiConverterTypeNodeHost.lower(value)
+}
+
+
+
+
+
+
+/**
+ * One setup conversation with one board.
+ */
+public protocol RepeaterSetupSessionProtocol: AnyObject, Sendable {
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+    func feed(chunk: Data) throws  -> RepeaterSetupReply?
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+    func hello() throws  -> [Data]
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+    func seal(request: RepeaterSetupRequest) throws  -> [Data]
+    
+}
+/**
+ * One setup conversation with one board.
+ */
+open class RepeaterSetupSession: RepeaterSetupSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_iroh_location_fn_clone_repeatersetupsession(self.handle, $0) }
+    }
+    /**
+     * `max_chunk` is the largest write the link takes: the ATT MTU minus 3.
+     */
+public convenience init(maxChunk: UInt32) {
+    let handle =
+        try! rustCall() {
+    uniffi_iroh_location_fn_constructor_repeatersetupsession_new(
+        FfiConverterUInt32.lower(maxChunk),$0
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_iroh_location_fn_free_repeatersetupsession(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+open func feed(chunk: Data)throws  -> RepeaterSetupReply?  {
+    return try  FfiConverterOptionTypeRepeaterSetupReply.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_feed(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(chunk),$0
+    )
+})
+}
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+open func hello()throws  -> [Data]  {
+    return try  FfiConverterSequenceData.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_hello(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+open func seal(request: RepeaterSetupRequest)throws  -> [Data]  {
+    return try  FfiConverterSequenceData.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeRepeaterSetupRequest_lower(request),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = RepeaterSetupSession
+
+    public static func lift(_ handle: UInt64) throws -> RepeaterSetupSession {
+        return RepeaterSetupSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: RepeaterSetupSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: RepeaterSetupSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupSession_lift(_ handle: UInt64) throws -> RepeaterSetupSession {
+    return try FfiConverterTypeRepeaterSetupSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupSession_lower(_ value: RepeaterSetupSession) -> UInt64 {
+    return FfiConverterTypeRepeaterSetupSession.lower(value)
 }
 
 
@@ -8495,6 +8684,141 @@ public func FfiConverterTypeRepeaterRoster_lower(_ value: RepeaterRoster) -> Rus
 
 
 /**
+ * The GATT service and characteristics a board in setup offers, for the platform code (and
+ * the accessory picker's filter).
+ */
+public struct RepeaterSetupGatt: Equatable, Hashable {
+    public var service: String
+    /**
+     * The phone writes this (with response).
+     */
+    public var rx: String
+    /**
+     * The board notifies this.
+     */
+    public var tx: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(service: String, 
+        /**
+         * The phone writes this (with response).
+         */rx: String, 
+        /**
+         * The board notifies this.
+         */tx: String) {
+        self.service = service
+        self.rx = rx
+        self.tx = tx
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterSetupGatt: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupGatt: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupGatt {
+        return
+            try RepeaterSetupGatt(
+                service: FfiConverterString.read(from: &buf), 
+                rx: FfiConverterString.read(from: &buf), 
+                tx: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterSetupGatt, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.service, into: &buf)
+        FfiConverterString.write(value.rx, into: &buf)
+        FfiConverterString.write(value.tx, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupGatt_lift(_ buf: RustBuffer) throws -> RepeaterSetupGatt {
+    return try FfiConverterTypeRepeaterSetupGatt.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupGatt_lower(_ value: RepeaterSetupGatt) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupGatt.lower(value)
+}
+
+
+/**
+ * One network a scan found.
+ */
+public struct RepeaterSetupNetwork: Equatable, Hashable {
+    public var ssid: String
+    public var rssi: Int32
+    public var `open`: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ssid: String, rssi: Int32, `open`: Bool) {
+        self.ssid = ssid
+        self.rssi = rssi
+        self.`open` = `open`
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterSetupNetwork: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupNetwork: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupNetwork {
+        return
+            try RepeaterSetupNetwork(
+                ssid: FfiConverterString.read(from: &buf), 
+                rssi: FfiConverterInt32.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterSetupNetwork, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ssid, into: &buf)
+        FfiConverterInt32.write(value.rssi, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupNetwork_lift(_ buf: RustBuffer) throws -> RepeaterSetupNetwork {
+    return try FfiConverterTypeRepeaterSetupNetwork.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupNetwork_lower(_ value: RepeaterSetupNetwork) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupNetwork.lower(value)
+}
+
+
+/**
  * The per-session Short Authentication String challenge shown while a pair is `Verifying`.
  */
 public struct SasChallenge: Equatable, Hashable {
@@ -10098,6 +10422,257 @@ public func FfiConverterTypeReleaseOutcome_lower(_ value: ReleaseOutcome) -> Rus
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
+ * What a board answered.
+ */
+
+public enum RepeaterSetupReply: Equatable, Hashable {
+    
+    /**
+     * The keys are agreed: requests may be sent.
+     */
+    case ready
+    case info(
+        /**
+         * Lowercase hex.
+         */endpointId: String, name: String?, firmware: String, 
+        /**
+         * The network it is on, if any.
+         */wifi: String?, claimed: Bool
+    )
+    case networks(networks: [RepeaterSetupNetwork]
+    )
+    /**
+     * `address` when it joined, `error` (for a person) when it could not.
+     */
+    case joined(address: String?, error: String?
+    )
+    /**
+     * `url` once its node is up and it is unclaimed; neither while it is still starting.
+     */
+    case claim(url: String?, claimed: Bool
+    )
+    case error(message: String
+    )
+    case bye
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepeaterSetupReply: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupReply: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupReply
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupReply {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ready
+        
+        case 2: return .info(endpointId: try FfiConverterString.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf), firmware: try FfiConverterString.read(from: &buf), wifi: try FfiConverterOptionString.read(from: &buf), claimed: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .networks(networks: try FfiConverterSequenceTypeRepeaterSetupNetwork.read(from: &buf)
+        )
+        
+        case 4: return .joined(address: try FfiConverterOptionString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 5: return .claim(url: try FfiConverterOptionString.read(from: &buf), claimed: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 6: return .error(message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .bye
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepeaterSetupReply, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .info(endpointId,name,firmware,wifi,claimed):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(endpointId, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterString.write(firmware, into: &buf)
+            FfiConverterOptionString.write(wifi, into: &buf)
+            FfiConverterBool.write(claimed, into: &buf)
+            
+        
+        case let .networks(networks):
+            writeInt(&buf, Int32(3))
+            FfiConverterSequenceTypeRepeaterSetupNetwork.write(networks, into: &buf)
+            
+        
+        case let .joined(address,error):
+            writeInt(&buf, Int32(4))
+            FfiConverterOptionString.write(address, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            
+        
+        case let .claim(url,claimed):
+            writeInt(&buf, Int32(5))
+            FfiConverterOptionString.write(url, into: &buf)
+            FfiConverterBool.write(claimed, into: &buf)
+            
+        
+        case let .error(message):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .bye:
+            writeInt(&buf, Int32(7))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupReply_lift(_ buf: RustBuffer) throws -> RepeaterSetupReply {
+    return try FfiConverterTypeRepeaterSetupReply.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupReply_lower(_ value: RepeaterSetupReply) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupReply.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What the phone can ask a board in setup.
+ */
+
+public enum RepeaterSetupRequest: Equatable, Hashable {
+    
+    /**
+     * What it is and where it stands.
+     */
+    case info
+    /**
+     * The Wi-Fi networks it can see.
+     */
+    case scan
+    /**
+     * Join this network (an empty password is an open one).
+     */
+    case join(ssid: String, password: String
+    )
+    /**
+     * Its claim link, once its node is up.
+     */
+    case claim
+    /**
+     * Finished.
+     */
+    case done
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepeaterSetupRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupRequest: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupRequest
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupRequest {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .info
+        
+        case 2: return .scan
+        
+        case 3: return .join(ssid: try FfiConverterString.read(from: &buf), password: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .claim
+        
+        case 5: return .done
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepeaterSetupRequest, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .info:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .scan:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .join(ssid,password):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(ssid, into: &buf)
+            FfiConverterString.write(password, into: &buf)
+            
+        
+        case .claim:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(5))
+        
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupRequest_lift(_ buf: RustBuffer) throws -> RepeaterSetupRequest {
+    return try FfiConverterTypeRepeaterSetupRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupRequest_lower(_ value: RepeaterSetupRequest) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupRequest.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
  * The deterministic SAS role for this side, derived from the pairing transcript.
  */
 
@@ -10606,6 +11181,30 @@ fileprivate struct FfiConverterOptionTypeFixRejection: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeRepeaterSetupReply: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupReply?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepeaterSetupReply.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepeaterSetupReply.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -11056,6 +11655,31 @@ fileprivate struct FfiConverterSequenceTypeRepeaterRoster: FfiConverterRustBuffe
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRepeaterSetupNetwork: FfiConverterRustBuffer {
+    typealias SwiftType = [RepeaterSetupNetwork]
+
+    public static func write(_ value: [RepeaterSetupNetwork], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepeaterSetupNetwork.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepeaterSetupNetwork] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepeaterSetupNetwork]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepeaterSetupNetwork.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeTrailReplicaAuthor: FfiConverterRustBuffer {
     typealias SwiftType = [TrailReplicaAuthor]
 
@@ -11412,6 +12036,12 @@ public func recordProcessMemory(sample: ProcessMemorySample)  {try! rustCall() {
     )
 }
 }
+public func repeaterSetupGatt() -> RepeaterSetupGatt  {
+    return try!  FfiConverterTypeRepeaterSetupGatt_lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_repeater_setup_gatt($0
+    )
+})
+}
 /**
  * Point developer telemetry at an OTLP/HTTP collector (`http://<lan-ip>:4318`), or disable it by
  * passing an empty endpoint. Returns whether export is active — always `false` when the crate was
@@ -11565,6 +12195,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_record_process_memory() != 12906) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_repeater_setup_gatt() != 9747) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_configure_telemetry() != 42673) {
@@ -11918,6 +12551,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_nodehost_snapshot() != 21497) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_feed() != 9732) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_hello() != 61456) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_seal() != 51754) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_constructor_locationnode_from_device_secrets() != 9138) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11928,6 +12570,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_constructor_meshcapsulestore_new() != 52560) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_constructor_repeatersetupsession_new() != 14753) {
         return InitializationResult.apiChecksumMismatch
     }
 

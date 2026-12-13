@@ -63,6 +63,8 @@ pub mod ratchet;
 pub mod recipients;
 /// Repeaters, the phone's half: rosters, claiming, enrolling, grants (docs/social/REPEATERS.md).
 pub mod repeater;
+/// The phone's half of setting a repeater board up over Bluetooth LE (module docs).
+pub mod repeater_setup;
 pub mod restart;
 pub mod seq_store;
 pub mod session_store;

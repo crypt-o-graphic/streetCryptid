@@ -90,6 +90,45 @@ export interface NativeRepeaterLiveness {
   lastContactAgeMs: number | null;
 }
 
+/** A repeater board the person picked in the system's accessory picker. */
+export interface NativeRepeaterSetupAccessory {
+  /** Opaque, for {@link IrohLocationApi.repeaterSetupConnect}. */
+  accessoryId: string;
+  name: string | null;
+}
+
+/** What a board in Bluetooth setup says about itself. Mirrors Rust's `RepeaterSetupReply::Info`. */
+export interface NativeRepeaterSetupInfo {
+  /** Its endpoint id, lowercase hex. */
+  endpointId: string;
+  name: string | null;
+  firmware: string;
+  /** The Wi-Fi network it is on, if any. */
+  wifi: string | null;
+  claimed: boolean;
+}
+
+/** One Wi-Fi network a board can see. */
+export interface NativeRepeaterSetupNetwork {
+  ssid: string;
+  /** dBm. */
+  rssi: number;
+  /** Needs no password. */
+  open: boolean;
+}
+
+/** How joining a network went: `address` when it joined, `error` (for a person) when not. */
+export interface NativeRepeaterSetupJoin {
+  address: string | null;
+  error: string | null;
+}
+
+/** A board's claim: `url` once its node is up and unclaimed; neither while still starting. */
+export interface NativeRepeaterSetupClaim {
+  url: string | null;
+  claimed: boolean;
+}
+
 /** What one {@link IrohLocationApi.pushTelemetryNow} did. Mirrors Rust's `TelemetryPush`. */
 export interface NativeTelemetryPush {
   /** An exporter is configured; `false` in a build without telemetry. */
@@ -1151,6 +1190,26 @@ export interface IrohLocationApi {
   repeaterHealth?(): Promise<NativeRepeaterHealth>;
   /** How each repeater and the stash has done for this phone lately. A local read. */
   repeaterLiveness?(): Promise<NativeRepeaterLiveness[]>;
+
+  // ── Setting a repeater board up over Bluetooth (repeater_setup.rs) ─────────────────────────
+  // iOS 18+ (AccessorySetupKit) and Android 8+ (CompanionDeviceManager). One conversation at a
+  // time; none of these needs a started node. Rejections carry a code: RepeaterSetupUnsupported,
+  // RepeaterSetupNotConnected, RepeaterSetupTimeout, RepeaterSetupDisconnected, RepeaterSetupBoard
+  // (the board's own reason, as the message) or RepeaterSetupFailed.
+  /** Whether this phone can set a board up: the OS has the accessory picker and Bluetooth is on. */
+  repeaterSetupSupported?(): Promise<boolean>;
+  /** Show the system accessory picker; `null` when the person dismissed it. */
+  repeaterSetupPick?(): Promise<NativeRepeaterSetupAccessory | null>;
+  /** Connect to a picked board, agree keys, and ask what it is. */
+  repeaterSetupConnect?(accessoryId: string): Promise<NativeRepeaterSetupInfo>;
+  /** The Wi-Fi networks the board can see, strongest first. */
+  repeaterSetupScan?(): Promise<NativeRepeaterSetupNetwork[]>;
+  /** Have the board join a network (an empty password is an open one). Takes up to a minute. */
+  repeaterSetupJoin?(ssid: string, password: string): Promise<NativeRepeaterSetupJoin>;
+  /** The board's claim link, once it is online. Poll while `url` is null and not `claimed`. */
+  repeaterSetupClaim?(): Promise<NativeRepeaterSetupClaim>;
+  /** Say goodbye and disconnect; `forget` also drops the accessory pairing. Never rejects. */
+  repeaterSetupEnd?(forget: boolean): Promise<void>;
 
   // ── Developer telemetry (dev/preview builds; see src/features/dev/telemetry in the app) ─────
   /**

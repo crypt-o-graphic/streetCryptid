@@ -737,6 +737,8 @@ external fun uniffi_iroh_location_checksum_func_record_process_footprint(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_process_memory(
 ): Int
+external fun uniffi_iroh_location_checksum_func_repeater_setup_gatt(
+): Int
 external fun uniffi_iroh_location_checksum_func_configure_telemetry(
 ): Int
 external fun uniffi_iroh_location_checksum_func_flush_telemetry(
@@ -971,6 +973,12 @@ external fun uniffi_iroh_location_checksum_method_nodehost_restart(
 ): Int
 external fun uniffi_iroh_location_checksum_method_nodehost_snapshot(
 ): Int
+external fun uniffi_iroh_location_checksum_method_repeatersetupsession_feed(
+): Int
+external fun uniffi_iroh_location_checksum_method_repeatersetupsession_hello(
+): Int
+external fun uniffi_iroh_location_checksum_method_repeatersetupsession_seal(
+): Int
 external fun uniffi_iroh_location_checksum_constructor_locationnode_from_device_secrets(
 ): Int
 external fun uniffi_iroh_location_checksum_constructor_locationnode_new(
@@ -978,6 +986,8 @@ external fun uniffi_iroh_location_checksum_constructor_locationnode_new(
 external fun uniffi_iroh_location_checksum_constructor_locationnode_new_at_dirs(
 ): Int
 external fun uniffi_iroh_location_checksum_constructor_meshcapsulestore_new(
+): Int
+external fun uniffi_iroh_location_checksum_constructor_repeatersetupsession_new(
 ): Int
 external fun ffi_iroh_location_uniffi_contract_version(
 ): Int
@@ -1257,6 +1267,18 @@ external fun uniffi_iroh_location_fn_method_nodehost_restart(`ptr`: Long,`config
 ): Long
 external fun uniffi_iroh_location_fn_method_nodehost_snapshot(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_clone_repeatersetupsession(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+external fun uniffi_iroh_location_fn_free_repeatersetupsession(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+external fun uniffi_iroh_location_fn_constructor_repeatersetupsession_new(`maxChunk`: Int,uniffi_out_err: UniffiRustCallStatus, 
+): Long
+external fun uniffi_iroh_location_fn_method_repeatersetupsession_feed(`ptr`: Long,`chunk`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_method_repeatersetupsession_hello(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_method_repeatersetupsession_seal(`ptr`: Long,`request`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_decode_mvt_bundle(`bundle`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_decode_mvt_tile(`bytes`: RustBuffer.ByValue,`z`: Int,`x`: Int,`y`: Int,uniffi_out_err: UniffiRustCallStatus, 
@@ -1301,6 +1323,8 @@ external fun uniffi_iroh_location_fn_func_record_process_footprint(`sample`: Rus
 ): Unit
 external fun uniffi_iroh_location_fn_func_record_process_memory(`sample`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+external fun uniffi_iroh_location_fn_func_repeater_setup_gatt(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_configure_telemetry(`endpoint`: RustBuffer.ByValue,`instanceId`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
 external fun uniffi_iroh_location_fn_func_flush_telemetry(
@@ -1492,6 +1516,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_record_process_memory() != 12906) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_repeater_setup_gatt() != 9747) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_configure_telemetry() != 42673) {
@@ -1845,6 +1872,15 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_method_nodehost_snapshot() != 21497) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iroh_location_checksum_method_repeatersetupsession_feed() != 9732) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_repeatersetupsession_hello() != 61456) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_repeatersetupsession_seal() != 51754) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iroh_location_checksum_constructor_locationnode_from_device_secrets() != 9138) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1855,6 +1891,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_constructor_meshcapsulestore_new() != 52560) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_constructor_repeatersetupsession_new() != 14753) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
 }
@@ -2155,6 +2194,29 @@ public object FfiConverterUInt: FfiConverter<UInt, Int> {
 
     override fun write(value: UInt, buf: ByteBuffer) {
         buf.putInt(value.toInt())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterInt: FfiConverter<Int, Int> {
+    override fun lift(value: Int): Int {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Int {
+        return buf.getInt()
+    }
+
+    override fun lower(value: Int): Int {
+        return value
+    }
+
+    override fun allocationSize(value: Int) = 4UL
+
+    override fun write(value: Int, buf: ByteBuffer) {
+        buf.putInt(value)
     }
 }
 
@@ -7172,6 +7234,324 @@ public object FfiConverterTypeNodeHost: FfiConverter<NodeHost, Long> {
 
 
 /**
+ * One setup conversation with one board.
+ */
+public interface RepeaterSetupSessionInterface {
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+    fun `feed`(`chunk`: kotlin.ByteArray): RepeaterSetupReply?
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+    fun `hello`(): List<kotlin.ByteArray>
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+    fun `seal`(`request`: RepeaterSetupRequest): List<kotlin.ByteArray>
+    
+    companion object
+}
+
+/**
+ * One setup conversation with one board.
+ */
+open class RepeaterSetupSession: Disposable, AutoCloseable, RepeaterSetupSessionInterface
+{
+
+    @Suppress("UNUSED_PARAMETER")
+    /**
+     * @suppress
+     */
+    constructor(withHandle: UniffiWithHandle, handle: Long) {
+        this.handle = handle
+        this.cleanable = UniffiLib.CLEANER.register(this, UniffiCleanAction(handle))
+    }
+
+    /**
+     * @suppress
+     *
+     * This constructor can be used to instantiate a fake object. Only used for tests. Any
+     * attempt to actually use an object constructed this way will fail as there is no
+     * connected Rust object.
+     */
+    @Suppress("UNUSED_PARAMETER")
+    constructor(noHandle: NoHandle) {
+        this.handle = 0
+        this.cleanable = null
+    }
+    /**
+     * `max_chunk` is the largest write the link takes: the ATT MTU minus 3.
+     */
+    constructor(`maxChunk`: kotlin.UInt) :
+        this(UniffiWithHandle, 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_constructor_repeatersetupsession_new(
+    
+        FfiConverterUInt.lower(`maxChunk`),_status)
+}
+    )
+
+    protected val handle: Long
+    protected val cleanable: UniffiCleaner.Cleanable?
+
+    private val wasDestroyed = AtomicBoolean(false)
+    private val callCounter = AtomicLong(1)
+
+    override fun destroy() {
+        // Only allow a single call to this method.
+        // TODO: maybe we should log a warning if called more than once?
+        if (this.wasDestroyed.compareAndSet(false, true)) {
+            // This decrement always matches the initial count of 1 given at creation time.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    @Synchronized
+    override fun close() {
+        this.destroy()
+    }
+
+    internal inline fun <R> callWithHandle(block: (handle: Long) -> R): R {
+        // Check and increment the call counter, to keep the object alive.
+        // This needs a compare-and-set retry loop in case of concurrent updates.
+        do {
+            val c = this.callCounter.get()
+            if (c == 0L) {
+                throw IllegalStateException("${this.javaClass.simpleName} object has already been destroyed")
+            }
+            if (c == Long.MAX_VALUE) {
+                throw IllegalStateException("${this.javaClass.simpleName} call counter would overflow")
+            }
+        } while (! this.callCounter.compareAndSet(c, c + 1L))
+        // Now we can safely do the method call without the handle being freed concurrently.
+        try {
+            return block(this.uniffiCloneHandle())
+        } finally {
+            // This decrement always matches the increment we performed above.
+            if (this.callCounter.decrementAndGet() == 0L) {
+                cleanable?.clean()
+            }
+        }
+    }
+
+    // Use a static inner class instead of a closure so as not to accidentally
+    // capture `this` as part of the cleanable's action.
+    private class UniffiCleanAction(private val handle: Long) : Runnable {
+        override fun run() {
+            if (handle == 0.toLong()) {
+                // Fake object created with `NoHandle`, don't try to free.
+                return;
+            }
+            uniffiRustCall { status ->
+                UniffiLib.uniffi_iroh_location_fn_free_repeatersetupsession(handle, status)
+            }
+        }
+    }
+
+    /**
+     * @suppress
+     */
+    fun uniffiCloneHandle(): Long {
+        if (handle == 0.toLong()) {
+            throw InternalException("uniffiCloneHandle() called on NoHandle object");
+        }
+        return uniffiRustCall() { status ->
+            UniffiLib.uniffi_iroh_location_fn_clone_repeatersetupsession(handle, status)
+        }
+    }
+
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+    @Throws(LocationException::class)override fun `feed`(`chunk`: kotlin.ByteArray): RepeaterSetupReply? {
+            return FfiConverterOptionalTypeRepeaterSetupReply.lift(
+    callWithHandle {
+    uniffiRustCallWithError(LocationException) { _status ->
+    UniffiLib.uniffi_iroh_location_fn_method_repeatersetupsession_feed(
+        it,
+        FfiConverterByteArray.lower(`chunk`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+    @Throws(LocationException::class)override fun `hello`(): List<kotlin.ByteArray> {
+            return FfiConverterSequenceByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(LocationException) { _status ->
+    UniffiLib.uniffi_iroh_location_fn_method_repeatersetupsession_hello(
+        it,
+        _status)
+}
+    }
+    )
+    }
+    
+
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+    @Throws(LocationException::class)override fun `seal`(`request`: RepeaterSetupRequest): List<kotlin.ByteArray> {
+            return FfiConverterSequenceByteArray.lift(
+    callWithHandle {
+    uniffiRustCallWithError(LocationException) { _status ->
+    UniffiLib.uniffi_iroh_location_fn_method_repeatersetupsession_seal(
+        it,
+        FfiConverterTypeRepeaterSetupRequest.lower(`request`),_status)
+}
+    }
+    )
+    }
+    
+
+    
+
+    
+
+
+    
+    
+    /**
+     * @suppress
+     */
+    companion object
+    
+}
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterSetupSession: FfiConverter<RepeaterSetupSession, Long> {
+    override fun lower(value: RepeaterSetupSession): Long {
+        return value.uniffiCloneHandle()
+    }
+
+    override fun lift(value: Long): RepeaterSetupSession {
+        return RepeaterSetupSession(UniffiWithHandle, value)
+    }
+
+    override fun read(buf: ByteBuffer): RepeaterSetupSession {
+        return lift(buf.getLong())
+    }
+
+    override fun allocationSize(value: RepeaterSetupSession) = 8UL
+
+    override fun write(value: RepeaterSetupSession, buf: ByteBuffer) {
+        buf.putLong(lower(value))
+    }
+}
+
+
+// This template implements a class for working with a Rust struct via a handle
+// to the live Rust struct on the other side of the FFI.
+//
+// There's some subtlety here, because we have to be careful not to operate on a Rust
+// struct after it has been dropped, and because we must expose a public API for freeing
+// theq Kotlin wrapper object in lieu of reliable finalizers. The core requirements are:
+//
+//   * Each instance holds an opaque handle to the underlying Rust struct.
+//     Method calls need to read this handle from the object's state and pass it in to
+//     the Rust FFI.
+//
+//   * When an instance is no longer needed, its handle should be passed to a
+//     special destructor function provided by the Rust FFI, which will drop the
+//     underlying Rust struct.
+//
+//   * Given an instance, calling code is expected to call the special
+//     `destroy` method in order to free it after use, either by calling it explicitly
+//     or by using a higher-level helper like the `use` method. Failing to do so risks
+//     leaking the underlying Rust struct.
+//
+//   * We can't assume that calling code will do the right thing, and must be prepared
+//     to handle Kotlin method calls executing concurrently with or even after a call to
+//     `destroy`, and to handle multiple (possibly concurrent!) calls to `destroy`.
+//
+//   * We must never allow Rust code to operate on the underlying Rust struct after
+//     the destructor has been called, and must never call the destructor more than once.
+//     Doing so may trigger memory unsafety.
+//
+//   * To mitigate many of the risks of leaking memory and use-after-free unsafety, a `Cleaner`
+//     is implemented to call the destructor when the Kotlin object becomes unreachable.
+//     This is done in a background thread. This is not a panacea, and client code should be aware that
+//      1. the thread may starve if some there are objects that have poorly performing
+//     `drop` methods or do significant work in their `drop` methods.
+//      2. the thread is shared across the whole library. This can be tuned by using `android_cleaner = true`,
+//         or `android = true` in the [`kotlin` section of the `uniffi.toml` file](https://mozilla.github.io/uniffi-rs/kotlin/configuration.html).
+//
+// If we try to implement this with mutual exclusion on access to the handle, there is the
+// possibility of a race between a method call and a concurrent call to `destroy`:
+//
+//    * Thread A starts a method call, reads the value of the handle, but is interrupted
+//      before it can pass the handle over the FFI to Rust.
+//    * Thread B calls `destroy` and frees the underlying Rust struct.
+//    * Thread A resumes, passing the already-read handle value to Rust and triggering
+//      a use-after-free.
+//
+// One possible solution would be to use a `ReadWriteLock`, with each method call taking
+// a read lock (and thus allowed to run concurrently) and the special `destroy` method
+// taking a write lock (and thus blocking on live method calls). However, we aim not to
+// generate methods with any hidden blocking semantics, and a `destroy` method that might
+// block if called incorrectly seems to meet that bar.
+//
+// So, we achieve our goals by giving each instance an associated `AtomicLong` counter to track
+// the number of in-flight method calls, and an `AtomicBoolean` flag to indicate whether `destroy`
+// has been called. These are updated according to the following rules:
+//
+//    * The initial value of the counter is 1, indicating a live object with no in-flight calls.
+//      The initial value for the flag is false.
+//
+//    * At the start of each method call, we atomically check the counter.
+//      If it is 0 then the underlying Rust struct has already been destroyed and the call is aborted.
+//      If it is nonzero them we atomically increment it by 1 and proceed with the method call.
+//
+//    * At the end of each method call, we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+//    * When `destroy` is called, we atomically flip the flag from false to true.
+//      If the flag was already true we silently fail.
+//      Otherwise we atomically decrement and check the counter.
+//      If it has reached zero then we destroy the underlying Rust struct.
+//
+// Astute readers may observe that this all sounds very similar to the way that Rust's `Arc<T>` works,
+// and indeed it is, with the addition of a flag to guard against multiple calls to `destroy`.
+//
+// The overall effect is that the underlying Rust struct is destroyed only when `destroy` has been
+// called *and* all in-flight method calls have completed, avoiding violating any of the expectations
+// of the underlying Rust code.
+//
+// This makes a cleaner a better alternative to _not_ calling `destroy()` as
+// and when the object is finished with, but the abstraction is not perfect: if the Rust object's `drop`
+// method is slow, and/or there are many objects to cleanup, and it's on a low end Android device, then the cleaner
+// thread may be starved, and the app will leak memory.
+//
+// In this case, `destroy`ing manually may be a better solution.
+//
+// The cleaner can live side by side with the manual calling of `destroy`. In the order of responsiveness, uniffi objects
+// with Rust peers are reclaimed:
+//
+// 1. By calling the `destroy` method of the object, which calls `rustObject.free()`. If that doesn't happen:
+// 2. When the object becomes unreachable, AND the Cleaner thread gets to call `rustObject.free()`. If the thread is starved then:
+// 3. The memory is reclaimed when the process terminates.
+//
+// [1] https://stackoverflow.com/questions/24376768/can-java-finalize-an-object-when-it-is-still-in-scope/24380219
+//
+
+
+/**
  * Foreign (Swift/Kotlin) callback: friends' slots changed in the local replica.
  *
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
@@ -10348,6 +10728,105 @@ public object FfiConverterTypeRepeaterRoster: FfiConverterRustBuffer<RepeaterRos
 
 
 /**
+ * The GATT service and characteristics a board in setup offers, for the platform code (and
+ * the accessory picker's filter).
+ */
+data class RepeaterSetupGatt (
+    var `service`: kotlin.String
+    , 
+    /**
+     * The phone writes this (with response).
+     */
+    var `rx`: kotlin.String
+    , 
+    /**
+     * The board notifies this.
+     */
+    var `tx`: kotlin.String
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterSetupGatt: FfiConverterRustBuffer<RepeaterSetupGatt> {
+    override fun read(buf: ByteBuffer): RepeaterSetupGatt {
+        return RepeaterSetupGatt(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RepeaterSetupGatt) = (
+            FfiConverterString.allocationSize(value.`service`) +
+            FfiConverterString.allocationSize(value.`rx`) +
+            FfiConverterString.allocationSize(value.`tx`)
+    )
+
+    override fun write(value: RepeaterSetupGatt, buf: ByteBuffer) {
+            FfiConverterString.write(value.`service`, buf)
+            FfiConverterString.write(value.`rx`, buf)
+            FfiConverterString.write(value.`tx`, buf)
+    }
+}
+
+
+
+/**
+ * One network a scan found.
+ */
+data class RepeaterSetupNetwork (
+    var `ssid`: kotlin.String
+    , 
+    var `rssi`: kotlin.Int
+    , 
+    var `open`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterSetupNetwork: FfiConverterRustBuffer<RepeaterSetupNetwork> {
+    override fun read(buf: ByteBuffer): RepeaterSetupNetwork {
+        return RepeaterSetupNetwork(
+            FfiConverterString.read(buf),
+            FfiConverterInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RepeaterSetupNetwork) = (
+            FfiConverterString.allocationSize(value.`ssid`) +
+            FfiConverterInt.allocationSize(value.`rssi`) +
+            FfiConverterBoolean.allocationSize(value.`open`)
+    )
+
+    override fun write(value: RepeaterSetupNetwork, buf: ByteBuffer) {
+            FfiConverterString.write(value.`ssid`, buf)
+            FfiConverterInt.write(value.`rssi`, buf)
+            FfiConverterBoolean.write(value.`open`, buf)
+    }
+}
+
+
+
+/**
  * The per-session Short Authentication String challenge shown while a pair is `Verifying`.
  */
 data class SasChallenge (
@@ -11368,6 +11847,368 @@ public object FfiConverterTypeReleaseOutcome: FfiConverterRustBuffer<ReleaseOutc
 
 
 /**
+ * What a board answered.
+ */
+sealed class RepeaterSetupReply {
+    
+    /**
+     * The keys are agreed: requests may be sent.
+     */
+    object Ready : RepeaterSetupReply()
+    
+    
+    data class Info(
+        /**
+         * Lowercase hex.
+         */
+        val `endpointId`: kotlin.String, 
+        val `name`: kotlin.String?, 
+        val `firmware`: kotlin.String, 
+        /**
+         * The network it is on, if any.
+         */
+        val `wifi`: kotlin.String?, 
+        val `claimed`: kotlin.Boolean) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Networks(
+        val `networks`: List<uniffi.iroh_location.RepeaterSetupNetwork>) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * `address` when it joined, `error` (for a person) when it could not.
+     */
+    data class Joined(
+        val `address`: kotlin.String?, 
+        val `error`: kotlin.String?) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * `url` once its node is up and it is unclaimed; neither while it is still starting.
+     */
+    data class Claim(
+        val `url`: kotlin.String?, 
+        val `claimed`: kotlin.Boolean) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
+    data class Error(
+        val `message`: kotlin.String) : RepeaterSetupReply()
+        
+    {
+        
+
+        companion object
+    }
+    
+    object Bye : RepeaterSetupReply()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterSetupReply : FfiConverterRustBuffer<RepeaterSetupReply>{
+    override fun read(buf: ByteBuffer): RepeaterSetupReply {
+        return when(buf.getInt()) {
+            1 -> RepeaterSetupReply.Ready
+            2 -> RepeaterSetupReply.Info(
+                FfiConverterString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            3 -> RepeaterSetupReply.Networks(
+                FfiConverterSequenceTypeRepeaterSetupNetwork.read(buf),
+                )
+            4 -> RepeaterSetupReply.Joined(
+                FfiConverterOptionalString.read(buf),
+                FfiConverterOptionalString.read(buf),
+                )
+            5 -> RepeaterSetupReply.Claim(
+                FfiConverterOptionalString.read(buf),
+                FfiConverterBoolean.read(buf),
+                )
+            6 -> RepeaterSetupReply.Error(
+                FfiConverterString.read(buf),
+                )
+            7 -> RepeaterSetupReply.Bye
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RepeaterSetupReply) = when(value) {
+        is RepeaterSetupReply.Ready -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RepeaterSetupReply.Info -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`endpointId`)
+                + FfiConverterOptionalString.allocationSize(value.`name`)
+                + FfiConverterString.allocationSize(value.`firmware`)
+                + FfiConverterOptionalString.allocationSize(value.`wifi`)
+                + FfiConverterBoolean.allocationSize(value.`claimed`)
+            )
+        }
+        is RepeaterSetupReply.Networks -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterSequenceTypeRepeaterSetupNetwork.allocationSize(value.`networks`)
+            )
+        }
+        is RepeaterSetupReply.Joined -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalString.allocationSize(value.`address`)
+                + FfiConverterOptionalString.allocationSize(value.`error`)
+            )
+        }
+        is RepeaterSetupReply.Claim -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterOptionalString.allocationSize(value.`url`)
+                + FfiConverterBoolean.allocationSize(value.`claimed`)
+            )
+        }
+        is RepeaterSetupReply.Error -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`message`)
+            )
+        }
+        is RepeaterSetupReply.Bye -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: RepeaterSetupReply, buf: ByteBuffer) {
+        when(value) {
+            is RepeaterSetupReply.Ready -> {
+                buf.putInt(1)
+                Unit
+            }
+            is RepeaterSetupReply.Info -> {
+                buf.putInt(2)
+                FfiConverterString.write(value.`endpointId`, buf)
+                FfiConverterOptionalString.write(value.`name`, buf)
+                FfiConverterString.write(value.`firmware`, buf)
+                FfiConverterOptionalString.write(value.`wifi`, buf)
+                FfiConverterBoolean.write(value.`claimed`, buf)
+                Unit
+            }
+            is RepeaterSetupReply.Networks -> {
+                buf.putInt(3)
+                FfiConverterSequenceTypeRepeaterSetupNetwork.write(value.`networks`, buf)
+                Unit
+            }
+            is RepeaterSetupReply.Joined -> {
+                buf.putInt(4)
+                FfiConverterOptionalString.write(value.`address`, buf)
+                FfiConverterOptionalString.write(value.`error`, buf)
+                Unit
+            }
+            is RepeaterSetupReply.Claim -> {
+                buf.putInt(5)
+                FfiConverterOptionalString.write(value.`url`, buf)
+                FfiConverterBoolean.write(value.`claimed`, buf)
+                Unit
+            }
+            is RepeaterSetupReply.Error -> {
+                buf.putInt(6)
+                FfiConverterString.write(value.`message`, buf)
+                Unit
+            }
+            is RepeaterSetupReply.Bye -> {
+                buf.putInt(7)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
+ * What the phone can ask a board in setup.
+ */
+sealed class RepeaterSetupRequest {
+    
+    /**
+     * What it is and where it stands.
+     */
+    object Info : RepeaterSetupRequest()
+    
+    
+    /**
+     * The Wi-Fi networks it can see.
+     */
+    object Scan : RepeaterSetupRequest()
+    
+    
+    /**
+     * Join this network (an empty password is an open one).
+     */
+    data class Join(
+        val `ssid`: kotlin.String, 
+        val `password`: kotlin.String) : RepeaterSetupRequest()
+        
+    {
+        
+
+        companion object
+    }
+    
+    /**
+     * Its claim link, once its node is up.
+     */
+    object Claim : RepeaterSetupRequest()
+    
+    
+    /**
+     * Finished.
+     */
+    object Done : RepeaterSetupRequest()
+    
+    
+
+    
+
+    
+    
+
+
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterSetupRequest : FfiConverterRustBuffer<RepeaterSetupRequest>{
+    override fun read(buf: ByteBuffer): RepeaterSetupRequest {
+        return when(buf.getInt()) {
+            1 -> RepeaterSetupRequest.Info
+            2 -> RepeaterSetupRequest.Scan
+            3 -> RepeaterSetupRequest.Join(
+                FfiConverterString.read(buf),
+                FfiConverterString.read(buf),
+                )
+            4 -> RepeaterSetupRequest.Claim
+            5 -> RepeaterSetupRequest.Done
+            else -> throw RuntimeException("invalid enum value, something is very wrong!!")
+        }
+    }
+
+    override fun allocationSize(value: RepeaterSetupRequest) = when(value) {
+        is RepeaterSetupRequest.Info -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RepeaterSetupRequest.Scan -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RepeaterSetupRequest.Join -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+                + FfiConverterString.allocationSize(value.`ssid`)
+                + FfiConverterString.allocationSize(value.`password`)
+            )
+        }
+        is RepeaterSetupRequest.Claim -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+        is RepeaterSetupRequest.Done -> {
+            // Add the size for the Int that specifies the variant plus the size needed for all fields
+            (
+                4UL
+            )
+        }
+    }
+
+    override fun write(value: RepeaterSetupRequest, buf: ByteBuffer) {
+        when(value) {
+            is RepeaterSetupRequest.Info -> {
+                buf.putInt(1)
+                Unit
+            }
+            is RepeaterSetupRequest.Scan -> {
+                buf.putInt(2)
+                Unit
+            }
+            is RepeaterSetupRequest.Join -> {
+                buf.putInt(3)
+                FfiConverterString.write(value.`ssid`, buf)
+                FfiConverterString.write(value.`password`, buf)
+                Unit
+            }
+            is RepeaterSetupRequest.Claim -> {
+                buf.putInt(4)
+                Unit
+            }
+            is RepeaterSetupRequest.Done -> {
+                buf.putInt(5)
+                Unit
+            }
+        }.let { /* this makes the `when` an expression, which ensures it is exhaustive */ }
+    }
+}
+
+
+
+
+
+/**
  * The deterministic SAS role for this side, derived from the pairing transcript.
  */
 
@@ -11990,6 +12831,38 @@ public object FfiConverterOptionalTypeFixRejection: FfiConverterRustBuffer<FixRe
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeRepeaterSetupReply: FfiConverterRustBuffer<RepeaterSetupReply?> {
+    override fun read(buf: ByteBuffer): RepeaterSetupReply? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeRepeaterSetupReply.read(buf)
+    }
+
+    override fun allocationSize(value: RepeaterSetupReply?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeRepeaterSetupReply.allocationSize(value)
+        }
+    }
+
+    override fun write(value: RepeaterSetupReply?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeRepeaterSetupReply.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>> {
     override fun read(buf: ByteBuffer): List<kotlin.UInt> {
         val len = buf.getInt()
@@ -12494,6 +13367,34 @@ public object FfiConverterSequenceTypeRepeaterRoster: FfiConverterRustBuffer<Lis
 /**
  * @suppress
  */
+public object FfiConverterSequenceTypeRepeaterSetupNetwork: FfiConverterRustBuffer<List<RepeaterSetupNetwork>> {
+    override fun read(buf: ByteBuffer): List<RepeaterSetupNetwork> {
+        val len = buf.getInt()
+        return List<RepeaterSetupNetwork>(len) {
+            FfiConverterTypeRepeaterSetupNetwork.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RepeaterSetupNetwork>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRepeaterSetupNetwork.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RepeaterSetupNetwork>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRepeaterSetupNetwork.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceTypeTrailReplicaAuthor: FfiConverterRustBuffer<List<TrailReplicaAuthor>> {
     override fun read(buf: ByteBuffer): List<TrailReplicaAuthor> {
         val len = buf.getInt()
@@ -12870,6 +13771,16 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
         FfiConverterTypeProcessMemorySample.lower(`sample`),_status)
 }
     
+    
+ fun `repeaterSetupGatt`(): RepeaterSetupGatt {
+            return FfiConverterTypeRepeaterSetupGatt.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_repeater_setup_gatt(
+    
+        _status)
+}
+    )
+    }
     
 
         /**
