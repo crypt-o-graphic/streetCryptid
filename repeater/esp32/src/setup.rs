@@ -12,7 +12,7 @@
 //! with a PSRAM stack must not), so the worker asks it through [`WifiCmd`] and waits.
 
 use std::sync::atomic::{AtomicBool, AtomicU16, Ordering};
-use std::sync::mpsc::{self, Receiver, SyncSender};
+use std::sync::mpsc::{self, Receiver, RecvTimeoutError, SyncSender};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -145,6 +145,7 @@ pub fn release_memory() {
 /// Running setup. Dropping it does nothing; call [`Setup::stop`].
 pub struct Setup {
     stopped: Arc<AtomicBool>,
+    phone: Arc<AtomicBool>,
 }
 
 fn uuid(s: &str) -> BleUuid {
@@ -178,18 +179,23 @@ impl Setup {
         // The connection being served; a second phone is refused while one is (MAX_CONNECTIONS
         // is 1, and this is the belt to that).
         let current = Arc::new(AtomicU16::new(u16::MAX));
+        let phone = Arc::new(AtomicBool::new(false));
         let (chunks_tx, chunks_rx) = mpsc::sync_channel::<Event>(32);
         {
             let chunks_tx = chunks_tx.clone();
             let current = current.clone();
+            let phone = phone.clone();
             server.on_connect(move |_server, desc| {
                 current.store(desc.conn_handle(), Ordering::Relaxed);
+                phone.store(true, Ordering::Relaxed);
                 let _ = chunks_tx.try_send(Event::Connected);
             });
         }
         {
             let chunks_tx = chunks_tx.clone();
+            let phone = phone.clone();
             server.on_disconnect(move |_desc, _reason| {
+                phone.store(false, Ordering::Relaxed);
                 let _ = chunks_tx.try_send(Event::Disconnected);
             });
         }
@@ -253,7 +259,13 @@ impl Setup {
             .name("ble-setup".into())
             .stack_size(16 * 1024)
             .spawn(move || worker.run(chunks_rx))?;
-        Ok(Self { stopped })
+        Ok(Self { stopped, phone })
+    }
+
+    /// Whether a phone is connected. The main task does not try the saved network under one: a
+    /// join takes the Wi-Fi radio for seconds, and the phone's own join would queue behind it.
+    pub fn phone_connected(&self) -> bool {
+        self.phone.load(Ordering::Relaxed)
     }
 
     /// Whether the worker has asked setup to end (a claimed board's phone said it was done).
@@ -379,17 +391,23 @@ impl Worker {
             Request::Join { ssid, password } => {
                 let (reply, answer) = mpsc::sync_channel(1);
                 let cmd = WifiCmd::Join {
-                    ssid,
+                    ssid: ssid.clone(),
                     password,
                     reply,
                 };
-                if self.wifi.send(cmd).is_err() {
-                    return Reply::Joined(Err(ALREADY_ONLINE.into()));
-                }
-                match answer.recv_timeout(Duration::from_secs(55)) {
-                    Ok(result) => Reply::Joined(result),
-                    Err(_) => Reply::Joined(Err("Joining took too long".into())),
-                }
+                // The main task drops its Wi-Fi commands, this one included, once the board is
+                // online, which can happen by another way first (the console, or the saved network
+                // answering again). Then the answer is what the board is on now.
+                let result = if self.wifi.send(cmd).is_err() {
+                    None
+                } else {
+                    match answer.recv_timeout(Duration::from_secs(55)) {
+                        Ok(result) => Some(result),
+                        Err(RecvTimeoutError::Disconnected) => None,
+                        Err(RecvTimeoutError::Timeout) => Some(Err("Joining took too long".into())),
+                    }
+                };
+                Reply::Joined(result.unwrap_or_else(|| joined_already(&ssid)))
             }
             Request::Claim => Reply::Claim(self.board.claim()),
             Request::Name { name } => Reply::Named(self.board.set_name(name)),
@@ -427,8 +445,26 @@ impl Worker {
     }
 }
 
+/// The answer to a join the main task did not take: success if the board is already on that
+/// network, so the phone carries on to the claim.
+fn joined_already(ssid: &str) -> Result<String, String> {
+    match online() {
+        Some((on, address)) if on == ssid => Ok(address),
+        Some((on, _)) => Err(format!(
+            "The repeater is already online on {on:?}. Hold its setup button for 5 seconds to change its Wi-Fi."
+        )),
+        None => Err("The repeater stopped taking Wi-Fi settings. Restart it and try again.".into()),
+    }
+}
+
 const ALREADY_ONLINE: &str =
     "The repeater is already online. Hold its setup button for 5 seconds to change its Wi-Fi.";
 
-/// The last network joined, for [`Reply::Info`].
-pub static WIFI_SSID: Mutex<Option<String>> = Mutex::new(None);
+/// The network the board is on and the address it got there, for [`Reply::Info`] and for a join
+/// whose answer the main task never gave (it got online another way first).
+pub static WIFI: Mutex<Option<(String, String)>> = Mutex::new(None);
+
+/// The network the board is on, and its address there.
+pub fn online() -> Option<(String, String)> {
+    WIFI.lock().ok().and_then(|w| w.clone())
+}

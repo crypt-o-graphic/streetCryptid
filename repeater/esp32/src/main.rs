@@ -293,7 +293,7 @@ impl setup::Board for BoardInfo {
     }
 
     fn wifi(&self) -> Option<String> {
-        setup::WIFI_SSID.lock().ok().and_then(|s| s.clone())
+        setup::online().map(|(ssid, _)| ssid)
     }
 
     fn claim(&self) -> streetcryptid_repeater::setup::ClaimState {
@@ -887,7 +887,12 @@ fn connect_wifi(
     );
     prompt("Wi-Fi network name: ");
     let mut typed_ssid: Option<String> = None;
+    // The saved network is tried again every minute in case it was only down, but not while a
+    // phone is connected (its own join would wait behind ours, and ours answering first left the
+    // phone with a failed join on a board that was online), and not for the first 10 minutes
+    // after someone asked for setup to move the board to another network.
     let mut last_retry = std::time::Instant::now();
+    let mut retry_after = Duration::from_secs(if asked { 600 } else { 60 });
     loop {
         // From the phone.
         match cmd_rx.recv_timeout(Duration::from_millis(100)) {
@@ -933,8 +938,11 @@ fn connect_wifi(
         }
         // The saved network, in case it was only down.
         if let Some((ssid, pass)) = &saved {
-            if last_retry.elapsed() > Duration::from_secs(60) {
+            if running.phone_connected() {
                 last_retry = std::time::Instant::now();
+            } else if last_retry.elapsed() > retry_after {
+                last_retry = std::time::Instant::now();
+                retry_after = Duration::from_secs(60);
                 if join(wifi, ssid, pass, 1).is_ok() {
                     return Ok(Some(running));
                 }
@@ -979,8 +987,8 @@ fn join(
                     .map(|info| info.ip.to_string())
                     .unwrap_or_default();
                 println!("On {ssid:?} as {ip}.");
-                if let Ok(mut current) = setup::WIFI_SSID.lock() {
-                    *current = Some(ssid.to_string());
+                if let Ok(mut current) = setup::WIFI.lock() {
+                    *current = Some((ssid.to_string(), ip.clone()));
                 }
                 return Ok(ip);
             }
