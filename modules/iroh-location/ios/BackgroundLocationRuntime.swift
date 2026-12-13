@@ -144,6 +144,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   /// 180 s dwell routinely cannot finish inside one. That is the process `speculativeStop` exists
   /// for. A foreground-launched one finishes the dwell on its own.
   static var launchedInBackground = false
+  /// What classified this launch (`IrohLaunchClassifier`): `location`, `no-scene`, or
+  /// `scene:<activation state>`. Reported as `launch=` on `location.runtime{event=started}`.
+  static var launchVia: String?
 
   /// Whether the app is on screen, read only where UIKit allows it. Off the main thread the caller
   /// is JS (`startNativeBackground`'s seed), which means the app is mounted — so `true`, the answer
@@ -633,7 +636,8 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     reporter.event(
       .started, reason: lastWakeReason.rawValue,
       detail: BootReport.detail(
-        background: Self.launchedInBackground, unlock: ProtectedDataGate.takeUnlockReport(),
+        background: Self.launchedInBackground, via: Self.launchVia,
+        unlock: ProtectedDataGate.takeUnlockReport(),
         armedMismatch: armedMismatch))
     ProcessFootprintSampler.sample(trigger: "started")
   }
