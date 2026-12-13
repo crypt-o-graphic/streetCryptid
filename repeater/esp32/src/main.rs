@@ -11,9 +11,12 @@
 //! `reboot`. The claim link is printed and never logged, for the reason the Docker binary gives.
 //!
 //! ## Why the runtime is shaped like this
-//! - **One current-thread tokio runtime, on a thread with an internal-RAM stack.** ESP-IDF asserts
-//!   when a task whose stack is in PSRAM writes flash, and the grant book and roster are saved from
-//!   inside async calls. The phone already runs iroh on a current-thread runtime.
+//! - **One current-thread tokio runtime, on a PSRAM stack; flash on a small internal one.** iroh's
+//!   futures are deep (125 KiB of stack measured under a phone's sync), and internal RAM is what
+//!   Wi-Fi, lwIP and FreeRTOS need. ESP-IDF asserts when a task whose stack is in PSRAM touches
+//!   flash, so the node's file calls (`trail_stash::disk`) run on the `disk` thread, which waits
+//!   for them. The phone already runs iroh on a current-thread runtime.
+//! - **std's mutexes have PSRAM semaphores** (`psram_sync`).
 //! - **eventfd is registered before tokio starts**: mio's waker on ESP-IDF is an eventfd.
 //! - **SNTP before the node**: relay TLS checks certificate validity, and claim windows are wall
 //!   clock.
@@ -33,6 +36,9 @@ use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configura
 use iroh::SecretKey;
 use trail_stash::node::{default_delivery, default_waker, StashNode, Storage};
 
+mod dns;
+mod hwcrypto;
+mod psram_sync;
 mod telemetry;
 
 /// What the runtime thread waits for: identity, name, and the collector if telemetry is on.
@@ -41,12 +47,24 @@ type StartArgs = (SecretKey, Option<String>, Option<String>);
 const MOUNT: &str = "/data";
 const STATE_DIR: &str = "/data/repeater";
 const NVS_NAMESPACE: &str = "sc";
-/// The runtime thread's stack. Internal RAM (see the module docs); iroh's handshake futures are
-/// deep, and every one of them is polled on this thread. The top-level future is boxed (`main`):
-/// held inline by `block_on` it took 87 KiB of stack before the node was even up. Even boxed, a
-/// 64 KiB stack overran once the network tasks started, into lwIP's and newlib's locks. `status` and the heap report say how much is left.
-const RUNTIME_STACK: usize = 128 * 1024;
+/// The runtime thread's stack, in PSRAM. iroh's handshake futures are deep and every one of them
+/// is polled on this thread: 125 KiB was measured in use under a phone's sync, with the top-level
+/// future already boxed (held inline by `block_on` it took 87 KiB before the node was even up).
+/// `status` and the heap report say how much is left.
+const RUNTIME_STACK: usize = 192 * 1024;
+/// The disk thread runs LittleFS calls, which need little stack, from internal RAM.
+const DISK_STACK: usize = 12 * 1024;
 const HEAP_REPORT_EVERY: Duration = Duration::from_secs(60);
+/// New connections are refused while less PSRAM than this is free, or no block this large is
+/// (`admit`). A sync's working set is a few hundred KiB, and an allocation that fails aborts.
+const ADMIT_MIN_FREE: usize = 1536 * 1024;
+const ADMIT_MIN_BLOCK: usize = 128 * 1024;
+
+/// Connections refused by `admit` since boot.
+static REFUSED: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+/// The worst lateness of a 100 ms timer on the runtime since the last heap line, in ms: how far
+/// behind its work the one runtime thread is.
+static MAX_LAG_MS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// The running node and the runtime it lives on, for the console.
 static NODE: OnceLock<(tokio::runtime::Handle, Arc<StashNode>)> = OnceLock::new();
@@ -63,11 +81,18 @@ fn main() {
 }
 
 fn start() -> Result<()> {
-    spawn_heap_watch();
     esp_idf_svc::log::EspLogger::initialize_default();
     init_tracing();
-    // First, while internal RAM is still one region: by the time Wi-Fi is up its largest free
-    // block is ~127 KiB, too small for RUNTIME_STACK. The thread waits for its identity.
+    pthread_cfg(c"disk", false);
+    spawn_disk()?;
+    // Every thread spawned from here on, and every thread THEY spawn (iroh-docs' sync actor,
+    // tokio's blocking pool, telemetry), gets a PSRAM stack. None of them touches flash: the node's
+    // file calls go to the disk thread, and NVS is written from this (internal-stack) main task.
+    //
+    // Threads that name no size get CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (sdkconfig.defaults),
+    // not this cfg's: std passes a pthread attr, and the attr's default wins. Not RUST_MIN_STACK
+    // either: `set_var` with other threads running can free environment strings under a reader.
+    pthread_cfg(c"repeater", true);
     let (start_tx, start_rx) = std::sync::mpsc::channel::<StartArgs>();
     spawn_runtime(start_rx)?;
 
@@ -110,6 +135,7 @@ fn start() -> Result<()> {
         .map_err(|_| anyhow!("the runtime thread is gone"))?;
 
     // The Wi-Fi watchdog: reconnect after a drop, and tell iroh its paths changed.
+    pthread_cfg(c"wifi-watch", true);
     std::thread::Builder::new()
         .name("wifi-watch".into())
         .stack_size(8 * 1024)
@@ -131,8 +157,41 @@ fn start() -> Result<()> {
     console_loop(nvs)
 }
 
-/// The thread the node lives on, with an internal-RAM stack (see RUNTIME_STACK). Spawned before
-/// anything else allocates, then handed its identity once Wi-Fi and the clock are ready.
+/// Names, and places the stacks of, the threads this one spawns from now on (and, inherited, the
+/// threads THEY spawn): the per-task CPU line can then tell them apart, where every Rust thread
+/// is otherwise "pthread".
+fn pthread_cfg(name: &'static std::ffi::CStr, psram: bool) {
+    unsafe {
+        let mut cfg = sys::esp_pthread_get_default_config();
+        if psram {
+            cfg.stack_alloc_caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
+        }
+        cfg.thread_name = name.as_ptr();
+        cfg.inherit_cfg = true;
+        sys::esp_pthread_set_cfg(&cfg);
+    }
+}
+
+/// The thread that runs the node's filesystem calls (`trail_stash::disk`), with an internal-RAM
+/// stack because flash may only be touched from one. Spawned before the PSRAM stack cfg is set.
+fn spawn_disk() -> Result<()> {
+    let (tx, rx) = std::sync::mpsc::channel::<trail_stash::disk::Job>();
+    std::thread::Builder::new()
+        .name("disk".into())
+        .stack_size(DISK_STACK)
+        .spawn(move || {
+            for job in rx {
+                job();
+            }
+        })?;
+    trail_stash::disk::set_runner(move |job| {
+        tx.send(job).expect("the disk thread is gone");
+    });
+    Ok(())
+}
+
+/// The thread the node lives on (PSRAM stack, see RUNTIME_STACK), handed its identity once Wi-Fi
+/// and the clock are ready.
 fn spawn_runtime(start_rx: std::sync::mpsc::Receiver<StartArgs>) -> Result<()> {
     std::thread::Builder::new()
         .name("repeater".into())
@@ -141,26 +200,24 @@ fn spawn_runtime(start_rx: std::sync::mpsc::Receiver<StartArgs>) -> Result<()> {
             let Ok((secret, name, collector)) = start_rx.recv() else {
                 return;
             };
-            // Threads created FROM this one get PSRAM stacks: there is no 32 KiB internal block
-            // left once the endpoint is bound. They are iroh-docs' sync actor (in-memory redb)
-            // and tokio's blocking pool, and neither writes flash, which is what forbids a PSRAM
-            // stack; this thread, which saves the book and roster, keeps its internal one.
-            //
-            // Their SIZE is CONFIG_PTHREAD_TASK_STACK_SIZE_DEFAULT (sdkconfig.defaults), not
-            // `stack_size` here: std passes a pthread attr, and the attr's default wins. Not
-            // RUST_MIN_STACK either: `set_var` with other threads running can free environment
-            // strings under a reader.
-            unsafe {
-                let mut cfg = sys::esp_pthread_get_default_config();
-                cfg.stack_alloc_caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
-                cfg.inherit_cfg = true;
-                sys::esp_pthread_set_cfg(&cfg);
-            }
+            // What this thread spawns: tokio's blocking pool, iroh-docs' actor, telemetry.
+            pthread_cfg(c"rt-child", true);
+            // tokio's blocking threads are kept, never retired. A build that resolved DNS with
+            // `getaddrinfo` on `spawn_blocking` hit tokio's `transition_to_running` assertion
+            // (`is_notified`) on iroh's remote-state actor ~18 s after every boot, about the
+            // default 10 s keep-alive after its first lookups. Retiring threads alone did not
+            // reproduce it on a test runtime, so this is a precaution, not a proven fix; DNS no
+            // longer uses the pool (dns.rs). 30 days because ESP-IDF turns a condvar timeout into
+            // u32 ticks (49 days at 1 kHz); four threads because each is a 128 KiB PSRAM stack.
+            // Current-thread. A two-worker runtime (both cores) faulted inside tokio's
+            // `worker::create` (LoadProhibited) before the node existed; not yet understood.
             let rt = tokio::runtime::Builder::new_current_thread()
+                .thread_keep_alive(Duration::from_secs(30 * 24 * 3600))
+                .max_blocking_threads(4)
                 .enable_all()
                 .build()
                 .expect("tokio runtime");
-            // Boxed: its state lives in PSRAM, not on this internal-RAM stack (RUNTIME_STACK).
+            // Boxed: held inline it is ~87 KiB of this thread's stack.
             if let Err(e) = rt.block_on(Box::pin(run(secret, name, collector))) {
                 println!("repeater stopped: {e:#}. Rebooting in 10 s.");
                 std::thread::sleep(Duration::from_secs(10));
@@ -179,6 +236,17 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
         _ => None,
     });
     report_heap("before node");
+    StashNode::set_dns_resolver(dns::resolver());
+    StashNode::set_admission(admit);
+    StashNode::set_crypto_provider(hwcrypto::provider());
+    tokio::spawn(async {
+        loop {
+            let t = tokio::time::Instant::now();
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            let late = t.elapsed().as_millis().saturating_sub(100) as usize;
+            MAX_LAG_MS.fetch_max(late, std::sync::atomic::Ordering::Relaxed);
+        }
+    });
     let node = StashNode::spawn_with(
         Storage::MemoryRepeater(PathBuf::from(STATE_DIR)),
         secret,
@@ -217,9 +285,10 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
     ));
     tokio::spawn(print_claim_links(node.clone()));
 
-    // Spawned from this thread, so its stack is PSRAM (it never writes flash).
     if let Some(endpoint) = collector {
+        pthread_cfg(c"otlp", true);
         telemetry::start(endpoint, trail_stash::telemetry::instance_id(&node.endpoint().id()));
+        pthread_cfg(c"rt-child", true);
         let up_ms = (unsafe { sys::esp_timer_get_time() } / 1000) as i64;
         telemetry::span(
             "repeater.boot",
@@ -236,7 +305,13 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
 
     loop {
         let window = std::time::SystemTime::now();
-        tokio::time::sleep(HEAP_REPORT_EVERY).await;
+        // A heap line on the console every 10 s (serial only, never exported): how a load test
+        // reads the curve between the minute reports.
+        for _ in 0..HEAP_REPORT_EVERY.as_secs() / 10 - 1 {
+            tokio::time::sleep(Duration::from_secs(10)).await;
+            heap_line();
+        }
+        tokio::time::sleep(Duration::from_secs(10)).await;
         let (missing, tracked) = node.content_stats();
         let mut attrs = report_heap(&format!("content {tracked} tracked, {missing} missing"));
         if telemetry::enabled() {
@@ -292,7 +367,9 @@ async fn print_claim_links(node: Arc<StashNode>) {
 /// Blocking, line-buffered stdin on the console UART (the USB serial port).
 fn console_init() {
     unsafe {
-        sys::uart_driver_install(0, 1024, 0, 0, std::ptr::null_mut(), 0);
+        // A transmit ring, so a log line costs a copy instead of the runtime thread waiting out
+        // 115200 baud (~20 ms a line; with none, every iroh warning under load stalled it).
+        sys::uart_driver_install(0, 1024, 16 * 1024, 0, std::ptr::null_mut(), 0);
         sys::esp_vfs_dev_uart_use_driver(0);
     }
 }
@@ -327,6 +404,15 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
                  reboot         restart"
             ),
             "status" => status(),
+            // Its own thread: ring's C needs more stack than this console task's 16 KiB (an
+            // overflow here trashed the heap's free list and Wi-Fi faulted on its next malloc).
+            "bench" => {
+                let which = arg.to_string();
+                let _ = std::thread::Builder::new()
+                    .stack_size(64 * 1024)
+                    .spawn(move || crypto_bench(&which))
+                    .map(|h| h.join());
+            }
             "name" => {
                 let name = arg.trim();
                 match NODE.get() {
@@ -413,6 +499,76 @@ fn console_loop(nvs: EspNvs<NvsDefault>) -> Result<()> {
         }
     }
     Ok(())
+}
+
+/// How fast ring's crypto runs on this core: what every QUIC handshake and packet costs. Checks
+/// every heap's integrity after each step, since this is also how a memory-unsafe primitive on
+/// this target would show itself.
+fn crypto_bench(which: &str) {
+    use ring::{aead, agreement, digest, rand, signature};
+    let check = |what: &str| {
+        let ok = unsafe { sys::heap_caps_check_integrity_all(true) };
+        println!("bench heap after {what}: {}", if ok { "ok" } else { "CORRUPT" });
+    };
+    check("start");
+    let rng = rand::SystemRandom::new();
+    if which.is_empty() || which == "kx" {
+    let t = std::time::Instant::now();
+    for _ in 0..10 {
+        let k = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
+        let p = k.compute_public_key().unwrap();
+        let k2 = agreement::EphemeralPrivateKey::generate(&agreement::X25519, &rng).unwrap();
+        agreement::agree_ephemeral(k2, &agreement::UnparsedPublicKey::new(&agreement::X25519, p.as_ref()), |_| ()).unwrap();
+    }
+    println!("bench x25519 keygen+agree x10 pairs: {:?} each", t.elapsed() / 10);
+    check("x25519");
+    let pkcs8 = signature::Ed25519KeyPair::generate_pkcs8(&rng).unwrap();
+    let kp = signature::Ed25519KeyPair::from_pkcs8(pkcs8.as_ref()).unwrap();
+    let t = std::time::Instant::now();
+    let mut sig = kp.sign(b"x");
+    for _ in 0..10 { sig = kp.sign(b"handshake transcript hash"); }
+    println!("bench ed25519 sign: {:?}", t.elapsed() / 10);
+    use signature::KeyPair;
+    let pk = signature::UnparsedPublicKey::new(&signature::ED25519, kp.public_key().as_ref().to_vec());
+    let t = std::time::Instant::now();
+    for _ in 0..10 { let _ = pk.verify(b"handshake transcript hash", sig.as_ref()); }
+    println!("bench ed25519 verify: {:?}", t.elapsed() / 10);
+    check("ed25519");
+    }
+    for (name, alg) in [("chacha20poly1305", &aead::CHACHA20_POLY1305), ("aes128gcm", &aead::AES_128_GCM)] {
+        if !which.is_empty() && !name.starts_with(which) {
+            continue;
+        }
+        for len in [1200usize, 16 * 1024] {
+            let mut buf = vec![0u8; len];
+            let key = aead::LessSafeKey::new(aead::UnboundKey::new(alg, &vec![7u8; alg.key_len()]).unwrap());
+            let rounds = (256 * 1024 / len).max(1) as u32;
+            let t = std::time::Instant::now();
+            for i in 0..rounds {
+                let mut n = [0u8; 12];
+                n[..4].copy_from_slice(&i.to_be_bytes());
+                let _ = key.seal_in_place_separate_tag(aead::Nonce::assume_unique_for_key(n), aead::Aad::empty(), &mut buf);
+                if i < 3 {
+                    check(&format!("{name} {len} seal #{i}"));
+                }
+            }
+            let el = t.elapsed();
+            println!("bench {name} {len} B: {:.2} MB/s", (rounds as usize * len) as f64 / 1e6 / el.as_secs_f64());
+            check(&format!("{name} {len}"));
+        }
+    }
+    for len in [1200usize, 16 * 1024] {
+        println!("bench mbedtls aes128gcm {len} B: {:.2} MB/s", hwcrypto::bench(len));
+        check(&format!("mbedtls {len}"));
+    }
+    if hwcrypto::self_test().is_ok() {
+        println!("bench mbedtls self-test: ok");
+    }
+    let buf = vec![0u8; 64 * 1024];
+    let t = std::time::Instant::now();
+    for _ in 0..4 { let _ = digest::digest(&digest::SHA256, &buf); }
+    println!("bench sha256: {:.2} MB/s", 0.25 / t.elapsed().as_secs_f64() * 1.048576);
+    check("sha256");
 }
 
 fn status() {
@@ -544,6 +700,81 @@ fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
     nvs.get_str(key, &mut buf).ok().flatten().map(str::to_string)
 }
 
+/// Whether the node may take on another connection: enough PSRAM, in a big enough piece.
+fn admit() -> bool {
+    let caps = sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT;
+    let ok = unsafe {
+        sys::heap_caps_get_free_size(caps) >= ADMIT_MIN_FREE
+            && sys::heap_caps_get_largest_free_block(caps) >= ADMIT_MIN_BLOCK
+    };
+    if !ok {
+        REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    }
+    ok
+}
+
+/// CPU share of every FreeRTOS task since the last call, busiest first, as "name pct%" pairs.
+fn task_cpu() -> String {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static LAST: Mutex<Option<(HashMap<usize, (String, u32)>, u32)>> = Mutex::new(None);
+    let n = unsafe { sys::uxTaskGetNumberOfTasks() } as usize + 4;
+    let mut tasks: Vec<sys::TaskStatus_t> = vec![unsafe { std::mem::zeroed() }; n];
+    let mut total: u32 = 0;
+    let got = unsafe { sys::uxTaskGetSystemState(tasks.as_mut_ptr(), n as u32, &mut total) } as usize;
+    let now: HashMap<usize, (String, u32)> = tasks[..got]
+        .iter()
+        .map(|t| {
+            let name = unsafe { std::ffi::CStr::from_ptr(t.pcTaskName) }
+                .to_string_lossy()
+                .into_owned();
+            (t.xHandle as usize, (name, t.ulRunTimeCounter))
+        })
+        .collect();
+    let mut last = LAST.lock().unwrap();
+    let (prev, prev_total) = last.take().unwrap_or_default();
+    // Two cores: the run-time counter advances on both, so 200% is everything.
+    let span = total.wrapping_sub(prev_total).max(1) as u64;
+    let mut shares: Vec<(String, u64)> = now
+        .iter()
+        .map(|(h, (name, v))| {
+            let before = prev.get(h).map_or(0, |p| p.1);
+            (name.clone(), v.wrapping_sub(before) as u64 * 100 / span)
+        })
+        .filter(|(_, pct)| *pct > 0)
+        .collect();
+    shares.sort_by(|a, b| b.1.cmp(&a.1));
+    *last = Some((now, total));
+    shares
+        .iter()
+        .take(8)
+        .map(|(k, p)| format!("{k} {p}%"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
+/// One console line of heap, for the 10-second curve.
+fn heap_line() {
+    let (internal, psram, psram_min) = unsafe {
+        (
+            sys::heap_caps_get_free_size(sys::MALLOC_CAP_INTERNAL),
+            sys::heap_caps_get_free_size(sys::MALLOC_CAP_SPIRAM),
+            sys::heap_caps_get_minimum_free_size(sys::MALLOC_CAP_SPIRAM),
+        )
+    };
+    let up = unsafe { sys::esp_timer_get_time() } / 1_000_000;
+    println!(
+        "[{up}s] internal {} KiB, psram {} KiB (min {}), {} mutexes, lag {} ms, {} refused",
+        internal / 1024,
+        psram / 1024,
+        psram_min / 1024,
+        psram_sync::stats().0,
+        MAX_LAG_MS.swap(0, std::sync::atomic::Ordering::Relaxed),
+        REFUSED.load(std::sync::atomic::Ordering::Relaxed),
+    );
+    println!("[{up}s] cpu: {}", task_cpu());
+}
+
 /// Logs memory and this thread's stack headroom, and returns them as OTLP attributes.
 fn report_heap(when: &str) -> Vec<serde_json::Value> {
     let (internal, internal_min, internal_block, psram, psram_min) = unsafe {
@@ -557,9 +788,10 @@ fn report_heap(when: &str) -> Vec<serde_json::Value> {
     };
     // Bytes of THIS thread's stack never touched; meaningful when called from the runtime thread.
     let stack_left = unsafe { sys::uxTaskGetStackHighWaterMark(std::ptr::null_mut()) } as usize;
+    let (mutexes, mutex_fallbacks) = psram_sync::stats();
     tracing::info!(
         "heap ({when}): internal {} KiB free (min {}, largest {}), psram {} KiB free (min {}), \
-         stack {} KiB never used",
+         stack {} KiB never used, {mutexes} mutexes in psram ({mutex_fallbacks} fell back)",
         internal / 1024,
         internal_min / 1024,
         internal_block / 1024,
@@ -574,24 +806,10 @@ fn report_heap(when: &str) -> Vec<serde_json::Value> {
         telemetry::kv("heap.psram_free", psram),
         telemetry::kv("heap.psram_min", psram_min),
         telemetry::kv("stack.unused", stack_left),
+        telemetry::kv("sync.psram_mutexes", mutexes),
+        telemetry::kv("sync.mutex_fallbacks", mutex_fallbacks),
+        telemetry::kv("conn.refused", REFUSED.load(std::sync::atomic::Ordering::Relaxed)),
     ]
-}
-
-/// Checks every heap's integrity (heap poisoning's canaries) every 50 ms and reports the first
-/// failure with how long after boot it was, so a wild write is caught near the moment it happens
-/// instead of when a FreeRTOS object it destroyed is next used.
-fn spawn_heap_watch() {
-    let _ = std::thread::Builder::new()
-        .name("heap-watch".into())
-        .stack_size(8192)
-        .spawn(|| loop {
-            std::thread::sleep(Duration::from_millis(50));
-            if !unsafe { sys::heap_caps_check_integrity_all(true) } {
-                let ms = unsafe { sys::esp_timer_get_time() } / 1000;
-                println!("HEAP CORRUPTION detected at {ms} ms after boot (details above)");
-                std::thread::sleep(Duration::from_secs(3600));
-            }
-        });
 }
 
 fn init_tracing() {

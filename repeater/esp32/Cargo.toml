@@ -30,10 +30,13 @@ tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"
 tracing = "0.1"
 tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
 qrcode = { version = "0.14", default-features = false }
+n0-error = "1"
+simple-dns = "0.12"
 serde_json = "1"
 # ring (iroh's and rustls's crypto) has no SystemRandom on ESP-IDF unless asked: this routes it to
 # getrandom, whose ESP-IDF backend is `esp_fill_random`. "Less safe" because that is only truly
 # random while the radio is on (Wi-Fi is, before the node starts: see main.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
 ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
 
 [build-dependencies]
