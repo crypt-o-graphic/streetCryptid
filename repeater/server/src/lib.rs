@@ -41,11 +41,11 @@ pub mod retention;
 pub mod subscriptions;
 pub mod waker;
 
-#[cfg(feature = "live")]
+#[cfg(feature = "node")]
 pub mod node;
-#[cfg(feature = "live")]
+#[cfg(feature = "node")]
 pub mod repeater;
 
 // `sc.*` join-key helpers always; the OTLP pipeline only with `otel` (see the module docs).
-#[cfg(feature = "live")]
+#[cfg(feature = "node")]
 pub mod telemetry;

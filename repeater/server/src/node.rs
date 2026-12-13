@@ -45,8 +45,9 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
+use bytes::Bytes;
+#[cfg(feature = "live")]
 use axum::{
-    body::Bytes,
     extract::{Path, Request, State},
     http::StatusCode,
     middleware::{self, Next},
@@ -55,17 +56,18 @@ use axum::{
     Json, Router as AxumRouter,
 };
 use iroh::{protocol::Router, Endpoint, RelayMap, RelayMode, SecretKey};
-use iroh_blobs::{
-    store::{fs::FsStore, mem::MemStore},
-    BlobsProtocol, Hash,
-};
+#[cfg(feature = "persistent")]
+use iroh_blobs::store::fs::FsStore;
+use iroh_blobs::{store::mem::MemStore, BlobsProtocol, Hash};
 use iroh_docs::{api::Doc, engine::LiveEvent, protocol::Docs, store::Query, DocTicket};
 use iroh_gossip::net::Gossip;
 use iroh_tickets::endpoint::EndpointTicket;
 use n0_future::StreamExt;
 use tokio::sync::Mutex;
 
+#[cfg(feature = "live")]
 use crate::api::{parse_namespace_hex, parse_platform, validate_register, RegisterRequest};
+#[cfg(feature = "live")]
 use crate::auth::{authorize, bearer_token};
 use crate::book::NamespaceBook;
 use crate::content::ContentIndex;
@@ -75,8 +77,11 @@ use crate::retention::{release_decisions, RetentionEntry, RetentionPolicy};
 use crate::subscriptions::{NamespaceId as NsBytes, NamespaceRegistry, PushSubscription};
 use crate::waker::{NoopWaker, Waker};
 use streetcryptid_repeater::stash_batch::{
-    decode_request, encode_response, entry_cost, BatchEntry, BatchRequest, BatchResponse,
-    PublishStatus, BATCH_CONTENT_TYPE, BATCH_PATH, MAX_RESPONSE_BYTES,
+    entry_cost, BatchEntry, BatchRequest, BatchResponse, PublishStatus, MAX_RESPONSE_BYTES,
+};
+#[cfg(feature = "live")]
+use streetcryptid_repeater::stash_batch::{
+    decode_request, encode_response, BATCH_CONTENT_TYPE, BATCH_PATH,
 };
 
 /// How often the settle loop re-checks whether pushed/downloaded bytes have landed.
@@ -163,6 +168,7 @@ pub enum Storage {
     Memory,
     /// On disk under this directory: `docs/` holds the replica, `blobs/` the ciphertext, and
     /// `namespaces.json` the [`NamespaceBook`] of every grant.
+    #[cfg(feature = "persistent")]
     Persistent(PathBuf),
     /// A repeater (streetCryptid `docs/social/REPEATERS.md` §5.1): the replica and the ciphertext
     /// in RAM, exactly as [`Storage::Memory`], and only what makes it the same repeater on disk
@@ -190,7 +196,7 @@ pub struct StashNode {
     /// keys may reference the same bytes and can be released independently.
     tracked: Mutex<HashMap<(NsBytes, Vec<u8>, Hash), TrackedEntry>>,
     arrivals: tokio::sync::broadcast::Sender<u64>,
-    arrival_count: std::sync::atomic::AtomicU64,
+    arrival_count: portable_atomic::AtomicU64,
     namespace_watchers: std::sync::Mutex<HashMap<NsBytes, tokio::task::AbortHandle>>,
     /// Every grant, on disk — `Some` only for a node with a directory. See [`crate::book`].
     book: Option<std::sync::Mutex<NamespaceBook>>,
@@ -370,6 +376,7 @@ impl StashNode {
                     .map_err(|e| anyhow!("spawn docs: {e}"))?;
                 ((*mem).clone(), docs, book, repeater)
             }
+            #[cfg(feature = "persistent")]
             Storage::Persistent(dir) => {
                 // The same stores the phones use (`modules/iroh-location/rust/src/lib.rs`). No GC
                 // config yet: the content ledger only learns what the replica holds in `restore`
@@ -428,7 +435,7 @@ impl StashNode {
             content,
             tracked: Mutex::new(HashMap::new()),
             arrivals: tokio::sync::broadcast::channel(64).0,
-            arrival_count: std::sync::atomic::AtomicU64::new(0),
+            arrival_count: portable_atomic::AtomicU64::new(0),
             namespace_watchers: std::sync::Mutex::new(HashMap::new()),
             book,
             repeater,
@@ -1753,6 +1760,7 @@ impl StashNode {
 
     /// Serve the HTTP control API until shutdown. `psk`, when set, is required as
     /// `Authorization: Bearer <psk>` on the `/v1/*` routes (anti-abuse gate; `/healthz` is open).
+    #[cfg(feature = "live")]
     pub async fn serve_control_api(self: Arc<Self>, port: u16, psk: Option<String>) -> Result<()> {
         let psk = Arc::new(psk);
         let app = AxumRouter::new()
@@ -1782,6 +1790,7 @@ impl StashNode {
     }
 }
 
+#[cfg(feature = "live")]
 /// Anti-abuse gate: require a matching pre-shared key on protected routes (no-op when unset).
 async fn psk_guard(State(psk): State<Arc<Option<String>>>, req: Request, next: Next) -> Response {
     let provided = req
@@ -1809,6 +1818,7 @@ pub fn default_waker() -> Arc<dyn Waker> {
 
 // ── HTTP handlers ────────────────────────────────────────────────────────────────────────
 
+#[cfg(feature = "live")]
 /// Liveness **and** the content-invariant readout.
 ///
 /// `content_missing` is the number the stash never used to report — replicated entries whose bytes
@@ -1824,6 +1834,7 @@ async fn healthz(State(node): State<Arc<StashNode>>) -> impl IntoResponse {
     }))
 }
 
+#[cfg(feature = "live")]
 async fn register_handler(
     State(node): State<Arc<StashNode>>,
     Json(req): Json<RegisterRequest>,
@@ -1847,6 +1858,7 @@ async fn register_handler(
     }
 }
 
+#[cfg(feature = "live")]
 async fn content_handler(
     State(node): State<Arc<StashNode>>,
     Path((id, hash)): Path<(String, String)>,
@@ -1873,6 +1885,7 @@ async fn content_handler(
     }
 }
 
+#[cfg(feature = "live")]
 async fn put_content_handler(
     State(node): State<Arc<StashNode>>,
     Path((id, hash)): Path<(String, String)>,
@@ -1905,6 +1918,7 @@ async fn put_content_handler(
     }
 }
 
+#[cfg(feature = "live")]
 async fn batch_handler(State(node): State<Arc<StashNode>>, body: Bytes) -> impl IntoResponse {
     let request = match decode_request(&body) {
         Ok(request) => request,
@@ -1919,6 +1933,7 @@ async fn batch_handler(State(node): State<Arc<StashNode>>, body: Bytes) -> impl 
         .into_response()
 }
 
+#[cfg(feature = "live")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnsubscribeRequest {
@@ -1926,6 +1941,7 @@ struct UnsubscribeRequest {
     platform: String,
 }
 
+#[cfg(feature = "live")]
 async fn unsubscribe_handler(
     State(node): State<Arc<StashNode>>,
     Path(id): Path<String>,

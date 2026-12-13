@@ -6183,6 +6183,7 @@ version = "0.3.1"
 dependencies = [
  "anyhow",
  "axum",
+ "bytes",
  "ed25519-dalek 2.2.0",
  "iroh",
  "iroh-blobs",
@@ -6194,6 +6195,7 @@ dependencies = [
  "opentelemetry-appender-tracing",
  "opentelemetry-otlp",
  "opentelemetry_sdk",
+ "portable-atomic",
  "postcard",
  "qrcode",
  "reqwest 0.13.4",
