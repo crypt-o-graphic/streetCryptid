@@ -872,7 +872,8 @@ pub async fn call(
     request: &Request,
 ) -> anyhow::Result<Response> {
     let addr = addr.into();
-    tokio::time::timeout(CALL_TIMEOUT, async {
+    let peer = *addr.id.as_bytes();
+    let answer = tokio::time::timeout(CALL_TIMEOUT, async {
         let conn = endpoint
             .connect(addr, ALPN)
             .await
@@ -893,7 +894,12 @@ pub async fn call(
         Ok(response)
     })
     .await
-    .map_err(|_| anyhow!("repeater call timed out"))?
+    .map_err(|_| anyhow!("repeater call timed out"))
+    .and_then(|answer| answer);
+    // Its card's reach rate (`carrier_stats`): a refusal answered, a dial or a read that failed
+    // did not.
+    crate::carrier_stats::attempt(&peer, answer.is_ok(), 0);
+    answer
 }
 
 fn endpoint_addr(id: &EndpointId) -> anyhow::Result<EndpointAddr> {

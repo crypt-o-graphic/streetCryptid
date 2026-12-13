@@ -1366,6 +1366,13 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func repeaterHealth() async throws  -> RepeaterHealth
     
     /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+    func repeaterLiveness() async  -> [RepeaterLiveness]
+    
+    /**
      * Every roster this phone knows, for the repeater settings.
      */
     func repeaterRosters() async throws  -> [RepeaterRoster]
@@ -3157,6 +3164,29 @@ open func repeaterHealth()async throws  -> RepeaterHealth  {
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeRepeaterHealth_lift,
             errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+open func repeaterLiveness()async  -> [RepeaterLiveness]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_repeater_liveness(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeRepeaterLiveness.lift,
+            errorHandler: nil
+            
         )
 }
     
@@ -8134,6 +8164,128 @@ public func FfiConverterTypeRepeaterHealth_lower(_ value: RepeaterHealth) -> Rus
 
 
 /**
+ * How one durable carrier (a repeater, or the stash) has done for this phone over the last
+ * seven days, for its card in the repeater settings (`carrier_stats`). Kept across restarts.
+ */
+public struct RepeaterLiveness: Equatable, Hashable {
+    /**
+     * Its endpoint id, lowercase hex.
+     */
+    public var repeaterId: String
+    /**
+     * It is the official repeater (the stash) rather than a machine in a roster.
+     */
+    public var stash: Bool
+    /**
+     * Pushes and repeater calls that dialled it and waited for an answer.
+     */
+    public var attempts: UInt32
+    /**
+     * Of those, the ones it answered: `answered / attempts` is its reach rate.
+     */
+    public var answered: UInt32
+    /**
+     * Friends' fixes it handed this phone.
+     */
+    public var fixesDelivered: UInt32
+    /**
+     * Entries of this phone's own trail it took.
+     */
+    public var entriesCarried: UInt32
+    /**
+     * Since it last exchanged anything with this phone; absent if it never has (or not for a
+     * month).
+     */
+    public var lastContactAgeMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its endpoint id, lowercase hex.
+         */repeaterId: String, 
+        /**
+         * It is the official repeater (the stash) rather than a machine in a roster.
+         */stash: Bool, 
+        /**
+         * Pushes and repeater calls that dialled it and waited for an answer.
+         */attempts: UInt32, 
+        /**
+         * Of those, the ones it answered: `answered / attempts` is its reach rate.
+         */answered: UInt32, 
+        /**
+         * Friends' fixes it handed this phone.
+         */fixesDelivered: UInt32, 
+        /**
+         * Entries of this phone's own trail it took.
+         */entriesCarried: UInt32, 
+        /**
+         * Since it last exchanged anything with this phone; absent if it never has (or not for a
+         * month).
+         */lastContactAgeMs: UInt64?) {
+        self.repeaterId = repeaterId
+        self.stash = stash
+        self.attempts = attempts
+        self.answered = answered
+        self.fixesDelivered = fixesDelivered
+        self.entriesCarried = entriesCarried
+        self.lastContactAgeMs = lastContactAgeMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterLiveness: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterLiveness: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterLiveness {
+        return
+            try RepeaterLiveness(
+                repeaterId: FfiConverterString.read(from: &buf), 
+                stash: FfiConverterBool.read(from: &buf), 
+                attempts: FfiConverterUInt32.read(from: &buf), 
+                answered: FfiConverterUInt32.read(from: &buf), 
+                fixesDelivered: FfiConverterUInt32.read(from: &buf), 
+                entriesCarried: FfiConverterUInt32.read(from: &buf), 
+                lastContactAgeMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterLiveness, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repeaterId, into: &buf)
+        FfiConverterBool.write(value.stash, into: &buf)
+        FfiConverterUInt32.write(value.attempts, into: &buf)
+        FfiConverterUInt32.write(value.answered, into: &buf)
+        FfiConverterUInt32.write(value.fixesDelivered, into: &buf)
+        FfiConverterUInt32.write(value.entriesCarried, into: &buf)
+        FfiConverterOptionUInt64.write(value.lastContactAgeMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterLiveness_lift(_ buf: RustBuffer) throws -> RepeaterLiveness {
+    return try FfiConverterTypeRepeaterLiveness.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterLiveness_lower(_ value: RepeaterLiveness) -> RustBuffer {
+    return FfiConverterTypeRepeaterLiveness.lower(value)
+}
+
+
+/**
  * One roster this phone knows, as the repeater settings show it. Ids are lowercase hex.
  */
 public struct RepeaterRoster: Equatable, Hashable {
@@ -10854,6 +11006,31 @@ fileprivate struct FfiConverterSequenceTypeRecipientKey: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRepeaterLiveness: FfiConverterRustBuffer {
+    typealias SwiftType = [RepeaterLiveness]
+
+    public static func write(_ value: [RepeaterLiveness], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepeaterLiveness.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepeaterLiveness] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepeaterLiveness]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepeaterLiveness.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRepeaterRoster: FfiConverterRustBuffer {
     typealias SwiftType = [RepeaterRoster]
 
@@ -11601,6 +11778,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_repeater_health() != 12626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_repeater_liveness() != 35435) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_repeater_rosters() != 50455) {

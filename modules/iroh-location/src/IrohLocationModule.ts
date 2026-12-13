@@ -5,6 +5,7 @@ import type {
   NativeIngestOutcome,
   NativeRepeaterClaim,
   NativeRepeaterHealth,
+  NativeRepeaterLiveness,
   NativeRepeaterRoster,
   NativeTelemetryPush,
   IrohLocationEvents,
@@ -475,6 +476,8 @@ export declare class IrohLocationNativeModule
   setRepeaterInviter?(rosterId: string, member: string, inviter: boolean): Promise<void>;
   /** What `device.health` reports about repeaters. A local read. */
   repeaterHealth?(): Promise<NativeRepeaterHealth>;
+  /** How each repeater and the stash has done for this phone lately. A local read. */
+  repeaterLiveness?(): Promise<NativeRepeaterLiveness[]>;
 
   // Optional for compatibility with installed iOS binaries built before the telemetry API.
   configureTelemetry?(endpoint: string, instanceId: string): Promise<boolean>;

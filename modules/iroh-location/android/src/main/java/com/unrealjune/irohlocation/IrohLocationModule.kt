@@ -1206,6 +1206,23 @@ class IrohLocationModule : Module() {
         )
       }
 
+    /// How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") Coroutine
+      { ->
+        val n = node ?: throw IllegalStateException("call createNode first")
+        n.repeaterLiveness().map { l ->
+          mapOf(
+            "repeaterId" to l.repeaterId,
+            "stash" to l.stash,
+            "attempts" to l.attempts.toLong(),
+            "answered" to l.answered.toLong(),
+            "fixesDelivered" to l.fixesDelivered.toLong(),
+            "entriesCarried" to l.entriesCarried.toLong(),
+            "lastContactAgeMs" to l.lastContactAgeMs?.toLong(),
+          )
+        }
+      }
+
     /// Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") Coroutine
       { rosterId: String, carry: Boolean ->

@@ -675,6 +675,15 @@ on.
     `repeaters.enrolled` / `repeaters.carriers` / `repeaters.last_contact_age_ms` on
     `device.health`. The last is per process: any answered repeater call or `peer.contact` with
     one stamps it, and it is absent after a relaunch until a repeater answers.
+  - In the app, for the person: each repeater's row in Settings → Repeaters (and each machine on
+    Your repeaters, and the official repeater) says how it has done for this phone over the last
+    seven days: `answered N of M`, `K fixes delivered`, `heard from … ago`, amber when it mostly
+    did not answer or has been quiet for a day. The core keeps it in `state_dir/carrier_stats.bin`
+    (`carrier_stats.rs`, read by `repeater_liveness`), counted at the same points as the spans
+    above: a push row for a carrier that was waited for (`unwaited` says nothing and is not
+    counted) and every repeater call are attempts, answered when it finished or replied; a
+    replica delivery from one counts one fix per author it handed over. It survives restarts,
+    unlike `last_contact_age_ms`.
   - Daemon: `repeater.request` (with `request` and `outcome`), `repeater.restore`,
     `repeater.peer_sync` and `repeater.release`.
 - **Addresses.** Only the claim link carries a repeater's ticket, and it goes through

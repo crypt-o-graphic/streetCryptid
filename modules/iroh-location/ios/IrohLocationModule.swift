@@ -1050,6 +1050,19 @@ public final class IrohLocationModule: Module {
       ]
     }
 
+    // How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") { () async throws -> [[String: Any]] in
+      guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
+      let list = await node.repeaterLiveness()
+      return list.map { l in
+        [
+          "repeaterId": l.repeaterId, "stash": l.stash, "attempts": Double(l.attempts), "answered": Double(l.answered),
+          "fixesDelivered": Double(l.fixesDelivered), "entriesCarried": Double(l.entriesCarried),
+          "lastContactAgeMs": l.lastContactAgeMs.map { Double($0) as Any } ?? NSNull(),
+        ]
+      }
+    }
+
     // Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") { (rosterId: String, carry: Bool) async throws -> Bool in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }

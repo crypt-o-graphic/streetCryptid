@@ -879,6 +879,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_remove_repeater_m
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_repeater_health(
 ): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_repeater_liveness(
+): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_repeater_rosters(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_resolve_bump_peer(
@@ -1146,6 +1148,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_remove_repeater(`ptr`: 
 external fun uniffi_iroh_location_fn_method_locationnode_remove_repeater_member(`ptr`: Long,`rosterId`: RustBuffer.ByValue,`member`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_repeater_health(`ptr`: Long,
+): Long
+external fun uniffi_iroh_location_fn_method_locationnode_repeater_liveness(`ptr`: Long,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_repeater_rosters(`ptr`: Long,
 ): Long
@@ -1701,6 +1705,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_repeater_health() != 12626) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_repeater_liveness() != 35435) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_repeater_rosters() != 50455) {
@@ -3268,6 +3275,13 @@ public interface LocationNodeInterface {
      * how long since this process last heard from one. A local read; dials nothing.
      */
     suspend fun `repeaterHealth`(): RepeaterHealth
+    
+    /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+    suspend fun `repeaterLiveness`(): List<RepeaterLiveness>
     
     /**
      * Every roster this phone knows, for the repeater settings.
@@ -5310,6 +5324,31 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
         { FfiConverterTypeRepeaterHealth.lift(it) },
         // Error FFI converter
         LocationException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `repeaterLiveness`() : List<RepeaterLiveness> {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_repeater_liveness(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterSequenceTypeRepeaterLiveness.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
     )
     }
 
@@ -10058,6 +10097,95 @@ public object FfiConverterTypeRepeaterHealth: FfiConverterRustBuffer<RepeaterHea
 
 
 /**
+ * How one durable carrier (a repeater, or the stash) has done for this phone over the last
+ * seven days, for its card in the repeater settings (`carrier_stats`). Kept across restarts.
+ */
+data class RepeaterLiveness (
+    /**
+     * Its endpoint id, lowercase hex.
+     */
+    var `repeaterId`: kotlin.String
+    , 
+    /**
+     * It is the official repeater (the stash) rather than a machine in a roster.
+     */
+    var `stash`: kotlin.Boolean
+    , 
+    /**
+     * Pushes and repeater calls that dialled it and waited for an answer.
+     */
+    var `attempts`: kotlin.UInt
+    , 
+    /**
+     * Of those, the ones it answered: `answered / attempts` is its reach rate.
+     */
+    var `answered`: kotlin.UInt
+    , 
+    /**
+     * Friends' fixes it handed this phone.
+     */
+    var `fixesDelivered`: kotlin.UInt
+    , 
+    /**
+     * Entries of this phone's own trail it took.
+     */
+    var `entriesCarried`: kotlin.UInt
+    , 
+    /**
+     * Since it last exchanged anything with this phone; absent if it never has (or not for a
+     * month).
+     */
+    var `lastContactAgeMs`: kotlin.ULong?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeRepeaterLiveness: FfiConverterRustBuffer<RepeaterLiveness> {
+    override fun read(buf: ByteBuffer): RepeaterLiveness {
+        return RepeaterLiveness(
+            FfiConverterString.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: RepeaterLiveness) = (
+            FfiConverterString.allocationSize(value.`repeaterId`) +
+            FfiConverterBoolean.allocationSize(value.`stash`) +
+            FfiConverterUInt.allocationSize(value.`attempts`) +
+            FfiConverterUInt.allocationSize(value.`answered`) +
+            FfiConverterUInt.allocationSize(value.`fixesDelivered`) +
+            FfiConverterUInt.allocationSize(value.`entriesCarried`) +
+            FfiConverterOptionalULong.allocationSize(value.`lastContactAgeMs`)
+    )
+
+    override fun write(value: RepeaterLiveness, buf: ByteBuffer) {
+            FfiConverterString.write(value.`repeaterId`, buf)
+            FfiConverterBoolean.write(value.`stash`, buf)
+            FfiConverterUInt.write(value.`attempts`, buf)
+            FfiConverterUInt.write(value.`answered`, buf)
+            FfiConverterUInt.write(value.`fixesDelivered`, buf)
+            FfiConverterUInt.write(value.`entriesCarried`, buf)
+            FfiConverterOptionalULong.write(value.`lastContactAgeMs`, buf)
+    }
+}
+
+
+
+/**
  * One roster this phone knows, as the repeater settings show it. Ids are lowercase hex.
  */
 data class RepeaterRoster (
@@ -12300,6 +12428,34 @@ public object FfiConverterSequenceTypeRecipientKey: FfiConverterRustBuffer<List<
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeRecipientKey.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeRepeaterLiveness: FfiConverterRustBuffer<List<RepeaterLiveness>> {
+    override fun read(buf: ByteBuffer): List<RepeaterLiveness> {
+        val len = buf.getInt()
+        return List<RepeaterLiveness>(len) {
+            FfiConverterTypeRepeaterLiveness.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<RepeaterLiveness>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeRepeaterLiveness.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<RepeaterLiveness>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeRepeaterLiveness.write(it, buf)
         }
     }
 }

@@ -69,6 +69,27 @@ export interface NativeRepeaterHealth {
   lastContactAgeMs: number | null;
 }
 
+/**
+ * How one repeater (or the stash) has done for this phone over the last seven days. Mirrors Rust's
+ * `RepeaterLiveness`; kept across restarts.
+ */
+export interface NativeRepeaterLiveness {
+  /** Its endpoint id, lowercase hex. */
+  repeaterId: string;
+  /** It is the official repeater (the stash), not a machine in a roster. */
+  stash: boolean;
+  /** Pushes and repeater calls that dialled it and waited for an answer. */
+  attempts: number;
+  /** Of those, the ones it answered. */
+  answered: number;
+  /** Friends' fixes it handed this phone. */
+  fixesDelivered: number;
+  /** Entries of this phone's own trail it took. */
+  entriesCarried: number;
+  /** Since it last exchanged anything with this phone; null if never (or not for a month). */
+  lastContactAgeMs: number | null;
+}
+
 /** What one {@link IrohLocationApi.pushTelemetryNow} did. Mirrors Rust's `TelemetryPush`. */
 export interface NativeTelemetryPush {
   /** An exporter is configured; `false` in a build without telemetry. */
@@ -1128,6 +1149,8 @@ export interface IrohLocationApi {
   setRepeaterInviter?(rosterId: string, member: string, inviter: boolean): Promise<void>;
   /** What `device.health` reports about repeaters. A local read. */
   repeaterHealth?(): Promise<NativeRepeaterHealth>;
+  /** How each repeater and the stash has done for this phone lately. A local read. */
+  repeaterLiveness?(): Promise<NativeRepeaterLiveness[]>;
 
   // ── Developer telemetry (dev/preview builds; see src/features/dev/telemetry in the app) ─────
   /**
