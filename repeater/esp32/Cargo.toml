@@ -1,0 +1,57 @@
+[package]
+name = "streetcryptid-repeater-esp32"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "The streetCryptid repeater on an ESP32-S3 (first board: Seeed reTerminal E1002)"
+
+# Not a member of the root workspace: it builds for xtensa-esp32s3-espidf with Espressif's Rust
+# fork and build-std, which no other crate can share. That means its own Cargo.lock, and the root's
+# load-bearing patches repeated here (see the root Cargo.toml for why each exists).
+[workspace]
+
+[patch.crates-io]
+noq = { path = "../../third_party/noq" }
+iroh-docs = { path = "../../third_party/iroh-docs" }
+
+[[bin]]
+name = "streetcryptid-repeater-esp32"
+harness = false
+
+[dependencies]
+anyhow = "1"
+esp-idf-svc = { version = "0.54", features = ["std", "binstart", "experimental"] }
+# `node`, not `live`: no HTTP client or server, so no aws-lc-rs. iroh's TLS is ring.
+trail-stash = { path = "../server", default-features = false, features = ["node"] }
+streetcryptid-repeater = { path = "../protocol" }
+iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+qrcode = { version = "0.14", default-features = false }
+serde_json = "1"
+# ring (iroh's and rustls's crypto) has no SystemRandom on ESP-IDF unless asked: this routes it to
+# getrandom, whose ESP-IDF backend is `esp_fill_random`. "Less safe" because that is only truly
+# random while the radio is on (Wi-Fi is, before the node starts: see main.rs).
+ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
+
+[build-dependencies]
+embuild = "0.33"
+
+# LittleFS, not FAT: the grant book and the roster save by renaming a temp file over the old one,
+# which ESP-IDF's FAT refuses when the target exists.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "joltwallet/littlefs", version = "1.14" }
+bindings_header = "src/bindings.h"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+debug = 1
+
+[profile.dev]
+# Debug iroh does not fit, and is too slow to handshake before its own timeouts.
+opt-level = "s"
+debug = 1

@@ -1,0 +1,23 @@
+[build]
+target = "xtensa-esp32s3-espidf"
+
+[target.xtensa-esp32s3-espidf]
+linker = "ldproxy"
+runner = "espflash flash --baud 921600 --monitor --partition-table partitions.csv --flash-size 32mb"
+rustflags = ["--cfg", "espidf_time64"]
+
+[unstable]
+build-std = ["std", "panic_abort"]
+
+[env]
+MCU = "esp32s3"
+ESP_IDF_VERSION = "v5.3.3"
+# Keep ESP-IDF out of the repository and shared between checkouts.
+ESP_IDF_TOOLS_INSTALL_DIR = "global"
+ESP_IDF_SDKCONFIG_DEFAULTS = "sdkconfig.defaults"
+# C in Rust crates (ring): the S3 wrapper, not the unified `xtensa-esp-elf-gcc`, which with no
+# `-mdynconfig` builds for a generic big-endian core and fails at link.
+CC_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-gcc"
+AR_xtensa_esp32s3_espidf = "xtensa-esp32s3-elf-ar"
+# What ESP-IDF builds its own C with: an image this size puts callees out of `call8` range.
+CFLAGS_xtensa_esp32s3_espidf = "-mlongcalls"
