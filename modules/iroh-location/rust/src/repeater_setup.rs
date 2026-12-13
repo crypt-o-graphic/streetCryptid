@@ -68,8 +68,13 @@ pub enum RepeaterSetupReply {
         error: Option<String>,
     },
     /// `url` once its node is up and it is unclaimed; neither while it is still starting.
-    Claim { url: Option<String>, claimed: bool },
-    Error { message: String },
+    Claim {
+        url: Option<String>,
+        claimed: bool,
+    },
+    Error {
+        message: String,
+    },
     Bye,
     /// `name` as the board kept it (tidied; `None` cleared) when `error` is `None`.
     Named {
@@ -236,7 +241,10 @@ mod tests {
             hello = board_in.push(&chunk).unwrap().or(hello);
         }
         let (mut board, welcome) = BoardSession::accept(&hello.unwrap(), [3; 32]).unwrap();
-        assert!(session.seal(RepeaterSetupRequest::Info).is_err(), "not before the welcome");
+        assert!(
+            session.seal(RepeaterSetupRequest::Info).is_err(),
+            "not before the welcome"
+        );
         let mut reply = None;
         for chunk in setup::chunks(&welcome, 20).unwrap() {
             reply = session.feed(chunk).unwrap().or(reply);

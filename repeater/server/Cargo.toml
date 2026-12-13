@@ -125,6 +125,16 @@ name = "trail-stash"
 path = "src/bin/trail-stash.rs"
 required-features = ["live"]
 
+# Load and heap-profile drivers for a repeater (the ESP32 soaks): they need the live node, so the
+# default pure-core `cargo test` leaves them out.
+[[example]]
+name = "repeater_load"
+required-features = ["live"]
+
+[[example]]
+name = "repeater_profile"
+required-features = ["live"]
+
 [dev-dependencies]
 # examples/repeater_profile.rs: where a repeater's heap goes under load.
 dhat = "0.3"

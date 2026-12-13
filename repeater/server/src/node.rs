@@ -45,7 +45,6 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
-use bytes::Bytes;
 #[cfg(feature = "live")]
 use axum::{
     extract::{Path, Request, State},
@@ -55,6 +54,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router as AxumRouter,
 };
+use bytes::Bytes;
 use iroh::{protocol::Router, Endpoint, RelayMap, RelayMode, SecretKey};
 #[cfg(feature = "persistent")]
 use iroh_blobs::store::fs::FsStore;
@@ -76,12 +76,12 @@ use crate::repeater::{Repeater, RepeaterProtocol};
 use crate::retention::{release_decisions, RetentionEntry, RetentionPolicy};
 use crate::subscriptions::{NamespaceId as NsBytes, NamespaceRegistry, PushSubscription};
 use crate::waker::{NoopWaker, Waker};
-use streetcryptid_repeater::stash_batch::{
-    entry_cost, BatchEntry, BatchRequest, BatchResponse, PublishStatus, MAX_RESPONSE_BYTES,
-};
 #[cfg(feature = "live")]
 use streetcryptid_repeater::stash_batch::{
     decode_request, encode_response, BATCH_CONTENT_TYPE, BATCH_PATH,
+};
+use streetcryptid_repeater::stash_batch::{
+    entry_cost, BatchEntry, BatchRequest, BatchResponse, PublishStatus, MAX_RESPONSE_BYTES,
 };
 
 /// How often the settle loop re-checks whether pushed/downloaded bytes have landed.
@@ -1675,7 +1675,8 @@ impl StashNode {
         }
         let attempt = tokio::time::timeout(
             tokio::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
-            self.downloader.download(iroh_blobs::HashAndFormat::raw(hash), sources),
+            self.downloader
+                .download(iroh_blobs::HashAndFormat::raw(hash), sources),
         )
         .await;
         match attempt {

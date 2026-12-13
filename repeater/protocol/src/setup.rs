@@ -245,7 +245,8 @@ fn derive(shared: &[u8; 32], phone_key: &[u8; 32], board_key: &[u8; 32]) -> Keys
     info.extend_from_slice(board_key);
     let hk = Hkdf::<Sha256>::new(Some(KDF_SALT), shared);
     let mut okm = [0u8; 32];
-    hk.expand(&info, &mut okm).expect("32 bytes is a valid HKDF length");
+    hk.expand(&info, &mut okm)
+        .expect("32 bytes is a valid HKDF length");
     let mut a = [0u8; 16];
     let mut b = [0u8; 16];
     a.copy_from_slice(&okm[..16]);
@@ -391,7 +392,10 @@ mod tests {
         });
         assert_eq!(phone.open(&board.seal(&reply)).unwrap(), reply);
         // And again: the counters move in step.
-        assert_eq!(board.open(&phone.seal(&Request::Info)).unwrap(), Request::Info);
+        assert_eq!(
+            board.open(&phone.seal(&Request::Info)).unwrap(),
+            Request::Info
+        );
         assert_eq!(phone.open(&board.seal(&Reply::Bye)).unwrap(), Reply::Bye);
     }
 

@@ -14,7 +14,11 @@ static ALLOC: dhat::Alloc = dhat::Alloc;
 
 #[tokio::main(flavor = "current_thread")]
 async fn main() -> anyhow::Result<()> {
-    let secs: u64 = std::env::args().nth(1).map(|s| s.parse()).transpose()?.unwrap_or(120);
+    let secs: u64 = std::env::args()
+        .nth(1)
+        .map(|s| s.parse())
+        .transpose()?
+        .unwrap_or(120);
     let dir = std::env::temp_dir().join(format!("repeater-profile-{}", std::process::id()));
     let profiler = dhat::Profiler::new_heap();
     let config = trail_stash::config::StashConfig::from_env(|_| None);
@@ -28,7 +32,10 @@ async fn main() -> anyhow::Result<()> {
         default_waker(),
     )
     .await?;
-    println!("repeater {} up; profiling for {secs}s", node.endpoint().id());
+    println!(
+        "repeater {} up; profiling for {secs}s",
+        node.endpoint().id()
+    );
     let start = std::time::Instant::now();
     while start.elapsed().as_secs() < secs {
         tokio::time::sleep(Duration::from_secs(10)).await;

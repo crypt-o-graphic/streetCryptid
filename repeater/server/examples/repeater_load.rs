@@ -23,7 +23,9 @@ use iroh_gossip::net::Gossip;
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut args = std::env::args().skip(1);
-    let target = EndpointId::from_str(&args.next().ok_or_else(|| anyhow!("usage: <endpoint-id> [clients] [docs] [seconds] [rejoin-secs]"))?)?;
+    let target = EndpointId::from_str(&args.next().ok_or_else(|| {
+        anyhow!("usage: <endpoint-id> [clients] [docs] [seconds] [rejoin-secs]")
+    })?)?;
     let clients: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(10);
     let docs_per: usize = args.next().map(|s| s.parse()).transpose()?.unwrap_or(3);
     let secs: u64 = args.next().map(|s| s.parse()).transpose()?.unwrap_or(120);
@@ -38,7 +40,9 @@ async fn main() -> Result<()> {
         let rejoins = rejoins.clone();
         let failures = failures.clone();
         tasks.push(tokio::spawn(async move {
-            if let Err(e) = client(c, target, docs_per, secs, every, rejoins, failures.clone()).await {
+            if let Err(e) =
+                client(c, target, docs_per, secs, every, rejoins, failures.clone()).await
+            {
                 failures.fetch_add(1, Ordering::Relaxed);
                 eprintln!("client {c}: {e:#}");
             }
@@ -83,7 +87,9 @@ async fn client(
     rejoins: Arc<AtomicU64>,
     failures: Arc<AtomicU64>,
 ) -> Result<()> {
-    let endpoint = Endpoint::builder(iroh::endpoint::presets::N0).bind().await?;
+    let endpoint = Endpoint::builder(iroh::endpoint::presets::N0)
+        .bind()
+        .await?;
     let gossip = Gossip::builder().spawn(endpoint.clone());
     let blobs = MemStore::new();
     let docs = Docs::memory()
@@ -91,7 +97,10 @@ async fn client(
         .await?;
     let router = iroh::protocol::Router::builder(endpoint.clone())
         .accept(iroh_gossip::ALPN, gossip.clone())
-        .accept(iroh_blobs::ALPN, iroh_blobs::BlobsProtocol::new(&blobs, None))
+        .accept(
+            iroh_blobs::ALPN,
+            iroh_blobs::BlobsProtocol::new(&blobs, None),
+        )
         .accept(iroh_docs::ALPN, docs.clone())
         .spawn();
 
@@ -100,7 +109,8 @@ async fn client(
     for _ in 0..docs_per {
         let doc = docs.api().create().await?;
         let author = docs.api().author_default().await?;
-        doc.set_bytes(author, b"k".to_vec(), vec![index as u8; 64]).await?;
+        doc.set_bytes(author, b"k".to_vec(), vec![index as u8; 64])
+            .await?;
         doc.start_sync(vec![peer.clone()]).await?;
         open.push(doc);
     }
