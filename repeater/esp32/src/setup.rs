@@ -25,12 +25,12 @@ use streetcryptid_repeater::setup::{
 };
 
 /// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup, unless the console
-/// chose another (`button`, kept in NVS). GPIO0 is the BOOT button on nearly every ESP32-S3 dev
-/// board, and wired to no button at all on others (the reTerminal E1002's three are GPIO3, 4 and
-/// 5); `SC_SETUP_BUTTON_GPIO` at build time picks another default, `-1` none.
+/// chose another (`button`, kept in NVS): the board's own ([`crate::board::SETUP_BUTTON`]: the
+/// reTerminal E1002's green button, GPIO3; the dongle's BOOT, GPIO0). `SC_SETUP_BUTTON_GPIO` at
+/// build time picks another default, `-1` none.
 pub const SETUP_BUTTON_GPIO: i32 = match option_env!("SC_SETUP_BUTTON_GPIO") {
     Some(v) => parse_i32(v),
-    None => 0,
+    None => crate::board::SETUP_BUTTON,
 };
 const HOLD_SECS: u64 = 5;
 
@@ -91,6 +91,9 @@ pub fn take_setup_request() -> bool {
 
 /// Reboot into setup, keeping the saved network: the button, or `setup` on the console.
 pub fn reboot_into_setup() -> ! {
+    crate::display::restarting();
+    // Long enough for the screen or LED to say so.
+    std::thread::sleep(Duration::from_millis(300));
     unsafe {
         core::ptr::write_volatile(&raw mut SETUP_REQUEST, SETUP_MAGIC);
         sys::esp_restart()
@@ -125,7 +128,14 @@ pub fn watch_button(pin: i32) -> Result<()> {
             loop {
                 std::thread::sleep(Duration::from_millis(100));
                 let down = unsafe { sys::gpio_get_level(pin) } == 0;
+                if !down && held > 0 {
+                    crate::display::holding(None);
+                }
                 held = if down { held + 1 } else { 0 };
+                // Shown from half a second in: a tap is not the start of a hold.
+                if held >= 5 {
+                    crate::display::holding(Some((held * 100 / (HOLD_SECS * 10)) as u8));
+                }
                 if held == HOLD_SECS * 10 {
                     println!("Setup button held: rebooting into Bluetooth setup.");
                     reboot_into_setup();
@@ -270,6 +280,7 @@ impl Setup {
             .name("ble-setup".into())
             .stack_size(16 * 1024)
             .spawn(move || worker.run(chunks_rx))?;
+        crate::display::setup_open(true);
         Ok(Self { stopped, phone })
     }
 
@@ -287,6 +298,7 @@ impl Setup {
     /// Tear the stack down and hand its memory back. Bluetooth cannot start again this boot.
     pub fn stop(self) {
         self.stopped.store(true, Ordering::Relaxed);
+        crate::display::setup_open(false);
         let device = BLEDevice::take();
         let server = device.get_server();
         // First, or disconnecting the phone below starts advertising again (NimBLE's default),
