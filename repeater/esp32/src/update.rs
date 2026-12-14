@@ -40,12 +40,13 @@ const RELEASED: bool = option_env!("SC_FIRMWARE_VERSION").is_some();
 
 /// The board this image is built for. Every board has its own image and manifest, and the
 /// signature covers the board, so an image for one can never be installed on another.
-pub const BOARD: &str = "reterminal-e1002";
+pub const BOARD: &str = crate::board::BOARD;
 
 /// Where this board's latest release manifest is: on the `esp32-latest` release, which the
 /// release workflow points at each new `esp32-v*` one. `manifest-<BOARD>.json`.
 const MANIFEST_URL: &str = match option_env!("SC_UPDATE_MANIFEST_URL") {
     Some(url) => url,
+    None if cfg!(feature = "t-dongle-s3-plus") => "https://github.com/crypt-o-graphic/streetCryptid/releases/download/esp32-latest/manifest-t-dongle-s3-plus.json",
     None => "https://github.com/crypt-o-graphic/streetCryptid/releases/download/esp32-latest/manifest-reterminal-e1002.json",
 };
 /// The release key's public half, hex (`openssl pkey -pubout -outform DER | tail -c 32`).
@@ -189,6 +190,7 @@ fn run(part: EspDefaultNvsPartition, ready: impl Fn() -> bool) {
             Ok(Some(version)) => {
                 println!("Installed firmware {version}; rebooting into it.");
                 tracing::info!(from = VERSION, to = %version, "update: installed, rebooting");
+                crate::display::restarting();
                 std::thread::sleep(Duration::from_secs(2));
                 unsafe { sys::esp_restart() };
             }
@@ -249,6 +251,15 @@ fn verify(manifest: &Manifest) -> Result<()> {
 /// Stream the image into the other slot, check it against the signed hash and size, and make it
 /// the one the bootloader starts next. Nothing switches unless every byte matched.
 fn install(manifest: &Manifest) -> Result<()> {
+    crate::display::updating(Some(manifest.version.clone()));
+    let result = download(manifest);
+    if result.is_err() {
+        crate::display::updating(None);
+    }
+    result
+}
+
+fn download(manifest: &Manifest) -> Result<()> {
     let mut conn = connect()?;
     conn.initiate_request(Method::Get, &manifest.url, &[])?;
     conn.initiate_response()?;

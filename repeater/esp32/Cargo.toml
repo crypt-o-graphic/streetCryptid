@@ -26,8 +26,18 @@ esp32-nimble = { path = "../../third_party/esp32-nimble" }
 name = "streetcryptid-repeater-esp32"
 harness = false
 
+# The board (src/board.rs): exactly one. The T-Dongle-S3 Plus builds with
+# `--no-default-features --features t-dongle-s3-plus` and its own ESP-IDF settings
+# (boards/t-dongle-s3-plus/; `scripts/board.sh` does both).
+[features]
+default = ["reterminal-e1002"]
+reterminal-e1002 = []
+t-dongle-s3-plus = []
+
 [dependencies]
 anyhow = "1"
+# The screens (src/display): text and a padlock on a framebuffer, no allocator games.
+embedded-graphics = "0.8"
 esp-idf-svc = { version = "0.54", features = ["std", "binstart", "experimental"] }
 # `node`, not `live`: no HTTP client or server, so no aws-lc-rs. iroh's TLS is ring.
 trail-stash = { path = "../server", default-features = false, features = ["node"] }
@@ -65,6 +75,14 @@ opt-level = "s"
 lto = "thin"
 codegen-units = 16
 debug = 1
+
+# For boards with 16 MB of flash, whose update slot is 7.25 MB (the release profile's image is
+# ~9.6 MB): size over speed, in one whole-program pass. `scripts/board.sh` builds with it.
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
 
 [profile.dev]
 # Debug iroh does not fit, and is too slow to handshake before its own timeouts.

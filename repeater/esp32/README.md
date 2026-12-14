@@ -1,7 +1,7 @@
 # ESP32-S3 repeater
 
-The streetCryptid repeater as firmware for an ESP32-S3 with 8 MB PSRAM. First board: the Seeed
-reTerminal E1002 (ESP32-S3R8, 32 MB flash, CH340 serial; its e-paper is not used). The node is
+The streetCryptid repeater as firmware for an ESP32-S3 with 8 MB PSRAM, on two boards (**Boards**,
+below): the Seeed reTerminal E1002 and the LilyGO T-Dongle-S3 Plus. The node is
 `trail-stash`'s, built with its `node` feature (the iroh stack with no HTTP), run as a
 `Storage::MemoryRepeater` (`docs/social/REPEATERS.md` §5.1):
 
@@ -12,14 +12,46 @@ reTerminal E1002 (ESP32-S3R8, 32 MB flash, CH340 serial; its e-paper is not used
   friends a new one;
 - Wi-Fi credentials and the name live in NVS.
 
+## Boards
+
+One image per board, chosen at build time (`src/board.rs`, a Cargo feature each);
+`scripts/board.sh` puts each board's feature, ESP-IDF settings and flash layout together.
+
+| Board                                  | Flash, PSRAM           | Screen                         | LED        | Setup button      |
+| -------------------------------------- | ---------------------- | ------------------------------ | ---------- | ----------------- |
+| Seeed reTerminal E1002 (tested)        | 32 MB quad, 8 MB octal | 7.3" Spectra 6 e-paper 800x480 | GPIO6      | green, on top (3) |
+| LilyGO T-Dongle-S3 **Plus** (untested) | 16 MB quad, 8 MB octal | 0.96" ST7735 LCD 160x80        | APA102 RGB | BOOT (0)          |
+
+Only the **Plus** T-Dongle-S3 works: the plain and Dual ones have no PSRAM. Its USB is the S3's
+own (the console is USB-Serial-JTAG, no serial chip), and with 16 MB of flash its update slots are
+7.25 MB, which only an image built for size fits (the `small` profile, quiet ESP-IDF logs; ~7.4
+MB, against ~9.6 MB for the reTerminal's speed-first build). The release job fails rather than
+publish one that has outgrown its slot.
+
+**The screen** (`src/display`) says it is a streetCryptid repeater and what it is doing, nothing
+more; setup is the app's Bluetooth flow, never a QR code:
+
+- **waiting for setup**: an open padlock and where to find setup in the app;
+- **online**: its name, a closed padlock once it has an owner (yellow "no owner yet" before), and
+  how many people it carries and how many connections are open;
+- **setup button held**: the whole screen red with how far the hold has gone, then "Restarting".
+
+The reTerminal's e-paper takes ~20 s and a visible flash to redraw, so it redraws only when the
+phase, name or owner changes, and for new counts at most every 15 minutes; a held button and a
+restart show on its LED instead (fast blink, then lit). The dongle's LCD follows everything at
+once, and its RGB LED adds colour: blue breathing for setup, green online, red while held.
+
+The dongle's screen settings come from LilyGO's own driver and have not been seen on a panel: if
+the picture is shifted or mirrored, `GAP` and `MADCTL` in `src/display/lcd.rs` are what to change.
+
 ## Flash a release
 
-**Experimental**, and only for the hardware above: an ESP32-S3 with 8 MB of octal PSRAM and 32 MB
-of quad flash (tested on the reTerminal E1002). 16 MB boards (`N16R8`), `R2` PSRAM, other ESP32
-chips and octal-flash modules do not run it yet; the flasher checks only the chip family.
+**Experimental**, and only for the boards above (tested on the reTerminal E1002). Other ESP32-S3
+boards, `R2` PSRAM, other ESP32 chips and octal-flash modules do not run it yet; the flasher checks
+only the chip family, so pick the right board in it.
 
 **From the browser:** <https://streetcrypt.id/repeater/esp32/> in Chrome or Edge on a computer,
-with the board on USB. It installs the newest `esp32-v*` release (ESP Web Tools over Web Serial,
+with the board on USB. Pick the board, and it installs that board's image from the newest `esp32-v*` release (ESP Web Tools over Web Serial,
 `website/site/repeater/esp32/`; the website fetches each release when it is cut). Erase a new
 board when it asks; don't erase one that is already a repeater, or it loses its identity.
 
@@ -32,6 +64,10 @@ espflash write-bin 0x0 streetcryptid-repeater-esp32-reterminal-e1002-<version>-f
 espflash erase-region 0x1c10000 0x2000   # otadata: boot what was just written
 ```
 
+On a T-Dongle-S3 Plus the file is `streetcryptid-repeater-esp32-t-dongle-s3-plus-<version>-full.bin`
+and otadata is at `0xd000` (`espflash erase-region 0xd000 0x2000`). Plug it in with BOOT held if
+espflash cannot find it.
+
 From then on it updates itself (below). Then set it up from the app (**Setting it up**).
 
 ## Build and flash
@@ -41,7 +77,8 @@ cargo install espup ldproxy espflash --locked
 espup install --targets esp32s3 --std
 . ~/export-esp.sh
 cd repeater/esp32
-cargo run --release        # builds, flashes over USB serial, opens the monitor
+cargo run --release        # reTerminal E1002: builds, flashes over USB serial, opens the monitor
+scripts/board.sh flash t-dongle-s3-plus   # the dongle: its feature, settings, layout and profile
 ```
 
 The first build downloads ESP-IDF (v5.3, into `~/.espressif`) and takes a while.
@@ -83,13 +120,13 @@ it against the signed hash, and reboots into it.
 > so flash it, power it, and add it from the app (below). The **setup button** is for later, to
 > move a board to another network, and **which button it is depends on the board**:
 >
-> | Board                    | Setup button                    | Do this once, on the serial console |
-> | ------------------------ | ------------------------------- | ----------------------------------- |
-> | Seeed reTerminal E1002   | the green button on top (GPIO3) | `button 3`                          |
-> | most ESP32-S3 dev boards | BOOT (GPIO0)                    | nothing, it is the default          |
-> | anything else            | any free button to ground       | `button <its GPIO>`                 |
+> | Board                   | Setup button                    |
+> | ----------------------- | ------------------------------- |
+> | Seeed reTerminal E1002  | the green button on top (GPIO3) |
+> | LilyGO T-Dongle-S3 Plus | BOOT, its only button (GPIO0)   |
 >
-> Hold it for 5 seconds and the board reboots into setup. `button` alone says which one it is
+> `button <gpio>` on the serial console picks another (any free button to ground). Hold it for 5
+> seconds (a screen turns red and counts the hold down) and the board reboots into setup. `button` alone says which one it is
 > using, and the board prints it at every boot (`Setup button: GPIO…`). Without a button, `setup`
 > on the console does the same.
 

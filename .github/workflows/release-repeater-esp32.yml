@@ -111,15 +111,19 @@ jobs:
           } >> "$GITHUB_STEP_SUMMARY"
 
   build:
-    name: Build and sign
+    name: Build and sign (${{ matrix.board }})
     needs: version
     if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 90
+    strategy:
+      fail-fast: true
+      matrix:
+        # src/board.rs; scripts/board.sh knows how each one builds.
+        board: [reterminal-e1002, t-dongle-s3-plus]
     env:
       VERSION: ${{ needs.version.outputs.version }}
-      # The board src/update.rs is built for (`BOARD`); it names every file below.
-      BOARD: reterminal-e1002
+      BOARD: ${{ matrix.board }}
       SC_FIRMWARE_VERSION: ${{ needs.version.outputs.version }}
       # Compiled in, as for the desktop repeaters; kept in repository variables and secrets.
       SC_REPEATER_OTEL_ENDPOINT: ${{ vars.REPEATER_OTEL_ENDPOINT }}
@@ -158,29 +162,13 @@ jobs:
             cargo install ldproxy espflash --locked
           fi
 
-      - name: Build
-        working-directory: repeater/esp32
+      - name: Build the images
         run: |
           set -euo pipefail
           # shellcheck source=/dev/null
           . ~/export-esp.sh
-          cargo build --release --locked
-
-      - name: Images
-        working-directory: repeater/esp32
-        run: |
-          set -euo pipefail
-          out="$GITHUB_WORKSPACE/dist"
-          mkdir -p "$out"
-          elf=target/xtensa-esp32s3-espidf/release/streetcryptid-repeater-esp32
-          # What a board installs into its other slot.
-          espflash save-image --chip esp32s3 --flash-size 32mb "$elf" \
-            "$out/streetcryptid-repeater-esp32-${BOARD}-${VERSION}.bin"
-          # A first flash over USB: this build's bootloader (rollback), the table and the app.
-          espflash save-image --chip esp32s3 --flash-size 32mb --merge \
-            --bootloader target/xtensa-esp32s3-espidf/release/bootloader.bin \
-            --partition-table partitions.csv \
-            "$elf" "$out/streetcryptid-repeater-esp32-${BOARD}-${VERSION}-full.bin"
+          # Fails if the image outgrows the board's update slot.
+          bash repeater/esp32/scripts/board.sh images "$BOARD" "$GITHUB_WORKSPACE/dist" "$VERSION"
 
       - name: Sign the manifest
         env:
@@ -219,11 +207,10 @@ jobs:
             '{board: $board, version: $version, url: $url, size: $size, sha256: $sha256, signature: $signature}' \
             > "manifest-${BOARD}.json"
           cat "manifest-${BOARD}.json"
-          sha256sum ./*.bin ./manifest-*.json | sed 's# \./# #' > SHA256SUMS
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
-          name: repeater-esp32
+          name: repeater-esp32-${{ matrix.board }}
           path: dist/*
           if-no-files-found: error
 
@@ -241,8 +228,14 @@ jobs:
     steps:
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
-          name: repeater-esp32
+          pattern: repeater-esp32-*
+          merge-multiple: true
           path: dist
+
+      - name: Checksums
+        working-directory: dist
+        run: |
+          sha256sum ./*.bin ./manifest-*.json | sed 's# \./# #' > SHA256SUMS
 
       - name: Publish the release, then point boards at it
         env:
@@ -261,7 +254,7 @@ jobs:
           fi
           gh release create "$TAG" dist/* "${target[@]}" --prerelease --latest=false \
             --title "streetCryptid ESP32 repeater $VERSION" \
-            --notes "Firmware for ESP32-S3 boards with 32 MB flash and PSRAM (the Seeed reTerminal E1002 and others), built from $COMMIT. Boards on an earlier release install it themselves within a day. Flash a board from the browser at https://streetcrypt.id/repeater/esp32/, or over USB: \`espflash write-bin 0x0 streetcryptid-repeater-esp32-reterminal-e1002-${VERSION}-full.bin\`, then \`espflash erase-region 0x1c10000 0x2000\` (repeater/esp32/README.md). Check downloads against SHA256SUMS."
+            --notes "Firmware for the Seeed reTerminal E1002 and the LilyGO T-Dongle-S3 Plus (one image per board, named for it), built from $COMMIT. Boards on an earlier release install it themselves within a day. Flash a board from the browser at https://streetcrypt.id/repeater/esp32/, or over USB with the board's \`-full.bin\` (repeater/esp32/README.md, \"Flash a release\"). Check downloads against SHA256SUMS."
           # Last, and only once the versioned release (which the manifest's URL names) exists.
           if gh release view esp32-latest >/dev/null 2>&1; then
             gh release upload esp32-latest dist/manifest-*.json --clobber

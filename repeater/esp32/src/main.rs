@@ -39,7 +39,9 @@ use esp_idf_svc::wifi::{AuthMethod, BlockingWifi, ClientConfiguration, Configura
 use iroh::SecretKey;
 use trail_stash::node::{default_delivery, default_waker, ConnAdmission, StashNode, Storage};
 
+mod board;
 mod crashlog;
+mod display;
 mod dns;
 mod heapprof;
 mod hwcrypto;
@@ -154,6 +156,14 @@ fn start() -> Result<()> {
     wifi.start()?;
     let secret = load_secret_key(Path::new(STATE_DIR))?;
     let name = nvs_get(&nvs, "name");
+    // A screen that fails to start costs the screen, not the repeater.
+    let short_id = secret.public().as_bytes()[..2]
+        .iter()
+        .map(|b| format!("{b:02x}"))
+        .collect();
+    if let Err(e) = display::start(peripherals.spi2, peripherals.pins, short_id, screen_stats) {
+        println!("Screen: did not start ({e:#}).");
+    }
     let lines = console_lines()?;
     setup::watch_button(
         nvs_get(&nvs, "button")
@@ -214,6 +224,18 @@ fn start() -> Result<()> {
     }
 
     console_loop(nvs, lines)
+}
+
+/// What the screen shows about the repeater, once it runs.
+fn screen_stats() -> Option<display::Stats> {
+    let (_, node) = NODE.get()?;
+    let repeater = node.repeater()?;
+    Some(display::Stats {
+        name: repeater.name(),
+        claimed: repeater.is_claimed(),
+        carried: repeater.carrying_state().map_or(0, |s| s.carried.len()),
+        connected: StashNode::live_connections(),
+    })
 }
 
 /// End Bluetooth setup once it has done its job: claimed (as soon as no phone is connected, or
@@ -454,6 +476,7 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
             .unwrap_or_default()
     );
     let _ = NODE.set((tokio::runtime::Handle::current(), node.clone()));
+    display::online();
 
     tokio::spawn(node.clone().run_prune_loop(config.prune_interval_min));
     tokio::spawn(trail_stash::repeater::run_sibling_loop(
@@ -554,7 +577,21 @@ async fn print_claim_links(node: Arc<StashNode>) {
 
 // ── console ─────────────────────────────────────────────────────────────────────────────────────
 
-/// Blocking, line-buffered stdin on the console UART (the USB serial port).
+/// Blocking, line-buffered stdin on the console: the UART behind the board's USB serial chip, or
+/// on a board with none (the T-Dongle-S3 Plus) the S3's own USB.
+#[cfg(feature = "t-dongle-s3-plus")]
+fn console_init() {
+    unsafe {
+        let mut conf = sys::usb_serial_jtag_driver_config_t {
+            tx_buffer_size: 16 * 1024,
+            rx_buffer_size: 1024,
+        };
+        sys::usb_serial_jtag_driver_install(&mut conf);
+        sys::esp_vfs_usb_serial_jtag_use_driver();
+    }
+}
+
+#[cfg(not(feature = "t-dongle-s3-plus"))]
 fn console_init() {
     unsafe {
         // A transmit ring, so a log line costs a copy instead of the runtime thread waiting out
@@ -1217,7 +1254,11 @@ fn profile(secs: u64) {
     }
     println!("prof: {secs} s at 921600 baud");
     std::thread::sleep(Duration::from_millis(100));
-    unsafe { sys::uart_set_baudrate(0, 921_600) };
+    // A USB console (the dongle) has no baud rate, and is fast already.
+    #[cfg(not(feature = "t-dongle-s3-plus"))]
+    unsafe {
+        sys::uart_set_baudrate(0, 921_600)
+    };
     std::thread::sleep(Duration::from_millis(500));
     println!("prof: start");
     let end = std::time::Instant::now() + Duration::from_secs(secs);
@@ -1227,7 +1268,10 @@ fn profile(secs: u64) {
     }
     println!("prof: end");
     std::thread::sleep(Duration::from_millis(200));
-    unsafe { sys::uart_set_baudrate(0, 115_200) };
+    #[cfg(not(feature = "t-dongle-s3-plus"))]
+    unsafe {
+        sys::uart_set_baudrate(0, 115_200)
+    };
 }
 
 /// CPU share of every FreeRTOS task since the last call, busiest first, as "name pct%" pairs.
