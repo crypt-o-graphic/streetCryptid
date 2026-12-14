@@ -1,0 +1,8 @@
+ESP Web Tools 10.5.2 (https://github.com/esphome/esp-web-tools), Apache-2.0 (LICENSE).
+
+The `dist/web/` directory of the npm package `esp-web-tools@10.5.2`, unmodified:
+  npm pack esp-web-tools@10.5.2
+  integrity sha512-i5qsHv1bnrb/9gmKEN7qIaDTMOMy6OctrgFVXStrU2s79erY2Z7IKydveNk0eDhQTarfwyR4eXspOUIF6kYawg==
+It bundles esptool-js (Apache-2.0), Lit (BSD-3-Clause), Material Web (Apache-2.0) and the Improv
+Wi-Fi SDK (Apache-2.0). Served from this origin rather than a CDN: the flasher writes firmware to
+a board, and the site loads nothing from another origin (test/site.test.ts).

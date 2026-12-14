@@ -147,3 +147,33 @@ describe('repeater installer', () => {
     expect(mac).not.toContain('releases/latest');
   });
 });
+
+describe('ESP32 flasher', () => {
+  const page = read('repeater/esp32/index.html');
+  const script = read('repeater/esp32/flash.js');
+  const fetcher = readFileSync(join(import.meta.dir, '..', 'fetch-esp32-firmware.sh'), 'utf8');
+  const partitions = readFileSync(
+    join(import.meta.dir, '..', '..', 'repeater', 'esp32', 'partitions.csv'),
+    'utf8'
+  );
+
+  test('the guide has an ESP32 tab that opens the flasher', () => {
+    const guide = read('repeater/index.html');
+    const start = guide.indexOf('id="os-esp32"');
+    expect(start).toBeGreaterThan(0);
+    expect(guide.slice(start, guide.indexOf('</ol>', start))).toContain('href="/repeater/esp32/"');
+  });
+
+  test('ESP Web Tools is served from here, and the page points it at the fetched manifest', () => {
+    expect(files).toContain('repeater/esp32/vendor/esp-web-tools/install-button.js');
+    expect(script).toContain('/repeater/esp32/vendor/esp-web-tools/install-button.js');
+    expect(script).toContain('/repeater/esp32/firmware/manifest.json');
+    expect(page).toContain('manifest="/repeater/esp32/firmware/manifest.json"');
+  });
+
+  test('the blank otadata lands where the partition table puts otadata', () => {
+    const otadata = partitions.split('\n').find((line) => line.startsWith('otadata'));
+    const offset = Number.parseInt(otadata!.split(',')[3].trim(), 16);
+    expect(fetcher).toContain(`{ path: "otadata-blank.bin", offset: ${offset} }`);
+  });
+});

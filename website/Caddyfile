@@ -42,6 +42,11 @@
 		Cache-Control "public, max-age=300"
 	}
 
+	# The ESP32 flasher's firmware (fetch-esp32-firmware.sh): replaced by the next deploy under the
+	# same manifest URL, so nothing may hold an old manifest. The image names its version.
+	@esp32firmware path /repeater/esp32/firmware/*
+	header @esp32firmware Cache-Control "no-cache"
+
 	# The fonts never change under these names, and every navigation would otherwise revalidate
 	# four of them. The HTML and CSS deliberately get no such header: they change on deploy and
 	# their URLs do not.
