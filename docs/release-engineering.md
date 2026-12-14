@@ -117,6 +117,9 @@ configure that environment before enabling the workflow:
    `DISTRIBUTOR_TOKEN` for the app-distribution server, `TS_OAUTH_CLIENT_ID` / `TS_OAUTH_SECRET`
    and `TS_TAILNET` for the ephemeral Tailscale node that reaches it,
    and `DISCORD_WEBHOOK_URL` for the thread the install links are posted to.
+   Optionally add `STOREFRONT_URL` and `STOREFRONT_TOKEN` to have the notify job also register each
+   build with the builds storefront (`scripts/register-storefront-build.sh`), the tailnet-only page
+   that lists every PR's builds. Without them that step is skipped.
 4. Approve each pending workflow run separately, including every run created after new commits.
    Do not substitute a persistent PR label for this per-run approval: a label persists when
    unreviewed commits are added.
