@@ -287,33 +287,6 @@ jobs:
             exit 1
           fi
 
-      # The storefront hosts the build itself and hands out short-lived install links.
-      # All output is suppressed: its URL and host must not reach the public logs
-      # (scripts/publish-storefront-build.sh). Never fails the job while the Discord
-      # thread and the distribution server above still carry the build.
-      - name: Publish the build to the storefront
-        continue-on-error: true
-        env:
-          STOREFRONT_URL: ${{ secrets.STOREFRONT_URL }}
-          STOREFRONT_TOKEN: ${{ secrets.STOREFRONT_TOKEN }}
-          APP_SLUG: streetcryptid
-          APP_NAME: streetCryptid
-          APP_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$STOREFRONT_URL" || -z "$STOREFRONT_TOKEN" ]]; then
-            echo "STOREFRONT_URL / STOREFRONT_TOKEN are not set in development-builds; skipping."
-            exit 0
-          fi
-          if ! bash scripts/publish-storefront-build.sh ios success "$BUILD_ARTIFACT" >/dev/null 2>&1; then
-            echo "Publishing the build to the storefront failed." >&2
-            exit 1
-          fi
-
       - name: Remove local build state
         if: always()
         run: |
@@ -620,33 +593,6 @@ jobs:
             exit 1
           fi
 
-      # The storefront hosts the build itself and hands out short-lived install links.
-      # All output is suppressed: its URL and host must not reach the public logs
-      # (scripts/publish-storefront-build.sh). Never fails the job while the Discord
-      # thread and the distribution server above still carry the build.
-      - name: Publish the build to the storefront
-        continue-on-error: true
-        env:
-          STOREFRONT_URL: ${{ secrets.STOREFRONT_URL }}
-          STOREFRONT_TOKEN: ${{ secrets.STOREFRONT_TOKEN }}
-          APP_SLUG: streetcryptid
-          APP_NAME: streetCryptid
-          APP_REPO: ${{ github.repository }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
-          PR_TITLE: ${{ github.event.pull_request.title }}
-          PR_URL: ${{ github.event.pull_request.html_url }}
-          COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
-        run: |
-          set -euo pipefail
-          if [[ -z "$STOREFRONT_URL" || -z "$STOREFRONT_TOKEN" ]]; then
-            echo "STOREFRONT_URL / STOREFRONT_TOKEN are not set in development-builds; skipping."
-            exit 0
-          fi
-          if ! bash scripts/publish-storefront-build.sh android success "$BUILD_ARTIFACT" >/dev/null 2>&1; then
-            echo "Publishing the build to the storefront failed." >&2
-            exit 1
-          fi
-
       - name: Remove local build state
         if: always()
         run: |
@@ -838,9 +784,8 @@ jobs:
             exit 1
           fi
 
-      # The builds storefront (the PWA that lists every PR's builds) is tailnet-only,
-      # like the distribution server, so this job joins the tailnet to reach it. Runs
-      # even when the Discord step failed: the two notifications are independent.
+      # The builds server is tailnet-only, so this job joins the tailnet to reach it.
+      # Runs even when the Discord step failed: the two notifications are independent.
       - name: Connect to Tailscale
         if: ${{ !cancelled() }}
         uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.3
@@ -850,30 +795,31 @@ jobs:
           tags: tag:ci,tag:ci-builds
           hostname: ci-ephemeral
 
-      # A successful build is published by its own build job, which has the file. A
-      # failed one is reported here so the storefront shows it. The storefront URL and
-      # token never reach the log (scripts/publish-storefront-build.sh). Never fails the job.
-      - name: Report failed builds to the storefront
+      # The server the builds were uploaded to is also the storefront that lists them.
+      # An upload alone belongs to no PR, so this says which PR, commit and platform
+      # each one is (and reports a failed build, which has no upload). The server's
+      # URL and token never reach the log (scripts/register-storefront-build.sh).
+      # Never fails the job: the Discord thread already carries the links.
+      - name: List the builds on the storefront
         if: ${{ !cancelled() }}
         continue-on-error: true
         env:
-          STOREFRONT_URL: ${{ secrets.STOREFRONT_URL }}
-          STOREFRONT_TOKEN: ${{ secrets.STOREFRONT_TOKEN }}
+          DISTRIBUTOR_TOKEN: ${{ secrets.DISTRIBUTOR_TOKEN }}
           APP_SLUG: streetcryptid
           APP_NAME: streetCryptid
           APP_REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          if [[ -z "$STOREFRONT_URL" || -z "$STOREFRONT_TOKEN" ]]; then
-            echo "STOREFRONT_URL / STOREFRONT_TOKEN are not set in development-builds; skipping."
-            exit 0
-          fi
-          report_failure() {
-            local platform="$1" result="$2"
-            # Skipped, cancelled or successful: nothing to report from here.
-            [[ "$result" == "failure" ]] || return 0
-            bash scripts/publish-storefront-build.sh "$platform" failed >/dev/null 2>&1 ||
-              echo "Could not report the failed $platform build to the storefront." >&2
+          register() {
+            local platform="$1" result="$2" path="$3"
+            case "$result" in
+              success) [[ -n "$path" ]] || return 0 ;;
+              failure) path="" ;;
+              # Skipped or cancelled: nothing to list.
+              *) return 0 ;;
+            esac
+            bash scripts/register-storefront-build.sh "$platform" "$result" "$path" >/dev/null 2>&1 ||
+              echo "Could not list the $platform build on the storefront." >&2
           }
-          report_failure ios "$IOS_RESULT"
-          report_failure android "$ANDROID_RESULT"
+          register ios "$IOS_RESULT" "$IOS_PATH"
+          register android "$ANDROID_RESULT" "$ANDROID_PATH"
