@@ -54,7 +54,7 @@ struct State {
 pub fn start(endpoint: String, instance_id: String) {
     let resource = json!({ "attributes": [
         kv("service.name", SERVICE_NAME),
-        kv("service.version", env!("CARGO_PKG_VERSION")),
+        kv("service.version", crate::update::VERSION),
         kv("service.instance.id", instance_id.as_str()),
         kv("host.type", "esp32s3"),
     ]});

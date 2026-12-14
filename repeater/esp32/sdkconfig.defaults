@@ -75,3 +75,8 @@ CONFIG_BT_NIMBLE_ROLE_OBSERVER=n
 CONFIG_BT_NIMBLE_MEM_ALLOC_MODE_EXTERNAL=y
 CONFIG_BT_NIMBLE_ATT_PREFERRED_MTU=256
 CONFIG_BT_NIMBLE_NVS_PERSIST=n
+
+# Updates (src/update.rs): a new image boots on trial and is marked good once its repeater is
+# up; a reboot before that brings the previous one back. A bootloader setting, so it reaches a
+# board only through a USB flash with this build's bootloader (`--bootloader`, .cargo/config.toml).
+CONFIG_BOOTLOADER_APP_ROLLBACK_ENABLE=y

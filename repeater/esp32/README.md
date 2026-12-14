@@ -12,6 +12,20 @@ reTerminal E1002 (ESP32-S3R8, 32 MB flash, CH340 serial; its e-paper is not used
   friends a new one;
 - Wi-Fi credentials and the name live in NVS.
 
+## Flash a release
+
+No toolchain needed: take `streetcryptid-repeater-esp32-<version>-full.bin` from the newest
+[`esp32-v*` release](https://github.com/crypt-o-graphic/streetCryptid/releases?q=esp32-v), plug
+the board in over USB, and:
+
+```sh
+cargo install espflash --locked     # or a prebuilt espflash
+espflash write-bin 0x0 streetcryptid-repeater-esp32-<version>-full.bin
+espflash erase-region 0x1c10000 0x2000   # otadata: boot what was just written
+```
+
+From then on it updates itself (below). Then set it up from the app (**Setting it up**).
+
 ## Build and flash
 
 ```sh
@@ -24,7 +38,36 @@ cargo run --release        # builds, flashes over USB serial, opens the monitor
 
 The first build downloads ESP-IDF (v5.3, into `~/.espressif`) and takes a while.
 `SC_REPEATER_RELAY_URLS` / `SC_REPEATER_RELAY_TOKEN` at build time compile in relay defaults, as
-for the desktop repeaters; without them it uses iroh's public relays.
+for the desktop repeaters; without them it uses iroh's public relays. `cargo run` flashes this
+build's bootloader too, and erases `otadata` so the USB image is the one that boots.
+
+**Boards flashed before updates existed** had one 12M `factory` slot. The table now has two
+(`partitions.csv`); `nvs`, `phy_init` and `storage` kept their offsets, so one USB flash of a new
+build moves a board across with its identity, Wi-Fi and claim intact.
+
+## Updates
+
+A released board updates itself from GitHub (`src/update.rs`). About once a day (first 20-30
+minutes after boot, then every 22-26 hours, staggered across boards) it reads `manifest.json` on
+the [`esp32-latest`](https://github.com/crypt-o-graphic/streetCryptid/releases/tag/esp32-latest)
+release, which names the newest `esp32-v*` image, its size and SHA-256, signed with the release
+key. If that is newer than what it runs, it streams the image into its other app slot, checks
+it against the signed hash, and reboots into it.
+
+- **Signed, not locked.** The manifest is ed25519-signed by `release-repeater-esp32.yml` with the
+  `ESP32_FIRMWARE_SIGNING_KEY` secret, and the board checks it against `PUBLIC_KEY` in
+  `src/update.rs`; that keeps "can push code to every board" to the release job, not to anyone
+  who can publish a GitHub release. Owners can still flash whatever they like over USB, and
+  `update off` stops updates for good. A fork builds with `SC_UPDATE_MANIFEST_URL` and
+  `SC_UPDATE_PUBLIC_KEY`.
+- **Rolls back.** A new image boots on trial and is marked good once its repeater is up; a reboot
+  before that (a crash, a failed start) brings the previous image back, and the board does not try
+  that version again.
+- **Developer builds** (no `SC_FIRMWARE_VERSION`) report `<version>-dev` and do not update until
+  `update on`, so a release does not replace what is being worked on.
+- A reboot empties the replica in PSRAM, as any restart does; the next phone that syncs refills it.
+
+`update` on the console says what it runs and whether updates are on; `update on|off|now`.
 
 ## Setting it up
 
@@ -32,11 +75,11 @@ for the desktop repeaters; without them it uses iroh's public relays.
 > so flash it, power it, and add it from the app (below). The **setup button** is for later, to
 > move a board to another network, and **which button it is depends on the board**:
 >
-> | Board | Setup button | Do this once, on the serial console |
-> |---|---|---|
-> | Seeed reTerminal E1002 | the green button on top (GPIO3) | `button 3` |
-> | most ESP32-S3 dev boards | BOOT (GPIO0) | nothing, it is the default |
-> | anything else | any free button to ground | `button <its GPIO>` |
+> | Board                    | Setup button                    | Do this once, on the serial console |
+> | ------------------------ | ------------------------------- | ----------------------------------- |
+> | Seeed reTerminal E1002   | the green button on top (GPIO3) | `button 3`                          |
+> | most ESP32-S3 dev boards | BOOT (GPIO0)                    | nothing, it is the default          |
+> | anything else            | any free button to ground       | `button <its GPIO>`                 |
 >
 > Hold it for 5 seconds and the board reboots into setup. `button` alone says which one it is
 > using, and the board prints it at every boot (`Setup button: GPIO…`). Without a button, `setup`
@@ -68,7 +111,8 @@ In setup the serial console also asks for the Wi-Fi network and password (not ec
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
 network and reboot into setup), `setup` (reboot into setup, keeping the network), `button
-[<gpio>|off|default]` (which GPIO is the setup button), `release`, `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
+[<gpio>|off|default]` (which GPIO is the setup button), `update [on|off|now]`, `release`,
+`reboot`. For development: `bench [aes|kx|chacha]` (crypto on
 this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the
 runtime, below).
 

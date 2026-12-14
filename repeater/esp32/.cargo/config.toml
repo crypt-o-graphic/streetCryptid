@@ -3,7 +3,9 @@ target = "xtensa-esp32s3-espidf"
 
 [target.xtensa-esp32s3-espidf]
 linker = "ldproxy"
-runner = "espflash flash --baud 921600 --monitor --partition-table partitions.csv --flash-size 32mb"
+# This build's bootloader, not espflash's own: rollback (src/update.rs) is a bootloader setting.
+# otadata is erased so a USB flash (into ota_0) is what boots, even after an update ran from ota_1.
+runner = "espflash flash --baud 921600 --monitor --partition-table partitions.csv --flash-size 32mb --bootloader target/xtensa-esp32s3-espidf/release/bootloader.bin --erase-parts otadata"
 rustflags = ["--cfg", "espidf_time64"]
 
 [unstable]

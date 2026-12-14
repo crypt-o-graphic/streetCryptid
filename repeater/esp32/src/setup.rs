@@ -389,7 +389,7 @@ impl Worker {
             Request::Info => Reply::Info {
                 endpoint_id: self.board.endpoint_id(),
                 name: self.board.name(),
-                firmware: env!("CARGO_PKG_VERSION").to_string(),
+                firmware: crate::update::VERSION.to_string(),
                 wifi: self.board.wifi(),
                 claimed: matches!(self.board.claim(), ClaimState::Claimed),
             },

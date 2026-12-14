@@ -43,6 +43,7 @@ esp32-nimble = "0.14"
 n0-error = "1"
 simple-dns = "0.12"
 serde_json = "1"
+serde = { version = "1", features = ["derive"] }
 # ring (iroh's and rustls's crypto) has no SystemRandom on ESP-IDF unless asked: this routes it to
 # getrandom, whose ESP-IDF backend is `esp_fill_random`. "Less safe" because that is only truly
 # random while the radio is on (Wi-Fi is, before the node starts: see main.rs).

@@ -47,6 +47,7 @@ mod psram_sync;
 mod setup;
 mod telemetry;
 mod tls_cache;
+mod update;
 
 /// The system allocator, sampled once `heapprof on` has been typed (until then a countdown).
 #[global_allocator]
@@ -135,7 +136,7 @@ fn start() -> Result<()> {
 
     println!(
         "\n=== streetCryptid repeater (ESP32-S3), v{} ===\n",
-        env!("CARGO_PKG_VERSION")
+        update::VERSION
     );
 
     let peripherals = Peripherals::take()?;
@@ -200,6 +201,8 @@ fn start() -> Result<()> {
                 }
             }
         })?;
+
+    update::start(nvs_part.clone(), || NODE.get().is_some())?;
 
     if let Some(setup) = setup {
         // Internal stack: tearing the Bluetooth host down is not something to do from PSRAM.
@@ -602,6 +605,7 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                  name           clear the name\n\
                  wifi           forget the Wi-Fi network and reboot into setup\n\
                  setup          reboot into Bluetooth setup, keeping the network (as the button)\n\
+                 update         firmware version and updates; `update on|off|now`\n\
                  button         which GPIO is the setup button; `button <gpio>|off|default` (reboots)\n\
                  release        forget the owner and everyone carried; prints a new claim link\n\
                  telemetry      whether logs and health go to the collector, and where\n\
@@ -678,6 +682,18 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                 std::thread::sleep(Duration::from_millis(200));
                 setup::reboot_into_setup();
             }
+            "update" => match arg.trim() {
+                "" => println!("{}", update::describe(update::enabled(&nvs))),
+                "on" | "off" => {
+                    nvs.set_str("update", arg.trim())?;
+                    println!("Updates from GitHub {}.", arg.trim());
+                }
+                "now" => {
+                    println!("Looking for a newer release.");
+                    update::check_now();
+                }
+                _ => println!("update [on|off|now]"),
+            },
             "button" => {
                 let saved = nvs_get(&nvs, "button").and_then(|pin| pin.parse::<i32>().ok());
                 let wanted = match arg.trim() {

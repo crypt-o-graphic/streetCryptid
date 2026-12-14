@@ -4152,6 +4152,7 @@ dependencies = [
  "qrcode",
  "ring",
  "rustls",
+ "serde",
  "serde_json",
  "simple-dns",
  "streetcryptid-repeater",
