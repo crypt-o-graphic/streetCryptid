@@ -433,17 +433,18 @@
           <!-- ── ESP32 ───────────────────────────────────────────────────────── -->
           <div class="panel" role="tabpanel" id="os-esp32" aria-labelledby="tab-esp32">
             <p class="notice">
-              <strong>Experimental.</strong> Tested only on the Seeed reTerminal E1002, and it needs
-              the same hardware: an ESP32-S3 with 8 MB of PSRAM and 32 MB of flash. Most ESP32
-              boards, including the common 16 MB ESP32-S3 ones, won't run it yet.
+              <strong>Experimental.</strong> For two boards: the Seeed reTerminal E1002 (tested) and
+              the LilyGO T-Dongle-S3 Plus (not yet tested on a real one). Other ESP32 boards won't
+              run it yet.
             </p>
             <ol class="steps">
               <li>
                 <h2>Flash it from the browser</h2>
                 <p>
-                  A small board that does nothing else: an ESP32-S3 with 8 MB of PSRAM and 32 MB of
-                  flash, such as the Seeed reTerminal E1002. Plug it into a computer and install the
-                  firmware from Chrome or Edge, no tools needed.
+                  A small board that does nothing else: a Seeed reTerminal E1002, or a LilyGO
+                  T-Dongle-S3 Plus that plugs straight into a USB port. Plug it into a computer,
+                  pick it in the flasher, and install the firmware from Chrome or Edge, no tools
+                  needed.
                 </p>
                 <a class="primary" href="/repeater/esp32/">Open the flasher</a>
               </li>
@@ -462,8 +463,8 @@
                 <h2>Leave it plugged in</h2>
                 <p>
                   It updates itself. To move it to another network, hold its setup button for 5
-                  seconds: the green button on a reTerminal E1002 (after <code>button 3</code> on
-                  its serial console), BOOT on most other boards.
+                  seconds: the green button on top of a reTerminal E1002, BOOT on a T-Dongle-S3
+                  Plus.
                 </p>
               </li>
             </ol>

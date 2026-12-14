@@ -152,10 +152,12 @@ describe('ESP32 flasher', () => {
   const page = read('repeater/esp32/index.html');
   const script = read('repeater/esp32/flash.js');
   const fetcher = readFileSync(join(import.meta.dir, '..', 'fetch-esp32-firmware.sh'), 'utf8');
-  const partitions = readFileSync(
-    join(import.meta.dir, '..', '..', 'repeater', 'esp32', 'partitions.csv'),
-    'utf8'
-  );
+  const table = (...path: string[]) =>
+    readFileSync(join(import.meta.dir, '..', '..', 'repeater', 'esp32', ...path), 'utf8');
+  const boards = {
+    'reterminal-e1002': table('partitions.csv'),
+    't-dongle-s3-plus': table('boards', 't-dongle-s3-plus', 'partitions.csv'),
+  };
 
   test('the guide has an ESP32 tab that opens the flasher', () => {
     const guide = read('repeater/index.html');
@@ -164,16 +166,21 @@ describe('ESP32 flasher', () => {
     expect(guide.slice(start, guide.indexOf('</ol>', start))).toContain('href="/repeater/esp32/"');
   });
 
-  test('ESP Web Tools is served from here, and the page points it at the fetched manifest', () => {
+  test('ESP Web Tools is served from here, and each board points it at its own manifest', () => {
     expect(files).toContain('repeater/esp32/vendor/esp-web-tools/install-button.js');
     expect(script).toContain('/repeater/esp32/vendor/esp-web-tools/install-button.js');
-    expect(script).toContain('/repeater/esp32/firmware/manifest.json');
-    expect(page).toContain('manifest="/repeater/esp32/firmware/manifest.json"');
+    expect(script).toContain("'/repeater/esp32/firmware/' + board + '/manifest.json'");
+    for (const board of Object.keys(boards)) {
+      expect(page).toContain(`manifest="/repeater/esp32/firmware/${board}/manifest.json"`);
+      expect(page).toContain(`data-board="${board}"`);
+    }
   });
 
-  test('the blank otadata lands where the partition table puts otadata', () => {
-    const otadata = partitions.split('\n').find((line) => line.startsWith('otadata'));
-    const offset = Number.parseInt(otadata!.split(',')[3].trim(), 16);
-    expect(fetcher).toContain(`{ path: "otadata-blank.bin", offset: ${offset} }`);
+  test("each board's blank otadata lands where its partition table puts otadata", () => {
+    for (const [board, partitions] of Object.entries(boards)) {
+      const otadata = partitions.split('\n').find((line) => line.startsWith('otadata'));
+      const offset = Number.parseInt(otadata!.split(',')[3].trim(), 16);
+      expect(fetcher).toContain(`"${board} ${offset}"`);
+    }
   });
 });
