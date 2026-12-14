@@ -1,3 +1,4 @@
-/target
+# Every build directory (`target`, and side builds such as `target-size`).
+/target*/
 /.embuild
 sdkconfig

@@ -23,12 +23,12 @@ with the board on USB. It installs the newest `esp32-v*` release (ESP Web Tools 
 `website/site/repeater/esp32/`; the website fetches each release when it is cut). Erase a new
 board when it asks; don't erase one that is already a repeater, or it loses its identity.
 
-**Over USB with espflash**, no toolchain needed: take `streetcryptid-repeater-esp32-<version>-full.bin`
+**Over USB with espflash**, no toolchain needed: take `streetcryptid-repeater-esp32-reterminal-e1002-<version>-full.bin`
 from the newest [`esp32-v*` release](https://github.com/crypt-o-graphic/streetCryptid/releases?q=esp32-v), and:
 
 ```sh
 cargo install espflash --locked     # or a prebuilt espflash
-espflash write-bin 0x0 streetcryptid-repeater-esp32-<version>-full.bin
+espflash write-bin 0x0 streetcryptid-repeater-esp32-reterminal-e1002-<version>-full.bin
 espflash erase-region 0x1c10000 0x2000   # otadata: boot what was just written
 ```
 
@@ -56,7 +56,7 @@ build moves a board across with its identity, Wi-Fi and claim intact.
 ## Updates
 
 A released board updates itself from GitHub (`src/update.rs`). About once a day (first 20-30
-minutes after boot, then every 22-26 hours, staggered across boards) it reads `manifest.json` on
+minutes after boot, then every 22-26 hours, staggered across boards) it reads its board's `manifest-<board>.json` on
 the [`esp32-latest`](https://github.com/crypt-o-graphic/streetCryptid/releases/tag/esp32-latest)
 release, which names the newest `esp32-v*` image, its size and SHA-256, signed with the release
 key. If that is newer than what it runs, it streams the image into its other app slot, checks

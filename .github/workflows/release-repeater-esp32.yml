@@ -1,11 +1,11 @@
 name: Release / repeater esp32
 
 # Cuts the ESP32-S3 firmware's releases (repeater/esp32), which boards install themselves
-# (src/update.rs): an `esp32-vX.Y.Z` release with the update image, a full image for a first USB
-# flash, checksums and the signed `manifest.json`, and the same manifest on the `esp32-latest`
-# release, which is the one URL every board asks.
+# (src/update.rs): an `esp32-vX.Y.Z` release with, per board, the update image, a full image for a
+# first USB flash and the signed `manifest-<board>.json`, plus checksums; and the same manifests on
+# the `esp32-latest` release, the one place every board asks.
 #
-# The manifest's signature (ed25519 over its version, size and SHA-256) is made here, and only
+# The manifest's signature (ed25519 over its board, version, size and SHA-256) is made here, and only
 # here, with the ESP32_FIRMWARE_SIGNING_KEY secret; boards check it against the public key
 # compiled into them. Rotating the key means a release signed with the old key whose firmware
 # carries the new public key, before the secret changes.
@@ -118,6 +118,8 @@ jobs:
     timeout-minutes: 90
     env:
       VERSION: ${{ needs.version.outputs.version }}
+      # The board src/update.rs is built for (`BOARD`); it names every file below.
+      BOARD: reterminal-e1002
       SC_FIRMWARE_VERSION: ${{ needs.version.outputs.version }}
       # Compiled in, as for the desktop repeaters; kept in repository variables and secrets.
       SC_REPEATER_OTEL_ENDPOINT: ${{ vars.REPEATER_OTEL_ENDPOINT }}
@@ -173,12 +175,12 @@ jobs:
           elf=target/xtensa-esp32s3-espidf/release/streetcryptid-repeater-esp32
           # What a board installs into its other slot.
           espflash save-image --chip esp32s3 --flash-size 32mb "$elf" \
-            "$out/streetcryptid-repeater-esp32-${VERSION}.bin"
+            "$out/streetcryptid-repeater-esp32-${BOARD}-${VERSION}.bin"
           # A first flash over USB: this build's bootloader (rollback), the table and the app.
           espflash save-image --chip esp32s3 --flash-size 32mb --merge \
             --bootloader target/xtensa-esp32s3-espidf/release/bootloader.bin \
             --partition-table partitions.csv \
-            "$elf" "$out/streetcryptid-repeater-esp32-${VERSION}-full.bin"
+            "$elf" "$out/streetcryptid-repeater-esp32-${BOARD}-${VERSION}-full.bin"
 
       - name: Sign the manifest
         env:
@@ -189,12 +191,12 @@ jobs:
           set -euo pipefail
           umask 077
           cd dist
-          image="streetcryptid-repeater-esp32-${VERSION}.bin"
+          image="streetcryptid-repeater-esp32-${BOARD}-${VERSION}.bin"
           size="$(stat -c %s "$image")"
           sha="$(sha256sum "$image" | cut -d' ' -f1)"
           # Exactly what src/update.rs rebuilds and checks (`Manifest::signed`).
-          printf 'streetcryptid-esp32-firmware v1\nversion=%s\nsize=%s\nsha256=%s\n' \
-            "$VERSION" "$size" "$sha" > /tmp/signed
+          printf 'streetcryptid-esp32-firmware v1\nboard=%s\nversion=%s\nsize=%s\nsha256=%s\n' \
+            "$BOARD" "$VERSION" "$size" "$sha" > /tmp/signed
           key="$(mktemp)"
           printf '%s\n' "$SIGNING_KEY" > "$key"
           openssl pkeyutl -sign -rawin -inkey "$key" -in /tmp/signed -out /tmp/sig
@@ -208,15 +210,16 @@ jobs:
           fi
           signature="$(xxd -p -c 128 /tmp/sig)"
           jq -n \
+            --arg board "$BOARD" \
             --arg version "$VERSION" \
             --arg url "https://github.com/${REPO}/releases/download/${TAG}/${image}" \
             --argjson size "$size" \
             --arg sha256 "$sha" \
             --arg signature "$signature" \
-            '{version: $version, url: $url, size: $size, sha256: $sha256, signature: $signature}' \
-            > manifest.json
-          cat manifest.json
-          sha256sum ./*.bin manifest.json | sed 's# \./# #' > SHA256SUMS
+            '{board: $board, version: $version, url: $url, size: $size, sha256: $sha256, signature: $signature}' \
+            > "manifest-${BOARD}.json"
+          cat "manifest-${BOARD}.json"
+          sha256sum ./*.bin ./manifest-*.json | sed 's# \./# #' > SHA256SUMS
 
       - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
         with:
@@ -258,14 +261,14 @@ jobs:
           fi
           gh release create "$TAG" dist/* "${target[@]}" --prerelease --latest=false \
             --title "streetCryptid ESP32 repeater $VERSION" \
-            --notes "Firmware for ESP32-S3 boards with 32 MB flash and PSRAM (the Seeed reTerminal E1002 and others), built from $COMMIT. Boards on an earlier release install it themselves within a day. Flash a board from the browser at https://streetcrypt.id/repeater/esp32/, or over USB: \`espflash write-bin 0x0 streetcryptid-repeater-esp32-${VERSION}-full.bin\`, then \`espflash erase-region 0x1c10000 0x2000\` (repeater/esp32/README.md). Check downloads against SHA256SUMS."
+            --notes "Firmware for ESP32-S3 boards with 32 MB flash and PSRAM (the Seeed reTerminal E1002 and others), built from $COMMIT. Boards on an earlier release install it themselves within a day. Flash a board from the browser at https://streetcrypt.id/repeater/esp32/, or over USB: \`espflash write-bin 0x0 streetcryptid-repeater-esp32-reterminal-e1002-${VERSION}-full.bin\`, then \`espflash erase-region 0x1c10000 0x2000\` (repeater/esp32/README.md). Check downloads against SHA256SUMS."
           # Last, and only once the versioned release (which the manifest's URL names) exists.
           if gh release view esp32-latest >/dev/null 2>&1; then
-            gh release upload esp32-latest dist/manifest.json --clobber
+            gh release upload esp32-latest dist/manifest-*.json --clobber
           else
-            gh release create esp32-latest dist/manifest.json --target "$COMMIT" --prerelease --latest=false \
+            gh release create esp32-latest dist/manifest-*.json --target "$COMMIT" --prerelease --latest=false \
               --title "streetCryptid ESP32 repeater: latest" \
-              --notes "Where boards look for updates: manifest.json names the newest esp32-v* release's image, signed. Not a release of its own."
+              --notes "Where boards look for updates: each manifest-<board>.json names the newest esp32-v* release's image for that board, signed. Not a release of its own."
           fi
 
       - name: Redeploy the website's flasher

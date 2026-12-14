@@ -6,14 +6,16 @@
 #
 # Run before the image build (release-website.yml; `just website::firmware` locally). With no
 # release yet it writes nothing, and the page says so. A release is found the way boards find it:
-# `esp32-latest`'s manifest.json names the version, and that version's release has the image and
-# SHA256SUMS, which the download is checked against.
+# `esp32-latest`'s manifest-<board>.json names the version, and that version's release has the
+# image and SHA256SUMS, which the download is checked against.
 #
 # Writes:
-#   streetcryptid-repeater-esp32-<version>-full.bin   bootloader, partition table and app, at 0x0
-#   otadata-blank.bin                                 8 KiB of 0xFF for otadata (0x1c10000), so
-#                                                     the image just written is the one that boots
-#   manifest.json                                     ESP Web Tools' manifest for both
+#   streetcryptid-repeater-esp32-<board>-<version>-full.bin
+#       bootloader, partition table and app, at 0x0
+#   otadata-blank.bin
+#       8 KiB of 0xFF for otadata (0x1c10000), so the image just written is the one that boots
+#   manifest.json
+#       ESP Web Tools' manifest for both
 
 set -euo pipefail
 
@@ -21,12 +23,14 @@ repo="${GITHUB_REPOSITORY:-crypt-o-graphic/streetCryptid}"
 here="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 out="$here/site/repeater/esp32/firmware"
 base="https://github.com/${repo}/releases/download"
+# The one board the flasher offers so far (src/update.rs `BOARD`).
+board="reterminal-e1002"
 work="$(mktemp -d)"
 trap 'rm -rf "$work"' EXIT
 
 rm -rf "$out"
 
-status="$(curl -sS -L -o "$work/latest.json" -w '%{http_code}' "$base/esp32-latest/manifest.json")"
+status="$(curl -sS -L -o "$work/latest.json" -w '%{http_code}' "$base/esp32-latest/manifest-${board}.json")"
 if [[ "$status" == "404" ]]; then
   echo "No ESP32 release yet; the flasher page will say so."
   exit 0
@@ -41,7 +45,7 @@ if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
   echo "The ESP32 manifest names no usable version: $version" >&2
   exit 1
 fi
-image="streetcryptid-repeater-esp32-${version}-full.bin"
+image="streetcryptid-repeater-esp32-${board}-${version}-full.bin"
 curl -fsSL -o "$work/SHA256SUMS" "$base/esp32-v${version}/SHA256SUMS"
 curl -fsSL -o "$work/$image" "$base/esp32-v${version}/$image"
 (cd "$work" && grep " ${image}\$" SHA256SUMS | sha256sum --check --strict --quiet)

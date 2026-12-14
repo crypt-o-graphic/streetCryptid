@@ -38,11 +38,15 @@ pub const VERSION: &str = match option_env!("SC_FIRMWARE_VERSION") {
 /// Whether this is a released build, which updates itself unless told not to.
 const RELEASED: bool = option_env!("SC_FIRMWARE_VERSION").is_some();
 
-/// Where the latest release's manifest is: the `esp32-latest` release, which the release
-/// workflow points at each new `esp32-v*` one.
+/// The board this image is built for. Every board has its own image and manifest, and the
+/// signature covers the board, so an image for one can never be installed on another.
+pub const BOARD: &str = "reterminal-e1002";
+
+/// Where this board's latest release manifest is: on the `esp32-latest` release, which the
+/// release workflow points at each new `esp32-v*` one. `manifest-<BOARD>.json`.
 const MANIFEST_URL: &str = match option_env!("SC_UPDATE_MANIFEST_URL") {
     Some(url) => url,
-    None => "https://github.com/crypt-o-graphic/streetCryptid/releases/download/esp32-latest/manifest.json",
+    None => "https://github.com/crypt-o-graphic/streetCryptid/releases/download/esp32-latest/manifest-reterminal-e1002.json",
 };
 /// The release key's public half, hex (`openssl pkey -pubout -outform DER | tail -c 32`).
 const PUBLIC_KEY: &str = match option_env!("SC_UPDATE_PUBLIC_KEY") {
@@ -73,9 +77,11 @@ struct Manifest {
 
 impl Manifest {
     /// The bytes the release key signed.
+    /// The board is this image's own, not the manifest's: a manifest signed for another board
+    /// does not verify here.
     fn signed(&self) -> String {
         format!(
-            "{SIGNED_PREFIX}\nversion={}\nsize={}\nsha256={}\n",
+            "{SIGNED_PREFIX}\nboard={BOARD}\nversion={}\nsize={}\nsha256={}\n",
             self.version, self.size, self.sha256
         )
     }
