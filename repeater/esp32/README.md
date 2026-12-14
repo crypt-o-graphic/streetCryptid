@@ -14,9 +14,13 @@ reTerminal E1002 (ESP32-S3R8, 32 MB flash, CH340 serial; its e-paper is not used
 
 ## Flash a release
 
-No toolchain needed: take `streetcryptid-repeater-esp32-<version>-full.bin` from the newest
-[`esp32-v*` release](https://github.com/crypt-o-graphic/streetCryptid/releases?q=esp32-v), plug
-the board in over USB, and:
+**From the browser:** <https://streetcrypt.id/repeater/esp32/> in Chrome or Edge on a computer,
+with the board on USB. It installs the newest `esp32-v*` release (ESP Web Tools over Web Serial,
+`website/site/repeater/esp32/`; the website fetches each release when it is cut). Erase a new
+board when it asks; don't erase one that is already a repeater, or it loses its identity.
+
+**Over USB with espflash**, no toolchain needed: take `streetcryptid-repeater-esp32-<version>-full.bin`
+from the newest [`esp32-v*` release](https://github.com/crypt-o-graphic/streetCryptid/releases?q=esp32-v), and:
 
 ```sh
 cargo install espflash --locked     # or a prebuilt espflash
