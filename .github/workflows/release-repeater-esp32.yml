@@ -43,6 +43,10 @@ on:
           - minor
           - major
         default: auto
+      build_only:
+        description: Build and sign every board without publishing, from any branch, to test the build.
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -113,13 +117,14 @@ jobs:
   build:
     name: Build and sign (${{ matrix.board }})
     needs: version
-    if: needs.version.outputs.release == 'true'
+    if: needs.version.outputs.release == 'true' || inputs.build_only
     # Not ubuntu-latest: ESP-IDF v5.3's esp-clang links libxml2.so.2, and Ubuntu 26.04 ships only
     # libxml2.so.16, so ESP-IDF's tool check fails before anything builds. Move with ESP-IDF.
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
-      fail-fast: true
+      # One board's failure says nothing about the other's: see both.
+      fail-fast: false
       matrix:
         # src/board.rs; scripts/board.sh knows how each one builds.
         board: [reterminal-e1002, t-dongle-s3-plus]
@@ -150,6 +155,10 @@ jobs:
           key: esp32-toolchains-ubuntu-24.04-${{ hashFiles('repeater/esp32/rust-toolchain.toml', 'repeater/esp32/.cargo/config.toml') }}-v1
 
       - name: Install the ESP toolchains
+        env:
+          # espup asks the GitHub API for the newest toolchain; anonymous, a shared runner's
+          # address is often out of its rate limit.
+          GITHUB_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
           if [[ ! -f ~/export-esp.sh ]]; then
@@ -221,6 +230,7 @@ jobs:
     needs:
       - version
       - build
+    if: needs.version.outputs.release == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     permissions:
