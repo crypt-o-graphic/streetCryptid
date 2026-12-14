@@ -6,6 +6,8 @@ import { ThemedText } from '@/components/themed-text';
 import { BrandFonts, Spacing } from '@/constants/theme';
 import { useTheme } from '@/hooks/use-theme';
 
+import { useRepeaterChrome } from './repeater-chrome';
+
 /**
  * The repeater pages' list kit: a tracked mono label over a card whose rows are split by
  * hairlines, each row a title, an optional mono detail, and one thing on the right (a switch, a
@@ -82,6 +84,8 @@ interface GroupRowProps {
   readonly detail?: string | null;
   /** Prose under the title: what the right-hand control means. */
   readonly text?: string | null;
+  /** Mono, under the detail: how it has been doing lately; amber when `warn`. */
+  readonly status?: { readonly line: string; readonly warn: boolean } | null;
   readonly first?: boolean;
   readonly dimmed?: boolean;
   /** The whole row opens something, with a chevron. */
@@ -96,6 +100,7 @@ export function GroupRow({
   title,
   detail,
   text,
+  status,
   first = false,
   dimmed = false,
   onPress,
@@ -104,6 +109,7 @@ export function GroupRow({
   below,
 }: GroupRowProps) {
   const theme = useTheme();
+  const { chrome } = useRepeaterChrome();
   const body = (
     <>
       <View style={styles.rowMain}>
@@ -117,6 +123,15 @@ export function GroupRow({
           {detail ? (
             <ThemedText themeColor="textSecondary" style={styles.detail} numberOfLines={2}>
               {detail}
+            </ThemedText>
+          ) : null}
+          {status ? (
+            <ThemedText
+              themeColor="textSecondary"
+              style={[styles.detail, status.warn && { color: chrome.amber }]}
+              numberOfLines={2}
+            >
+              {status.line}
             </ThemedText>
           ) : null}
           {text ? (

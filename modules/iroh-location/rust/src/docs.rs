@@ -489,11 +489,13 @@ pub(crate) fn stranded_wait(deadline: Option<Instant>) -> Duration {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn fetch_stranded(
     blobs: &BlobsStore,
+    downloader: &std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     endpoint: &iroh::Endpoint,
     jobs: Vec<(Hash, Vec<iroh::EndpointId>)>,
     wait: Duration,
 ) -> Vec<Result<()>> {
-    let downloader = blobs.downloader(endpoint);
+    // Reused, never made per pass: see `TrailDocs::downloader`.
+    let downloader = downloader.get_or_init(|| blobs.downloader(endpoint));
     let attempts = jobs.into_iter().map(|(hash, providers)| {
         let downloader = downloader.clone();
         async move {
@@ -899,6 +901,12 @@ async fn watch_namespace(
 pub struct TrailDocs {
     docs: Docs,
     blobs: BlobsStore,
+    /// One blob downloader for the life of this replica, made on first use by
+    /// [`fetch_stranded`]. Each `Downloader` owns a connection-pool actor that holds a sender to
+    /// itself, so dropping the handle never stops it: one per settle pass leaked a pool (with its
+    /// channels and preallocated futures) per pass for the life of the process.
+    #[cfg(not(target_arch = "wasm32"))]
+    downloader: std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     /// The node-wide docs author we sign entries with (distinct from the envelope `author`,
     /// which is the ed25519 EndpointId encoded into the key).
     author: AuthorId,
@@ -989,6 +997,8 @@ impl TrailDocs {
         let docs = Self {
             docs,
             blobs,
+            #[cfg(not(target_arch = "wasm32"))]
+            downloader: std::sync::OnceLock::new(),
             author,
             own_ns,
             handles: Mutex::new(handles),
@@ -1616,7 +1626,7 @@ impl TrailDocs {
                 (slot.hash, providers)
             })
             .collect();
-        let outcomes = fetch_stranded(&self.blobs, endpoint, jobs, wait).await;
+        let outcomes = fetch_stranded(&self.blobs, &self.downloader, endpoint, jobs, wait).await;
         for (slot, outcome) in stranded.iter().zip(outcomes) {
             match outcome {
                 Ok(()) => {

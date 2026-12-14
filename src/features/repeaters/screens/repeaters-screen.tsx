@@ -5,6 +5,7 @@ import { SymbolView } from 'expo-symbols';
 import { ThemedText } from '@/components/themed-text';
 import { SettingsPage } from '@/features/settings/components/settings-page';
 import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
+import { formatAge } from '@/features/social/core/presence';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
 import { useTheme } from '@/hooks/use-theme';
 
@@ -18,7 +19,7 @@ import {
   RowSwitch,
 } from '../components/grouped-list';
 import { useRepeaterChrome } from '../components/repeater-chrome';
-import { rosterRowDetail, type RosterView } from '../core/repeaters';
+import { livenessStatus, rosterRowDetail, type RosterView } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
 
 /**
@@ -73,6 +74,10 @@ export default function RepeatersScreen() {
   const people = (rosterId: string) =>
     router.push(`/settings/repeaters/people?roster=${encodeURIComponent(rosterId)}` as Href);
 
+  // How each carrier has done for this phone lately (`carrier_stats` in the core).
+  const statusOf = (r: RosterView) =>
+    livenessStatus(repeaters.livenessOf(r.machines.map((m) => m.id)), formatAge);
+
   const official = snapshot?.officialRepeater;
   const setOfficial = (use: OfficialRepeaterUse) => {
     setOfficialBusy(true);
@@ -89,6 +94,7 @@ export default function RepeatersScreen() {
         <GroupRow
           first
           title="Carry my location"
+          status={livenessStatus(repeaters.officialLiveness, formatAge)}
           right={
             <RowSwitch
               value={official.use === 'carry'}
@@ -203,6 +209,7 @@ export default function RepeatersScreen() {
                 first
                 title="Your repeaters"
                 detail={rosterRowDetail(mine)}
+                status={statusOf(mine)}
                 onPress={() => router.push('/settings/repeaters/mine' as Href)}
                 accessibilityLabel="Open your repeaters"
               />
@@ -213,6 +220,7 @@ export default function RepeatersScreen() {
                 first={!mine && i === 0}
                 title={r.ownerLabel}
                 detail={rosterRowDetail(r)}
+                status={statusOf(r)}
                 right={
                   <>
                     {r.canInvite && repeaters.inviteControls ? (

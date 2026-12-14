@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useMemo, useState } from 'react';
 import {
   Keyboard,
   Pressable,
@@ -32,6 +32,7 @@ import {
 } from '../components/repeater-chrome';
 import { checkClaimLink, claimLinkMachineId, shortId } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
+import { getBoardSetupClient } from '../net/board-setup-client';
 
 /** Where someone without a repeater yet learns to run one. The claim page itself, by design. */
 export const REPEATER_SETUP_URL = 'https://streetcrypt.id/repeater';
@@ -70,6 +71,8 @@ export default function ClaimRepeaterScreen() {
   const reducedMotion = useReducedMotion();
   const router = useRouter();
   const repeaters = useRepeaters();
+  // A board with no Wi-Fi yet is set up over Bluetooth instead (setup-board-screen.tsx).
+  const bluetoothSetup = useMemo(() => getBoardSetupClient() !== null, []);
   const params = useLocalSearchParams<{ claim?: string }>();
   const scanned = typeof params.claim === 'string' ? checkClaimLink(params.claim) : null;
   const [state, setState] = useState<ClaimStep>(() =>
@@ -189,6 +192,17 @@ export default function ClaimRepeaterScreen() {
                   <Text style={[styles.inlineLabel, { color: chrome.green }]}>USE</Text>
                 </PressableAction>
               </View>
+              {bluetoothSetup ? (
+                <PanelActions>
+                  <PanelButton
+                    chrome={chrome}
+                    kind="outline"
+                    label="NEW BOARD OVER BLUETOOTH"
+                    accessibilityLabel="Set up a new repeater board over Bluetooth"
+                    onPress={() => router.push('/settings/repeaters/setup' as Href)}
+                  />
+                </PanelActions>
+              ) : null}
               <PanelActions>
                 <PanelButton
                   chrome={chrome}

@@ -15,23 +15,40 @@ name = "trail_stash"
 # so `cargo test` is fast and runs on any host (mirrors how docs.rs keeps pure helpers testable
 # without a live node).
 default = []
-# `live` pulls in the iroh stack + async runtime + HTTP server to actually run the in-memory
-# replica and control API. Off by default; required to build the `trail-stash` binary.
-live = [
+# `node` is the iroh stack alone: the replica, the repeater and the async runtime, with no HTTP
+# client or server. It is what a repeater that serves no HTTP needs, and the most a target without
+# aws-lc-rs can build (the ESP32 repeater, `repeater/esp32`, whose TLS is iroh's ring).
+node = [
     "dep:iroh",
     "dep:iroh-docs",
     "dep:iroh-blobs",
     "dep:iroh-gossip",
     "dep:iroh-tickets",
+    "dep:rustls",
     "dep:tokio",
     "dep:n0-future",
     "dep:anyhow",
+    "dep:tracing",
+    "dep:bytes",
+    "dep:portable-atomic",
+]
+# `live` adds the HTTP control API, the push waker and the console bits on top of `node`, to
+# actually run the in-memory replica and control API. Off by default; required to build the
+# `trail-stash` binary.
+live = [
+    "node",
     "dep:axum",
     "dep:reqwest",
-    "dep:tracing",
     "dep:tracing-subscriber",
     "dep:qrcode",
+    "persistent",
+    # The binary's shutdown signal. Not in `node`: ESP-IDF has no POSIX signals.
+    "tokio/signal",
 ]
+# `persistent` is `Storage::Persistent`: the replica and the ciphertext on disk, through
+# iroh-blobs' fs store and iroh-docs' redb file (with their other default features, which is
+# what `live` always had). Not in `node`: the fs store needs 64-bit atomics, which Xtensa lacks.
+persistent = ["node", "iroh-docs/default", "iroh-blobs/default"]
 # `otel` layers OTLP export (traces + logs) onto the `live` node — see src/telemetry.rs for the
 # layering and the redaction guarantees. Compiled into the shipped image (Dockerfile builds
 # `--features live,otel`) but DORMANT until `OTEL_EXPORTER_OTLP_ENDPOINT` is set, so operators
@@ -67,12 +84,18 @@ qrcode = { version = "0.14", default-features = false, optional = true }
 # past its 512 MiB limit inside one 30 s scrape. The shared Cargo.lock already resolves 1.4.1 because
 # the phone asks for it; this says so here, so the floor survives the server being built alone.
 iroh = { version = "1.4", optional = true }
-iroh-docs = { version = "0.101", optional = true }
-iroh-blobs = { version = "0.103", optional = true }
+iroh-docs = { version = "0.101", default-features = false, optional = true }
+iroh-blobs = { version = "0.103", default-features = false, optional = true }
 iroh-gossip = { version = "0.101", optional = true }
 iroh-tickets = { version = "1", optional = true }
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time", "signal"], optional = true }
+# `AtomicU64` on targets without 64-bit atomics (Xtensa: the ESP32 repeater); native elsewhere.
+portable-atomic = { version = "1", features = ["fallback"], optional = true }
+# The control API's body type, and `put_content`'s argument without it.
+bytes = { version = "1", optional = true }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "sync", "time"], optional = true }
 n0-future = { version = "0.2", optional = true }
+# Only the CryptoProvider type, for `StashNode::set_crypto_provider` (the ESP32 repeater).
+rustls = { version = "0.23", default-features = false, features = ["std"], optional = true }
 anyhow = { version = "1", optional = true }
 axum = { version = "0.7", optional = true }
 reqwest = { version = "0.13", default-features = false, features = ["json", "rustls", "http2"], optional = true }
@@ -101,3 +124,17 @@ opentelemetry-appender-tracing = { version = "0.31", optional = true }
 name = "trail-stash"
 path = "src/bin/trail-stash.rs"
 required-features = ["live"]
+
+# Load and heap-profile drivers for a repeater (the ESP32 soaks): they need the live node, so the
+# default pure-core `cargo test` leaves them out.
+[[example]]
+name = "repeater_load"
+required-features = ["live"]
+
+[[example]]
+name = "repeater_profile"
+required-features = ["live"]
+
+[dev-dependencies]
+# examples/repeater_profile.rs: where a repeater's heap goes under load.
+dhat = "0.3"

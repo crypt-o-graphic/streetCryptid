@@ -320,6 +320,10 @@ class IrohLocationModule : Module() {
    * restart or replacement builds a new `LocationNode` that knows no listener. Guarded by `nodeLock`.
    */
   private var replicaBridge: ReplicaBridge? = null
+
+  /** Setting a repeater board up over Bluetooth (RepeaterSetup.kt); needs no node. */
+  private val repeaterSetup =
+    RepeaterSetup({ appContext.reactContext?.applicationContext }, { appContext.currentActivity })
   private var multicastLock: WifiManager.MulticastLock? = null
   private var secretsStore: KeystoreDeviceSecrets? = null
 
@@ -532,6 +536,7 @@ class IrohLocationModule : Module() {
     // `WeakReference` only covers a module that has also been collected.
     OnDestroy {
       if (sink?.get() === this@IrohLocationModule) sink = null
+      repeaterSetup.close()
       // A module torn down without its JS calling `shutdown` (a reload, a crashed context) would
       // otherwise hold its leases for the life of the process: the node would never be shut down
       // and, worse, never have this module's listeners detached. Return them, off this thread.
@@ -1205,6 +1210,40 @@ class IrohLocationModule : Module() {
           "lastContactAgeMs" to h.lastContactAgeMs?.toLong(),
         )
       }
+
+    /// How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") Coroutine
+      { ->
+        val n = node ?: throw IllegalStateException("call createNode first")
+        n.repeaterLiveness().map { l ->
+          mapOf(
+            "repeaterId" to l.repeaterId,
+            "stash" to l.stash,
+            "attempts" to l.attempts.toLong(),
+            "answered" to l.answered.toLong(),
+            "fixesDelivered" to l.fixesDelivered.toLong(),
+            "entriesCarried" to l.entriesCarried.toLong(),
+            "lastContactAgeMs" to l.lastContactAgeMs?.toLong(),
+          )
+        }
+      }
+
+    // Setting a repeater board up over Bluetooth: the CompanionDeviceManager picker and one GATT
+    // conversation at a time (RepeaterSetup.kt). Rejections carry RepeaterSetup* codes.
+    AsyncFunction("repeaterSetupSupported") { -> repeaterSetup.supported() }
+    AsyncFunction("repeaterSetupPick") Coroutine { -> repeaterSetup.pick() }
+    AsyncFunction("repeaterSetupConnect") Coroutine
+      { accessoryId: String -> repeaterSetup.connect(accessoryId) }
+    AsyncFunction("repeaterSetupScan") Coroutine { -> repeaterSetup.scan() }
+    AsyncFunction("repeaterSetupJoin") Coroutine
+      { ssid: String, password: String -> repeaterSetup.join(ssid, password) }
+    AsyncFunction("repeaterSetupName") Coroutine { name: String? -> repeaterSetup.name(name) }
+    AsyncFunction("repeaterSetupClaim") Coroutine { -> repeaterSetup.claim() }
+    AsyncFunction("repeaterSetupEnd") Coroutine { forget: Boolean -> repeaterSetup.end(forget) }
+    // The picker's IntentSender answers through the activity.
+    OnActivityResult { _, payload ->
+      repeaterSetup.onActivityResult(payload.requestCode, payload.resultCode, payload.data)
+    }
 
     /// Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") Coroutine

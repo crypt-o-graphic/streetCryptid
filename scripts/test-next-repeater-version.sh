@@ -198,6 +198,20 @@ commit_in "$work" repeater/windows/app/Assets/Plex.ttf "fix: shared desktop font
 expect "macOS shares font inputs" 0.2.1 "$(field version "$(next_macos)")"
 expect "macOS tag namespace" macos-v0.2.1 "$(field tag "$(next_macos)")"
 
+next_esp32() {
+  (cd "$work" && bash scripts/next-repeater-version.sh esp32 "$@")
+}
+expect "ESP32 first release" 0.1.0 "$(field version "$(next_esp32)")"
+git -C "$work" tag esp32-v0.1.0
+commit_in "$work" repeater/host/src/lib.rs "feat(host): desktop only"
+expect "ESP32 does not link the desktop host" false "$(field release "$(next_esp32)")"
+commit_in "$work" repeater/esp32/src/main.rs "fix(esp32): a firmware fix"
+expect "ESP32 firmware fix" 0.1.1 "$(field version "$(next_esp32)")"
+git -C "$work" tag esp32-v0.1.1
+commit_in "$work" repeater/server/src/node.rs "feat(server): the node it links"
+expect "ESP32 links the server node" 0.2.0 "$(field version "$(next_esp32)")"
+expect "ESP32 tag namespace" esp32-v0.2.0 "$(field tag "$(next_esp32)")"
+
 if (cd "$work" && bash scripts/next-repeater-version.sh desktop >/dev/null 2>&1); then
   echo "An unknown product was accepted." >&2
   exit 1

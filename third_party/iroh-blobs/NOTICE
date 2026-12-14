@@ -1,0 +1,26 @@
+iroh-blobs — vendored, modified copy
+====================================
+
+Upstream : https://github.com/n0-computer/iroh-blobs (crates.io `iroh-blobs` 0.103.0)
+License  : MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE in this directory)
+
+Used through `[patch.crates-io]` in ../../Cargo.toml (and repeater/esp32/Cargo.toml). Copied
+from the crates.io package without its CI, lint and release configuration, then:
+
+Modifications by the streetCryptid project
+------------------------------------------
+
+2026-12-13 — reading a request does not reserve its ceiling:
+
+  * src/util/stream.rs: `recv_bytes` and `recv_bytes_exact` for iroh's stream (`recv_growing`)
+    read chunks and grow the buffer with what arrives, each reservation fallible, instead of
+    `vec![0; len]` then `read_exact`. Same results and the same end-of-stream errors; a buffer
+    the heap cannot hold is an `OutOfMemory` error on that request rather than an abort.
+
+  Why: the provider reads every request (`read_to_end_as(MAX_MESSAGE_SIZE)`) through it, so each
+  incoming blob request allocated 1 MiB for a message of tens of bytes. The ESP32 repeater
+  aborted on it twice in a three-hour soak ("memory allocation of 1048576 bytes failed") with
+  2.7 MiB of PSRAM free but no 1 MiB block. On a phone it was a 1 MiB transient per request. `recv_bytes_exact` serves length-prefixed
+  messages, whose length the peer writes.
+
+Drop the patch and this directory if upstream makes the same change; re-apply it when bumping.

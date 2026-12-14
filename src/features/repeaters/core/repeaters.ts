@@ -476,3 +476,67 @@ export function repeaterErrorCopy(error: unknown): string {
   }
   return 'Could not reach the repeater. Try again.';
 }
+
+/**
+ * How a carrier (a machine, a roster's machines together, or the official repeater) has done for
+ * this phone over the last seven days. Mirrors `NativeRepeaterLiveness` without the id.
+ */
+export interface CarrierLiveness {
+  readonly attempts: number;
+  readonly answered: number;
+  readonly fixesDelivered: number;
+  readonly entriesCarried: number;
+  readonly lastContactAgeMs: number | null;
+}
+
+export interface LivenessStatus {
+  /** "answered 18 of 20 · 142 fixes delivered · heard from 3 min ago" */
+  readonly line: string;
+  /** Worth a second look: it mostly did not answer, or has not been heard from in a day. */
+  readonly warn: boolean;
+}
+
+const DAY_MS = 86_400_000;
+
+/** Several machines as one carrier: counts add up, the freshest contact wins. */
+export function combineLiveness(
+  parts: readonly (CarrierLiveness | null | undefined)[]
+): CarrierLiveness | null {
+  const known = parts.filter((p): p is CarrierLiveness => p != null);
+  if (known.length === 0) return null;
+  const ages = known.map((p) => p.lastContactAgeMs).filter((a): a is number => a !== null);
+  return {
+    attempts: known.reduce((n, p) => n + p.attempts, 0),
+    answered: known.reduce((n, p) => n + p.answered, 0),
+    fixesDelivered: known.reduce((n, p) => n + p.fixesDelivered, 0),
+    entriesCarried: known.reduce((n, p) => n + p.entriesCarried, 0),
+    lastContactAgeMs: ages.length > 0 ? Math.min(...ages) : null,
+  };
+}
+
+/**
+ * A carrier's last week in one mono line, or `null` when this phone has nothing to say about it
+ * (never dialled it, never heard from it). Counts, not a percentage: "answered 1 of 1" and
+ * "100%" are different amounts of evidence.
+ */
+export function livenessStatus(
+  liveness: CarrierLiveness | null,
+  formatAge: (ageMs: number) => string
+): LivenessStatus | null {
+  if (!liveness) return null;
+  const { attempts, answered, fixesDelivered, lastContactAgeMs } = liveness;
+  if (attempts === 0 && fixesDelivered === 0 && lastContactAgeMs === null) return null;
+  const parts: string[] = [];
+  if (attempts > 0) parts.push(`answered ${answered} of ${attempts}`);
+  if (fixesDelivered > 0) parts.push(`${count(fixesDelivered, 'fix', 'fixes')} delivered`);
+  parts.push(
+    lastContactAgeMs === null
+      ? 'never heard from'
+      : lastContactAgeMs < 60_000
+        ? 'heard from just now'
+        : `heard from ${formatAge(lastContactAgeMs)} ago`
+  );
+  const mostlySilent = attempts >= 3 && answered * 2 < attempts;
+  const stale = lastContactAgeMs === null || lastContactAgeMs > DAY_MS;
+  return { line: parts.join(' · '), warn: mostlySilent || (attempts > 0 && stale) };
+}

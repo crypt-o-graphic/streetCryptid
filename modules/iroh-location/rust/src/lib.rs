@@ -21,6 +21,8 @@ mod alloc_stats;
 /// The phone's half of the stash's `POST /v1/batch` (module docs).
 mod batch_client;
 mod ble;
+/// How each repeater (and the stash) has been doing for this phone, for its card (module docs).
+mod carrier_stats;
 /// QUIC bytes per (ALPN, remote) for `net.conns`, from an endpoint hook (see the module docs).
 mod conn_ledger;
 mod contact;
@@ -61,6 +63,8 @@ pub mod ratchet;
 pub mod recipients;
 /// Repeaters, the phone's half: rosters, claiming, enrolling, grants (docs/social/REPEATERS.md).
 pub mod repeater;
+/// The phone's half of setting a repeater board up over Bluetooth LE (module docs).
+pub mod repeater_setup;
 pub mod restart;
 pub mod seq_store;
 pub mod session_store;
@@ -426,6 +430,27 @@ pub struct RepeaterHealth {
     /// How many repeaters carry it, across those rosters.
     pub carriers: u32,
     /// Since this process last exchanged anything with a repeater; absent if it has not.
+    pub last_contact_age_ms: Option<u64>,
+}
+
+/// How one durable carrier (a repeater, or the stash) has done for this phone over the last
+/// seven days, for its card in the repeater settings (`carrier_stats`). Kept across restarts.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RepeaterLiveness {
+    /// Its endpoint id, lowercase hex.
+    pub repeater_id: String,
+    /// It is the official repeater (the stash) rather than a machine in a roster.
+    pub stash: bool,
+    /// Pushes and repeater calls that dialled it and waited for an answer.
+    pub attempts: u32,
+    /// Of those, the ones it answered: `answered / attempts` is its reach rate.
+    pub answered: u32,
+    /// Friends' fixes it handed this phone.
+    pub fixes_delivered: u32,
+    /// Entries of this phone's own trail it took.
+    pub entries_carried: u32,
+    /// Since it last exchanged anything with this phone; absent if it never has (or not for a
+    /// month).
     pub last_contact_age_ms: Option<u64>,
 }
 
@@ -2302,6 +2327,17 @@ impl LocationNode {
                         row.record("peer.held_at_cut", held);
                     }
                     row.in_scope(|| {});
+                    // A carrier's row is also its card's reach rate. `Unwaited` says nothing
+                    // either way (nobody waited), so it is not an attempt.
+                    if matches!(role, "repeater" | "stash")
+                        && peer.outcome != docs::PeerOutcome::Unwaited
+                    {
+                        carrier_stats::attempt(
+                            &peer.peer,
+                            peer.outcome == docs::PeerOutcome::Finished,
+                            peer.entries_sent,
+                        );
+                    }
                     if peer.outcome == docs::PeerOutcome::Finished {
                         let path = match EndpointId::from_bytes(&peer.peer) {
                             Ok(id) => delivery_label(&started.endpoint, id).await,
@@ -3319,7 +3355,10 @@ impl LocationNode {
                 (*blobs).clone(),
                 self.data_dir.clone(),
                 Some(trail_book),
-                Some(self.replica_watch(endpoint.clone()).await?),
+                Some({
+                    carrier_stats::attach(&self.state_dir);
+                    self.replica_watch(endpoint.clone()).await?
+                }),
             )
             .await
             .map_err(|e| LocationError::Network(e.to_string()))?,
@@ -3415,6 +3454,7 @@ impl LocationNode {
         // This is not a new wait: holding `inner` across the build used to serialize these two for
         // free. Splitting the locks is what made it explicit, and the build is now bounded
         // (`ATTACH_TIMEOUT` + `ENDPOINT_BIND_TIMEOUT`), so the wait is finite where it was not.
+        carrier_stats::flush();
         tracing::info!("shutdown: taking starting lock");
         let _starting = self.starting.lock().await;
         tracing::info!("shutdown: taking inner lock");
@@ -4048,6 +4088,26 @@ impl LocationNode {
             last_contact_age_ms: contact::last_repeater_contact_ms()
                 .map(|at| now_ms().saturating_sub(at)),
         })
+    }
+
+    /// How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+    /// it delivered, when it last talked. A local read that dials nothing; empty until the node
+    /// has started once in this process (that is when the book is read from `state_dir`).
+    pub async fn repeater_liveness(&self) -> Vec<RepeaterLiveness> {
+        let stash = self.peer_roles().await.stash().copied();
+        let now = now_ms();
+        carrier_stats::summaries()
+            .into_iter()
+            .map(|s| RepeaterLiveness {
+                repeater_id: encode_hex(&s.peer),
+                stash: stash == Some(s.peer),
+                attempts: s.attempts,
+                answered: s.answered,
+                fixes_delivered: s.fixes_delivered,
+                entries_carried: s.entries_carried,
+                last_contact_age_ms: s.last_contact_at.map(|at| now.saturating_sub(at)),
+            })
+            .collect()
     }
 
     /// Where the native drain path will push right now. For diagnostics and `device.health`.
@@ -5818,6 +5878,9 @@ impl docs::ReplicaObserver for ReplicaWatch {
                     .collect();
                 for author in &authors {
                     contact::record_provenance(&roles, author, &peer, &path);
+                }
+                if matches!(roles.role(&peer), "repeater" | "stash") {
+                    carrier_stats::delivered(&peer, authors.len() as u32);
                 }
             }
         });

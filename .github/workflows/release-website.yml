@@ -70,6 +70,12 @@ jobs:
           } >> "$GITHUB_OUTPUT"
           echo "### Website ${version} at \`${short}\`" >> "$GITHUB_STEP_SUMMARY"
 
+      # The browser flasher at /repeater/esp32 serves the newest ESP32 release from this origin
+      # (GitHub's downloads have no CORS). release-repeater-esp32.yml dispatches this workflow
+      # after each firmware release, so the site follows it.
+      - name: Fetch the ESP32 firmware
+        run: bash website/fetch-esp32-firmware.sh
+
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
