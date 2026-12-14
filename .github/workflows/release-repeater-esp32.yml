@@ -114,7 +114,9 @@ jobs:
     name: Build and sign (${{ matrix.board }})
     needs: version
     if: needs.version.outputs.release == 'true'
-    runs-on: ubuntu-latest
+    # Not ubuntu-latest: ESP-IDF v5.3's esp-clang links libxml2.so.2, and Ubuntu 26.04 ships only
+    # libxml2.so.16, so ESP-IDF's tool check fails before anything builds. Move with ESP-IDF.
+    runs-on: ubuntu-24.04
     timeout-minutes: 90
     strategy:
       fail-fast: true
@@ -145,7 +147,7 @@ jobs:
             ~/export-esp.sh
             ~/.cargo/bin/espflash
             ~/.cargo/bin/ldproxy
-          key: esp32-toolchains-${{ hashFiles('repeater/esp32/rust-toolchain.toml', 'repeater/esp32/.cargo/config.toml') }}-v1
+          key: esp32-toolchains-ubuntu-24.04-${{ hashFiles('repeater/esp32/rust-toolchain.toml', 'repeater/esp32/.cargo/config.toml') }}-v1
 
       - name: Install the ESP toolchains
         run: |
