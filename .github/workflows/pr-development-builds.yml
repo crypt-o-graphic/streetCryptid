@@ -783,3 +783,43 @@ jobs:
             fi
             exit 1
           fi
+
+      # The builds server is tailnet-only, so this job joins the tailnet to reach it.
+      # Runs even when the Discord step failed: the two notifications are independent.
+      - name: Connect to Tailscale
+        if: ${{ !cancelled() }}
+        uses: tailscale/github-action@306e68a486fd2350f2bfc3b19fcd143891a4a2d8 # v4.1.3
+        with:
+          oauth-client-id: ${{ secrets.TS_OAUTH_CLIENT_ID }}
+          oauth-secret: ${{ secrets.TS_OAUTH_SECRET }}
+          tags: tag:ci,tag:ci-builds
+          hostname: ci-ephemeral
+
+      # The server the builds were uploaded to is also the storefront that lists them.
+      # An upload alone belongs to no PR, so this says which PR, commit and platform
+      # each one is (and reports a failed build, which has no upload). The server's
+      # URL and token never reach the log (scripts/register-storefront-build.sh).
+      # Never fails the job: the Discord thread already carries the links.
+      - name: List the builds on the storefront
+        if: ${{ !cancelled() }}
+        continue-on-error: true
+        env:
+          DISTRIBUTOR_TOKEN: ${{ secrets.DISTRIBUTOR_TOKEN }}
+          APP_SLUG: streetcryptid
+          APP_NAME: streetCryptid
+          APP_REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          register() {
+            local platform="$1" result="$2" path="$3"
+            case "$result" in
+              success) [[ -n "$path" ]] || return 0 ;;
+              failure) path="" ;;
+              # Skipped or cancelled: nothing to list.
+              *) return 0 ;;
+            esac
+            bash scripts/register-storefront-build.sh "$platform" "$result" "$path" >/dev/null 2>&1 ||
+              echo "Could not list the $platform build on the storefront." >&2
+          }
+          register ios "$IOS_RESULT" "$IOS_PATH"
+          register android "$ANDROID_RESULT" "$ANDROID_PATH"
