@@ -1,0 +1,267 @@
+name: Release / repeater esp32
+
+# Cuts the ESP32-S3 firmware's releases (repeater/esp32), which boards install themselves
+# (src/update.rs): an `esp32-vX.Y.Z` release with the update image, a full image for a first USB
+# flash, checksums and the signed `manifest.json`, and the same manifest on the `esp32-latest`
+# release, which is the one URL every board asks.
+#
+# The manifest's signature (ed25519 over its version, size and SHA-256) is made here, and only
+# here, with the ESP32_FIRMWARE_SIGNING_KEY secret; boards check it against the public key
+# compiled into them. Rotating the key means a release signed with the old key whose firmware
+# carries the new public key, before the secret changes.
+#
+# A push to main that touches what the firmware is built from resolves the next version with
+# scripts/next-repeater-version.sh esp32 (the Conventional Commit rules every product uses). A
+# `esp32-v*` tag pushed by hand publishes that version on its own, and the dispatch can force a
+# bump. The tag this workflow creates does not start it again: GITHUB_TOKEN pushes never trigger
+# workflows.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - repeater/esp32/**
+      - repeater/server/src/**
+      - repeater/server/Cargo.toml
+      - repeater/protocol/**
+      - Cargo.toml
+      - Cargo.lock
+      - rust-toolchain.toml
+      - third_party/**
+      - .github/workflows/release-repeater-esp32.yml
+    tags:
+      - esp32-v*
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: Release to cut. `auto` follows the Conventional Commits since the last ESP32 tag.
+        type: choice
+        options:
+          - auto
+          - patch
+          - minor
+          - major
+        default: auto
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-repeater-esp32
+  cancel-in-progress: false
+
+jobs:
+  version:
+    name: Resolve the release
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      release: ${{ steps.ver.outputs.release }}
+      version: ${{ steps.ver.outputs.version }}
+      tag: ${{ steps.ver.outputs.tag }}
+      create_tag: ${{ steps.ver.outputs.create_tag }}
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+
+      - name: Resolve the release
+        id: ver
+        env:
+          BUMP: ${{ inputs.bump || 'auto' }}
+        run: |
+          set -euo pipefail
+          if [[ "$GITHUB_REF_TYPE" == "tag" ]]; then
+            version="${GITHUB_REF_NAME#esp32-v}"
+            # Boards compare MAJOR.MINOR.PATCH only, and take no pre-release over a release.
+            if [[ ! "$version" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+              echo 'ESP32 tags are esp32-vMAJOR.MINOR.PATCH.' >&2
+              exit 1
+            fi
+            release=true
+            tag="$GITHUB_REF_NAME"
+            create_tag=false
+          else
+            out="$(bash scripts/next-repeater-version.sh esp32 --force "$BUMP")"
+            echo "$out"
+            release="$(sed -n 's/^release=//p' <<<"$out")"
+            version="$(sed -n 's/^version=//p' <<<"$out")"
+            tag="$(sed -n 's/^tag=//p' <<<"$out")"
+            if [[ "$GITHUB_REF" != "refs/heads/main" ]]; then
+              release=false
+            fi
+            create_tag="$release"
+          fi
+          {
+            echo "release=${release}"
+            echo "version=${version}"
+            echo "tag=${tag}"
+            echo "create_tag=${create_tag}"
+          } >> "$GITHUB_OUTPUT"
+          {
+            echo "### ESP32 firmware"
+            if [[ "$release" == "true" ]]; then
+              echo "Release **${tag}** at \`${GITHUB_SHA::7}\`."
+            else
+              echo "No release: nothing since the last ESP32 tag that ships."
+            fi
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  build:
+    name: Build and sign
+    needs: version
+    if: needs.version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      VERSION: ${{ needs.version.outputs.version }}
+      SC_FIRMWARE_VERSION: ${{ needs.version.outputs.version }}
+      # Compiled in, as for the desktop repeaters; kept in repository variables and secrets.
+      SC_REPEATER_OTEL_ENDPOINT: ${{ vars.REPEATER_OTEL_ENDPOINT }}
+      SC_REPEATER_RELAY_URLS: ${{ vars.REPEATER_RELAY_URLS }}
+      SC_REPEATER_RELAY_TOKEN: ${{ secrets.REPEATER_RELAY_TOKEN }}
+      CARGO_TERM_COLOR: always
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Restore the ESP toolchains
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: |
+            ~/.espressif
+            ~/.rustup/toolchains/esp
+            ~/export-esp.sh
+            ~/.cargo/bin/espflash
+            ~/.cargo/bin/ldproxy
+          key: esp32-toolchains-${{ hashFiles('repeater/esp32/rust-toolchain.toml', 'repeater/esp32/.cargo/config.toml') }}-v1
+
+      - name: Install the ESP toolchains
+        run: |
+          set -euo pipefail
+          if [[ ! -f ~/export-esp.sh ]]; then
+            curl --fail --location --silent --show-error \
+              https://github.com/esp-rs/espup/releases/latest/download/espup-x86_64-unknown-linux-gnu \
+              -o /tmp/espup
+            chmod +x /tmp/espup
+            /tmp/espup install --targets esp32s3 --std
+          fi
+          if [[ ! -x ~/.cargo/bin/espflash || ! -x ~/.cargo/bin/ldproxy ]]; then
+            sudo apt-get update && sudo apt-get install --yes --no-install-recommends libudev-dev
+            cargo install ldproxy espflash --locked
+          fi
+
+      - name: Build
+        working-directory: repeater/esp32
+        run: |
+          set -euo pipefail
+          # shellcheck source=/dev/null
+          . ~/export-esp.sh
+          cargo build --release --locked
+
+      - name: Images
+        working-directory: repeater/esp32
+        run: |
+          set -euo pipefail
+          out="$GITHUB_WORKSPACE/dist"
+          mkdir -p "$out"
+          elf=target/xtensa-esp32s3-espidf/release/streetcryptid-repeater-esp32
+          # What a board installs into its other slot.
+          espflash save-image --chip esp32s3 --flash-size 32mb "$elf" \
+            "$out/streetcryptid-repeater-esp32-${VERSION}.bin"
+          # A first flash over USB: this build's bootloader (rollback), the table and the app.
+          espflash save-image --chip esp32s3 --flash-size 32mb --merge \
+            --bootloader target/xtensa-esp32s3-espidf/release/bootloader.bin \
+            --partition-table partitions.csv \
+            "$elf" "$out/streetcryptid-repeater-esp32-${VERSION}-full.bin"
+
+      - name: Sign the manifest
+        env:
+          SIGNING_KEY: ${{ secrets.ESP32_FIRMWARE_SIGNING_KEY }}
+          REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          set -euo pipefail
+          umask 077
+          cd dist
+          image="streetcryptid-repeater-esp32-${VERSION}.bin"
+          size="$(stat -c %s "$image")"
+          sha="$(sha256sum "$image" | cut -d' ' -f1)"
+          # Exactly what src/update.rs rebuilds and checks (`Manifest::signed`).
+          printf 'streetcryptid-esp32-firmware v1\nversion=%s\nsize=%s\nsha256=%s\n' \
+            "$VERSION" "$size" "$sha" > /tmp/signed
+          key="$(mktemp)"
+          printf '%s\n' "$SIGNING_KEY" > "$key"
+          openssl pkeyutl -sign -rawin -inkey "$key" -in /tmp/signed -out /tmp/sig
+          # Check it against the public key the firmware carries before anything is published.
+          pub="$(grep -A3 'const PUBLIC_KEY' "$GITHUB_WORKSPACE/repeater/esp32/src/update.rs" | grep -oE '[0-9a-f]{64}' | head -1)"
+          derived="$(openssl pkey -in "$key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)"
+          rm -f "$key"
+          if [[ -z "$pub" || "$pub" != "$derived" ]]; then
+            echo "The signing key does not match PUBLIC_KEY in repeater/esp32/src/update.rs." >&2
+            exit 1
+          fi
+          signature="$(xxd -p -c 128 /tmp/sig)"
+          jq -n \
+            --arg version "$VERSION" \
+            --arg url "https://github.com/${REPO}/releases/download/${TAG}/${image}" \
+            --argjson size "$size" \
+            --arg sha256 "$sha" \
+            --arg signature "$signature" \
+            '{version: $version, url: $url, size: $size, sha256: $sha256, signature: $signature}' \
+            > manifest.json
+          cat manifest.json
+          sha256sum ./*.bin manifest.json | sed 's# \./# #' > SHA256SUMS
+
+      - uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: repeater-esp32
+          path: dist/*
+          if-no-files-found: error
+
+  publish:
+    name: Publish
+    needs:
+      - version
+      - build
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          name: repeater-esp32
+          path: dist
+
+      - name: Publish the release, then point boards at it
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+          CREATE_TAG: ${{ needs.version.outputs.create_tag }}
+          COMMIT: ${{ github.sha }}
+        run: |
+          set -euo pipefail
+          if [[ "$CREATE_TAG" == "true" ]]; then
+            target=(--target "$COMMIT")
+          else
+            target=(--verify-tag)
+          fi
+          gh release create "$TAG" dist/* "${target[@]}" --prerelease --latest=false \
+            --title "streetCryptid ESP32 repeater $VERSION" \
+            --notes "Firmware for ESP32-S3 boards with 32 MB flash and PSRAM (the Seeed reTerminal E1002 and others), built from $COMMIT. Boards on an earlier release install it themselves within a day. A first flash over USB: \`espflash write-bin 0x0 streetcryptid-repeater-esp32-${VERSION}-full.bin\`, then \`espflash erase-region 0x1c10000 0x2000\`; see repeater/esp32/README.md. Check downloads against SHA256SUMS."
+          # Last, and only once the versioned release (which the manifest's URL names) exists.
+          if gh release view esp32-latest >/dev/null 2>&1; then
+            gh release upload esp32-latest dist/manifest.json --clobber
+          else
+            gh release create esp32-latest dist/manifest.json --target "$COMMIT" --prerelease --latest=false \
+              --title "streetCryptid ESP32 repeater: latest" \
+              --notes "Where boards look for updates: manifest.json names the newest esp32-v* release's image, signed. Not a release of its own."
+          fi
