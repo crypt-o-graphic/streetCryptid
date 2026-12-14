@@ -22,6 +22,7 @@ board="${2:-}"
 case "$board" in
   reterminal-e1002)
     cargo_args=(--release)
+    profile_args=(--release)
     profile_dir=release
     flash_size=32mb
     partitions=partitions.csv
@@ -30,8 +31,8 @@ case "$board" in
     ;;
   t-dongle-s3-plus)
     # Size over speed and a quieter ESP-IDF: its update slot is 7.25 MB (README, "Boards").
-    cargo_args=(--profile small --no-default-features --features t-dongle-s3-plus
-      --config 'unstable.build-std-features=["optimize_for_size"]')
+    profile_args=(--profile small --config 'unstable.build-std-features=["optimize_for_size"]')
+    cargo_args=("${profile_args[@]}" --no-default-features --features t-dongle-s3-plus)
     profile_dir=small
     flash_size=16mb
     partitions=boards/t-dongle-s3-plus/partitions.csv
@@ -48,7 +49,32 @@ esac
 out_dir="$target_dir/xtensa-esp32s3-espidf/$profile_dir"
 elf="$out_dir/streetcryptid-repeater-esp32"
 
+# ESP-IDF's GCC on PATH, for the C in Rust crates (ring; CC_xtensa_esp32s3_espidf in
+# .cargo/config.toml). espup no longer installs it with `--std`: esp-idf-sys's build downloads it
+# into ~/.espressif, but ring compiles alongside that build, before it exists. So: build esp-idf-sys
+# first when it is not there yet, then put it on PATH.
+gcc_on_path() {
+  local bin
+  command -v xtensa-esp32s3-elf-gcc >/dev/null && return 0
+  for bin in "$HOME"/.espressif/tools/xtensa-esp-elf/*/xtensa-esp-elf/bin; do
+    if [[ -x "$bin/xtensa-esp32s3-elf-gcc" ]]; then
+      PATH="$bin:$PATH"
+      export PATH
+      return 0
+    fi
+  done
+  return 1
+}
+
 build() {
+  if ! gcc_on_path; then
+    CARGO_TARGET_DIR="$target_dir" ESP_IDF_SDKCONFIG_DEFAULTS="$sdkconfig" \
+      cargo build --locked "${profile_args[@]}" -p esp-idf-sys
+    gcc_on_path || {
+      echo "ESP-IDF's xtensa-esp32s3-elf-gcc is not in ~/.espressif after building esp-idf-sys." >&2
+      exit 1
+    }
+  fi
   CARGO_TARGET_DIR="$target_dir" ESP_IDF_SDKCONFIG_DEFAULTS="$sdkconfig" \
     cargo build --locked "${cargo_args[@]}"
 }
