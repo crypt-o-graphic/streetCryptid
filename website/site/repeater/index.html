@@ -87,7 +87,7 @@
               Docker
             </button>
             <button role="tab" type="button" id="tab-esp32" aria-controls="os-esp32">
-              ESP32 board
+              ESP32 board (experimental)
             </button>
           </div>
 
@@ -432,6 +432,11 @@
           </div>
           <!-- ── ESP32 ───────────────────────────────────────────────────────── -->
           <div class="panel" role="tabpanel" id="os-esp32" aria-labelledby="tab-esp32">
+            <p class="notice">
+              <strong>Experimental.</strong> Tested only on the Seeed reTerminal E1002, and it needs
+              the same hardware: an ESP32-S3 with 8 MB of PSRAM and 32 MB of flash. Most ESP32
+              boards, including the common 16 MB ESP32-S3 ones, won't run it yet.
+            </p>
             <ol class="steps">
               <li>
                 <h2>Flash it from the browser</h2>

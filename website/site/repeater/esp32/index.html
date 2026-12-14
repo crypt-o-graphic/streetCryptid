@@ -35,6 +35,15 @@
           <h1>Flash an ESP32 repeater</h1>
         </div>
 
+        <p class="notice">
+          <strong>Experimental.</strong> Tested only on the Seeed reTerminal E1002. It needs an
+          <strong>ESP32-S3 with 8 MB of octal PSRAM and 32 MB of quad flash</strong>; the common 16
+          MB boards (modules marked <code>N16R8</code>), boards with 2 MB of PSRAM
+          (<code>R2</code>), other ESP32 chips and 32 MB octal-flash modules (<code>N32R8V</code>)
+          won't run it, though the flasher will still write to an ESP32-S3 that doesn't match. If
+          yours isn't one of these, don't flash it yet: support for smaller boards is planned.
+        </p>
+
         <section class="sheet-card">
           <ol class="steps">
             <li>

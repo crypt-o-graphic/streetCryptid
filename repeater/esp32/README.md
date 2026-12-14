@@ -14,6 +14,10 @@ reTerminal E1002 (ESP32-S3R8, 32 MB flash, CH340 serial; its e-paper is not used
 
 ## Flash a release
 
+**Experimental**, and only for the hardware above: an ESP32-S3 with 8 MB of octal PSRAM and 32 MB
+of quad flash (tested on the reTerminal E1002). 16 MB boards (`N16R8`), `R2` PSRAM, other ESP32
+chips and octal-flash modules do not run it yet; the flasher checks only the chip family.
+
 **From the browser:** <https://streetcrypt.id/repeater/esp32/> in Chrome or Edge on a computer,
 with the board on USB. It installs the newest `esp32-v*` release (ESP Web Tools over Web Serial,
 `website/site/repeater/esp32/`; the website fetches each release when it is cut). Erase a new
