@@ -1563,7 +1563,7 @@ impl LocationNode {
         if !gate.begin() {
             return;
         }
-        let me = self.roster_key().verifying_key().to_bytes();
+        let key = self.roster_key();
         let endpoint = live.endpoint.clone();
         let span = tracing::info_span!(
             "repeater.deliver",
@@ -1578,7 +1578,7 @@ impl LocationNode {
                 let mut delivered = 0usize;
                 loop {
                     passes += 1;
-                    delivered += repeater::deliver(&endpoint, &me, &book).await;
+                    delivered += repeater::deliver(&endpoint, &key, &book).await;
                     if !gate.finish() {
                         break;
                     }
@@ -1644,8 +1644,8 @@ impl LocationNode {
                 // Publish before fetching: what we owe a repeater (an `Enroll` it never heard,
                 // a `Withdraw`, an owner's `Remove`) is what decides its answer to the fetch and
                 // to the grants below.
-                let delivered = repeater::deliver(&endpoint, &me, &book).await;
-                let refreshed = repeater::refresh(&endpoint, &me, &book).await;
+                let delivered = repeater::deliver(&endpoint, &key, &book).await;
+                let refreshed = repeater::refresh(&endpoint, &key, &book).await;
                 // After the refresh, so the card says what the repeaters say: a roster that has
                 // removed us drops off it.
                 publish_repeater_card(&profile, &key, &book).await;
