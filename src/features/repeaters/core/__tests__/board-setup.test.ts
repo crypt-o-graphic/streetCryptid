@@ -1,4 +1,11 @@
-import { setupErrorMessage, signalBars, tidyNetworks, waitForClaimLink } from '../board-setup';
+import {
+  claimUntilAnswered,
+  setupErrorMessage,
+  signalBars,
+  tidyNetworks,
+  waitForClaimLink,
+} from '../board-setup';
+import { NO_ANSWER } from '../repeaters';
 
 describe('setupErrorMessage', () => {
   it('passes the board’s own reason through Expo’s wrapping', () => {
@@ -86,5 +93,35 @@ describe('waitForClaimLink', () => {
       waitForClaimLink({ claim }, { ...clock(), cancelled: () => left-- <= 0 })
     ).resolves.toEqual({ kind: 'timeout' });
     expect(claim).toHaveBeenCalledTimes(2);
+  });
+});
+
+describe('claimUntilAnswered', () => {
+  function clock() {
+    let t = 0;
+    return { now: () => t, sleep: async (ms: number) => void (t += ms) };
+  }
+
+  it('tries a board that does not answer yet again, until it does', async () => {
+    const outcomes = [NO_ANSWER, NO_ANSWER, null];
+    const attempt = jest.fn(async () => outcomes.shift()!);
+    await expect(claimUntilAnswered(attempt, clock())).resolves.toBeNull();
+    expect(attempt).toHaveBeenCalledTimes(3);
+  });
+
+  it('takes a refusal as the answer', async () => {
+    const attempt = jest.fn(async () => 'Someone has already claimed this repeater.');
+    await expect(claimUntilAnswered(attempt, clock())).resolves.toBe(
+      'Someone has already claimed this repeater.'
+    );
+    expect(attempt).toHaveBeenCalledTimes(1);
+  });
+
+  it('gives up on silence at the deadline', async () => {
+    const attempt = jest.fn(async () => NO_ANSWER);
+    await expect(
+      claimUntilAnswered(attempt, { ...clock(), timeoutMs: 9_000, intervalMs: 3_000 })
+    ).resolves.toBe(NO_ANSWER);
+    expect(attempt).toHaveBeenCalledTimes(4);
   });
 });
