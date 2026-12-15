@@ -1216,7 +1216,26 @@ fn load_secret_key(dir: &Path) -> Result<SecretKey> {
 /// The roster goes from disk, not through the running node, so a node that is wedged or still
 /// starting cannot stop a reset; the node releases every namespace it carried at its next start,
 /// as an unclaimed repeater does.
+///
+/// The forgetting runs on a thread of its own with an internal-RAM stack: writing flash turns the
+/// cache off, and with it PSRAM, so a caller on a PSRAM stack (the button's thread) would trip
+/// `esp_task_stack_is_sane_cache_disabled` and crash with nothing forgotten.
 fn factory_reset() -> ! {
+    pthread_cfg(c"reset", false);
+    let forgot = std::thread::Builder::new()
+        .name("reset".into())
+        .stack_size(8 * 1024)
+        .spawn(forget_everything)
+        .map(|t| t.join().is_ok())
+        .unwrap_or(false);
+    if !forgot {
+        println!("Reset: could not run; restarting into setup without it.");
+    }
+    setup::reboot_into_setup()
+}
+
+/// [`factory_reset`]'s flash writes.
+fn forget_everything() {
     match trail_stash::repeater::Repeater::release_offline(Path::new(STATE_DIR)) {
         Ok(true) => println!("Reset: forgot the owner."),
         Ok(false) => {}
@@ -1234,7 +1253,6 @@ fn factory_reset() -> ! {
         }
         None => println!("Reset: could not open settings to forget the network."),
     }
-    setup::reboot_into_setup()
 }
 
 fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
