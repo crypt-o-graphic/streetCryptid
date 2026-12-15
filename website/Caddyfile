@@ -61,7 +61,9 @@
 	# A repeater's claim QR code, the same way: its ticket and secret ride in the fragment.
 	# /repeater/claim is what repeaters print and the app claims; bare /repeater is the setup guide
 	# (and what repeaters printed before 2026-11-15, which the same page still hands to the app).
-	@repeater path /repeater /repeater/ /repeater/claim /repeater/claim/
+	# /repeater/setup is the QR code a board's screen shows while it waits for setup: the app opens
+	# it as Bluetooth setup, and a phone without the app gets the guide.
+	@repeater path /repeater /repeater/ /repeater/claim /repeater/claim/ /repeater/setup /repeater/setup/
 	rewrite @repeater /repeater/index.html
 
 	file_server

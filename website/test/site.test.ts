@@ -34,12 +34,12 @@ describe('association files', () => {
     }
   });
 
-  test('apple-app-site-association claims /pair and /repeater for the app', () => {
+  test('apple-app-site-association claims /pair and the repeater links for the app', () => {
     const aasa = JSON.parse(read('.well-known/apple-app-site-association'));
     const [details] = aasa.applinks.details;
     expect(details.appIDs).toEqual(['X37464B5A7.com.unrealjune.streetcryptid']);
     const paths = details.components.map((c: { '/': string }) => c['/']);
-    for (const path of ['/pair', '/pair/', '/repeater/claim']) {
+    for (const path of ['/pair', '/pair/', '/repeater/claim', '/repeater/setup']) {
       expect(paths).toContain(path);
     }
     // The setup guide has to open in a browser on a phone that has the app.
