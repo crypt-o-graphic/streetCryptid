@@ -79,6 +79,16 @@ const ADMIT_MIN_FREE: usize = 1536 * 1024;
 const ADMIT_MIN_BLOCK: usize = 128 * 1024;
 /// Connections held at once, both ways.
 const MAX_CONNECTIONS: usize = 48;
+/// Below this much free PSRAM, or past [`REAP_ABOVE`] connections, quiet connections are closed
+/// (`short_of_room`, `StashNode::set_reaper`) before admission has to start refusing new ones
+/// ([`ADMIT_MIN_FREE_INCOMING`] is below it). A connection costs ~80 KiB here: on 2026-12-15
+/// thirty-four peers held theirs open all night (iroh's pings keep a connection alive whether or
+/// not it is used), PSRAM sat near 1 MiB, and ~1000 connections were refused, the owner's phone's
+/// among them.
+const REAP_BELOW_FREE: usize = 3 * 1024 * 1024;
+const REAP_ABOVE: usize = 24;
+/// How long a connection must have carried no stream data to be closed for room.
+const REAP_IDLE: Duration = Duration::from_secs(45);
 /// New incoming handshakes per second, and the burst allowed above it. A handshake is ~100 ms of
 /// this core's crypto (X25519 31 ms twice, Ed25519 17 + 25 ms); past the rate the runtime
 /// fell seconds behind, peers abandoned handshakes half done and retried, and each abandoned
@@ -447,6 +457,7 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
     report_heap("before node");
     StashNode::set_dns_resolver(dns::resolver());
     StashNode::set_admission(admit);
+    StashNode::set_reaper(short_of_room, REAP_IDLE);
     StashNode::set_crypto_provider(hwcrypto::provider());
     StashNode::set_ca_tls_config(tls_cache::ca_tls_config());
     tokio::spawn(async {
@@ -957,6 +968,18 @@ fn status() {
                 repeater.name().unwrap_or_else(|| "(none)".into()),
                 repeater.is_claimed(),
             );
+            // Which protocols hold the open connections, and how long the quietest have been.
+            let quiet = StashNode::connection_quiet_times();
+            let mut by_alpn: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
+            for (alpn, q) in &quiet {
+                let e = by_alpn.entry(alpn.clone()).or_default();
+                e.0 += 1;
+                e.1 = e.1.max(q.as_secs());
+            }
+            println!("conns    {} open", quiet.len());
+            for (alpn, (n, longest)) in by_alpn {
+                println!("         {n:>3} {alpn} (quiet up to {longest}s)");
+            }
         }
         None => println!("The repeater is still starting."),
     }
@@ -1285,6 +1308,13 @@ fn admit(at: ConnAdmission, live: usize) -> bool {
         REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     ok
+}
+
+/// Whether the node should close a quiet connection to make room: see [`REAP_BELOW_FREE`].
+fn short_of_room(live: usize) -> bool {
+    let free =
+        unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT) };
+    live > 0 && (free < REAP_BELOW_FREE || live > REAP_ABOVE)
 }
 
 /// The handshake token bucket (`HANDSHAKES_PER_SEC`, `HANDSHAKE_BURST`).

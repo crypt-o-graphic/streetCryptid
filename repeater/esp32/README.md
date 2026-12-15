@@ -233,6 +233,14 @@ sites, not bytes, and compare dumps taken at the same load. Load comes from
   connections. Without it, peers abandoned handshakes the saturated core had not finished and
   retried, and noq's connection-id table took all 8 MiB within two minutes while fewer than ten
   connections were ever open.
+- **Quiet connections are closed when room runs short** (`StashNode::set_reaper`). iroh pings
+  every connection to keep it alive, so one a peer is not using is never closed for idleness,
+  and each holds ~80 KiB of PSRAM. On 2026-12-15 thirty-four peers held theirs open for hours,
+  free PSRAM sat near 1 MiB, and admission refused about a thousand new ones, the owner's phone
+  among them. Now, below 3 MiB free or past 24 connections, the connection with no stream data
+  for longest (45 s at least) is closed every few seconds, before admission's 2 MiB floor is
+  reached; a peer dials again when it has something to say. `status` lists open connections by
+  protocol and how long the quietest have been idle.
 - **noq-proto is vendored** (`third_party/noq-proto`, NOTICE). Its per-connection path tables were
   B-trees whose leaves reserve eleven entries for the one path a connection usually has, and it
   issued twelve connection ids per path, each a routing-table entry; on this target it issues
