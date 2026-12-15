@@ -446,11 +446,16 @@ on a foreground launch (`syncStashGrants`), so a phone driven by the native runt
 after a stash restart. `reason` says what triggered it: `start` (every node start, app or
 background), `delivery-config` (the stash opt-in changed, or a floored re-grant on the app's
 launch-time write), `import` (one new friend), `untracked` (the upload saw a stash that has
-forgotten us; floored at 10 min), `app` (JS asked). `registered`/`failed` count namespaces.
+forgotten us; floored at 10 min), `batch` (a batch was refused as an unknown namespace: waited for,
+at most 5 s, and the batch sent again), `app` (JS asked). `registered`/`failed` count namespaces.
+A stash restart met by a publish reads `stash.batch{batch.outcome="forgotten"}`, then
+`stash.grant{reason="batch"}`, then `stash.batch{batch.outcome="ok"}`. A `forgotten` with no `ok`
+after it is an envelope that stayed on the phone (2026-12-13: the iroh push raced the grant).
 
 ```traceql
 { name = "stash.grant" && span.failed > 0 }
 { name = "stash.grant" && span.reason = "untracked" }
+{ name = "stash.batch" && span.batch.outcome = "forgotten" }
 ```
 
 A stash restart is visible from the stash's own log (`stash up`), and should be followed within a
