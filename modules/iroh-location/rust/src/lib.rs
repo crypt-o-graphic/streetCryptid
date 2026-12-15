@@ -1268,16 +1268,17 @@ impl LocationNode {
         self.replica_listener.set(None);
     }
 
-    /// Grant the trail stash replication of our trail namespace and every friend's (see
-    /// [`stash`]). Does nothing when the stash is not opted into. The HTTP runs on its own task, so
-    /// no caller ever waits on the stash; what this awaits is local (the delivery store and one
-    /// docs ticket).
     /// One request to the stash's batch endpoint: our entries written since the last batch that
     /// stored them (when `publish`), and every friend namespace newer than what we hold. What comes
     /// back is inserted into the replica as a sync would, delivered by the stash.
     ///
     /// `Err` means the batch did not do its job and the caller should use iroh as before: the
     /// stash has no batch endpoint, could not be reached, or did not store everything published.
+    ///
+    /// A stash that restarted has forgotten our namespace and stores nothing until it is granted
+    /// again. The grant is WAITED for here and the batch sent once more, all inside `timeout`: on
+    /// 2026-12-13 the grant ran on its own task beside the iroh push, the push lost by 45 ms, and
+    /// the phone was suspended with a session restart its friend never received.
     async fn stash_batch(
         &self,
         base_url: &str,
@@ -1286,9 +1287,54 @@ impl LocationNode {
         pull: bool,
         timeout: std::time::Duration,
     ) -> Result<(), batch_client::BatchFailure> {
+        static PUBLISHED_UNTIL_US: AtomicU64 = AtomicU64::new(0);
+        let deadline = n0_future::time::Instant::now() + timeout;
+        let since = publish.then(|| PUBLISHED_UNTIL_US.load(Ordering::Relaxed));
+        let mut outcome = self
+            .stash_batch_once(base_url, psk, since, pull, timeout)
+            .await;
+        if matches!(outcome, Err(batch_client::BatchFailure::Forgotten)) {
+            // Not floored: this is the stash naming our namespace as unknown, not the ambiguous
+            // `untracked`, and it stops as soon as one grant lands.
+            let grant = self
+                .start_stash_grant(StashGrant::All { floored: false }, "batch")
+                .await;
+            let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
+            // Giving up on the wait leaves the grant running; only this publish stops waiting.
+            let granted = match grant {
+                Some(grant) => matches!(
+                    n0_future::time::timeout(left.min(stash::REGRANT_WAIT), grant).await,
+                    Ok(Ok(report)) if report.registered > 0
+                ),
+                None => false,
+            };
+            let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
+            if granted && !left.is_zero() {
+                // From the beginning: it forgot what earlier batches stored as well, the control
+                // record that carries our restart requests included.
+                outcome = self
+                    .stash_batch_once(base_url, psk, Some(0), false, left)
+                    .await;
+            }
+        }
+        if let Some(newest) = outcome? {
+            PUBLISHED_UNTIL_US.fetch_max(newest, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// One exchange of [`Self::stash_batch`]. `publish_since` is the timestamp to publish our
+    /// entries from, `None` to publish nothing; returns the newest timestamp the stash now holds.
+    async fn stash_batch_once(
+        &self,
+        base_url: &str,
+        psk: Option<&str>,
+        publish_since: Option<u64>,
+        pull: bool,
+        timeout: std::time::Duration,
+    ) -> Result<Option<u64>, batch_client::BatchFailure> {
         use streetcryptid_repeater::stash_batch::{BatchRequest, PublishStatus, BATCH_VERSION};
         use tracing::Instrument;
-        static PUBLISHED_UNTIL_US: AtomicU64 = AtomicU64::new(0);
 
         let span = tracing::info_span!(
             "stash.batch",
@@ -1311,13 +1357,15 @@ impl LocationNode {
                 .await
                 .map_err(|e| batch_client::BatchFailure::Transport(e.to_string()))?;
             let trail = started.trail.clone();
-            let (publish_entries, newest) = if publish {
-                trail
-                    .own_signed_since(PUBLISHED_UNTIL_US.load(Ordering::Relaxed))
-                    .await
-                    .map_err(|e| batch_client::BatchFailure::Transport(e.to_string()))?
-            } else {
-                (Vec::new(), 0)
+            let (publish_entries, newest) = match publish_since {
+                Some(since) => {
+                    let (entries, newest) = trail
+                        .own_signed_since(since)
+                        .await
+                        .map_err(|e| batch_client::BatchFailure::Transport(e.to_string()))?;
+                    (entries, Some(newest))
+                }
+                None => (Vec::new(), None),
             };
             let cursors = if pull {
                 trail.pull_cursors().await
@@ -1342,6 +1390,7 @@ impl LocationNode {
                             batch_client::BatchFailure::Status(_) => "status",
                             batch_client::BatchFailure::Transport(_) => "transport",
                             batch_client::BatchFailure::Decode(_) => "decode",
+                            batch_client::BatchFailure::Forgotten => "forgotten",
                         },
                     );
                     return Err(failure);
@@ -1366,29 +1415,38 @@ impl LocationNode {
                 .iter()
                 .any(|status| *status == PublishStatus::UnknownNamespace)
             {
-                // The stash forgot us (a restart): grant again, and push through iroh this time.
-                self.grant_stash(StashGrant::All { floored: true }, "batch")
-                    .await;
+                current.record("batch.outcome", "forgotten");
+                return Err(batch_client::BatchFailure::Forgotten);
             }
             if stored < request.publish.len() || response.published.len() < request.publish.len() {
                 current.record("batch.outcome", "partial");
                 return Err(batch_client::BatchFailure::Status(207));
             }
-            if publish {
-                PUBLISHED_UNTIL_US.fetch_max(newest, Ordering::Relaxed);
-            }
             current.record("batch.outcome", "ok");
-            Ok(())
+            Ok(newest)
         }
         .instrument(span)
         .await
     }
 
+    /// Grant the trail stash replication of our trail namespace and every friend's (see
+    /// [`stash`]). Does nothing when the stash is not opted into. The HTTP runs on its own task, so
+    /// no caller ever waits on the stash; what this awaits is local (the delivery store and one
+    /// docs ticket).
     async fn grant_stash(&self, scope: StashGrant, reason: &'static str) {
+        // Dropping the handle detaches the task; it does not cancel it.
+        drop(self.start_stash_grant(scope, reason).await);
+    }
+
+    /// [`Self::grant_stash`], handing back the running grant for a caller with something to send
+    /// that the stash refuses until it lands. `None` when there was nothing to grant.
+    async fn start_stash_grant(
+        &self,
+        scope: StashGrant,
+        reason: &'static str,
+    ) -> Option<tokio::task::JoinHandle<stash::GrantReport>> {
         use tracing::Instrument;
-        let Some(live) = self.live_opt().await else {
-            return;
-        };
+        let live = self.live_opt().await?;
         if matches!(scope, StashGrant::All { .. }) {
             // Every start and refresh: the stash releases what is older than its window, the
             // profile included, so keep ours sealed afresh (a no-op while it is recent).
@@ -1396,11 +1454,9 @@ impl LocationNode {
         }
         let config = match self.delivery_store().await {
             Ok(store) => store.get(),
-            Err(_) => return,
+            Err(_) => return None,
         };
-        let Some((base_url, psk)) = config.stash() else {
-            return;
-        };
+        let (base_url, psk) = config.stash()?;
         let base_url = base_url.to_string();
         let tickets = match scope {
             StashGrant::One(ticket) => vec![ticket],
@@ -1408,7 +1464,7 @@ impl LocationNode {
                 let now = now_ms();
                 if floored && !stash::regrant_due(self.stash_grant_at.load(Ordering::Relaxed), now)
                 {
-                    return;
+                    return None;
                 }
                 self.stash_grant_at.store(now, Ordering::Relaxed);
                 // A read-only stash is granted our friends' namespaces and never our own: it serves
@@ -1439,7 +1495,7 @@ impl LocationNode {
             }
         };
         if tickets.is_empty() {
-            return;
+            return None;
         }
         let span = tracing::info_span!(
             "stash.grant",
@@ -1449,15 +1505,16 @@ impl LocationNode {
             registered = tracing::field::Empty,
             failed = tracing::field::Empty,
         );
-        tokio::spawn(
+        Some(tokio::spawn(
             async move {
                 let report = stash::register(&base_url, psk.as_deref(), &tickets).await;
                 let current = tracing::Span::current();
                 current.record("registered", report.registered);
                 current.record("failed", report.failed);
+                report
             }
             .instrument(span),
-        );
+        ))
     }
 
     /// Wrap our profile key for every friend and seal our profile again when that changed or the
@@ -6439,15 +6496,18 @@ impl publish::PublishSink for NodeSink<'_> {
         };
         // Under a caller's deadline, a push that cannot fit is not started. Recorded as a span of
         // its own: a deferred push leaves no `trail.push`, and an absence is not evidence.
-        let budget = self.push_budget();
-        if budget < PUSH_MIN_BUDGET {
+        let deferred = |budget: std::time::Duration| {
             tracing::info_span!(
                 "trail.push.deferred",
                 push.budget_ms = budget.as_millis() as u64,
                 sync.peers_requested = config.push_tickets().len(),
             )
             .in_scope(|| {});
-            return Ok(publish::FlushOutcome::Deferred);
+            publish::FlushOutcome::Deferred
+        };
+        let budget = self.push_budget();
+        if budget < PUSH_MIN_BUDGET {
+            return Ok(deferred(budget));
         }
         // The stash first, through its batch endpoint when it has one: the entries and their bytes
         // in one HTTPS request, instead of a QUIC sync and a QUIC fetch-back (~60 KB a publish,
@@ -6481,6 +6541,16 @@ impl publish::PublishSink for NodeSink<'_> {
                     });
                 }
             }
+        }
+        // The batch spent some of the caller's time, a re-grant more of it. What is left bounds the
+        // push; with too little, the entries have either reached the stash already or are owed.
+        let budget = self.push_budget();
+        if budget < PUSH_MIN_BUDGET {
+            return Ok(if batched {
+                publish::FlushOutcome::Pushed
+            } else {
+                deferred(budget)
+            });
         }
         // This is the push. Its success or failure is the whole of whether the entries left.
         node.push_trail_within(tickets, budget)

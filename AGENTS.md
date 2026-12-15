@@ -470,6 +470,9 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   unregistered. The node grants on every start, on a stash opt-in change, per imported friend, and
   (floored, 10 min) when an upload reports `untracked` slots — what a stash that forgot us looks
   like. JS's `syncStashGrants` calls `grantStash()` and keeps its HTTP only for older binaries.
+  **A publish the stash refuses as an unknown namespace waits for its re-grant and sends again, from
+  the beginning** (`stash_batch`, `REGRANT_WAIT`): on 2026-12-13 the grant ran beside the iroh push,
+  the push lost by 45 ms, and an iPhone was suspended with a session restart its friend never got.
 - **`IrohBackgroundBootstrap.swift` runs before React, and must return `true`.**
   `ExpoAppDelegateSubscriberManager` reduces `willFinishLaunchingWithOptions` with
   `?? false || result` and short-circuits to `true` only when NO subscriber implements it; once ours
