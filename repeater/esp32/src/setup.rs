@@ -91,8 +91,10 @@ pub fn take_setup_request() -> bool {
 
 /// Reboot into setup, keeping the saved network: the button, or `setup` on the console.
 pub fn reboot_into_setup() -> ! {
-    crate::display::restarting();
-    // Long enough for the screen or LED to say so.
+    // The screen draws the setup screen first: the e-paper's refresh is how a person holding the
+    // button knows to let go, and the board wakes up to the screen it needs.
+    crate::display::restarting(true, Duration::from_secs(45));
+    // Long enough for the LED to say so on a board whose screen had nothing to draw.
     std::thread::sleep(Duration::from_millis(300));
     unsafe {
         core::ptr::write_volatile(&raw mut SETUP_REQUEST, SETUP_MAGIC);
@@ -210,6 +212,7 @@ impl Setup {
                 }
                 current.store(desc.conn_handle(), Ordering::Relaxed);
                 phone.store(true, Ordering::Relaxed);
+                crate::display::phone_started();
                 let _ = chunks_tx.try_send(Event::Connected);
             });
         }

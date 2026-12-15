@@ -338,6 +338,12 @@ impl setup::Board for BoardInfo {
         if repeater.is_claimed() {
             return ClaimState::Claimed;
         }
+        // Not before it has a home relay: the phone dials the moment it has the link, and a node
+        // only just up named no relay in its ticket and was not yet published to address
+        // lookup, so that dial could only time out, and the claim with it.
+        if node.endpoint().addr().relay_urls().next().is_none() {
+            return ClaimState::Starting;
+        }
         match repeater.claim_secret() {
             Some(secret) => ClaimState::Unclaimed {
                 url: streetcryptid_repeater::wire::claim_url(&node.node_ticket(), &secret),

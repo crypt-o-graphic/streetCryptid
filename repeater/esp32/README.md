@@ -28,18 +28,27 @@ own (the console is USB-Serial-JTAG, no serial chip), and with 16 MB of flash it
 MB, against ~9.6 MB for the reTerminal's speed-first build). The release job fails rather than
 publish one that has outgrown its slot.
 
-**The screen** (`src/display`) says it is a streetCryptid repeater and what it is doing, nothing
-more; setup is the app's Bluetooth flow, never a QR code:
+**The screen** (`src/display`) says it is a streetCryptid repeater and what it is doing:
 
-- **waiting for setup**: an open padlock and where to find setup in the app;
+- **waiting for setup**: the streetCryptid logo in a phone, and a QR code
+  (`https://streetcrypt.id/repeater/setup#id=<short id>`) that opens the app's Bluetooth setup and
+  starts looking for this board; "Scan to set up" and the board's short id under it;
+- **a phone has started setup**: "Continue on your phone", unchanged until setup is over (the app
+  claims the board on its own once it is online);
 - **online**: its name, a closed padlock once it has an owner (yellow "no owner yet" before), and
   how many people it carries and how many connections are open;
-- **setup button held**: the whole screen red with how far the hold has gone, then "Restarting".
+- **setup button held**: the whole screen red with how far the hold has gone (the dongle); at five
+  seconds the screen draws the setup screen, which on the e-paper is the flash that says to let
+  go, and the board restarts into setup once it has.
 
 The reTerminal's e-paper takes ~20 s and a visible flash to redraw, so it redraws only when the
-phase, name or owner changes, and for new counts at most every 15 minutes; a held button and a
-restart show on its LED instead (fast blink, then lit). The dongle's LCD follows everything at
-once, and its RGB LED adds colour: blue breathing for setup, green online, red while held.
+phase, name or owner changes, and for new counts at most every 15 minutes. Even then it refreshes
+only the window that changed, and only that part flashes, with a whole-panel refresh every 20th
+time to clear what windows leave behind (the windowed refresh of the reTerminal dashboard firmware,
+which ran on this panel). It remembers across a restart what the panel shows, and draws nothing if
+that is already right. A held button shows on its LED (fast blink). The dongle's LCD follows
+everything at once, and its RGB LED adds colour: blue breathing for setup, cyan while the phone has
+it, green online, red while held.
 
 The dongle's screen settings come from LilyGO's own driver and have not been seen on a panel: if
 the picture is shifted or mirrored, `GAP` and `MADCTL` in `src/display/lcd.rs` are what to change.

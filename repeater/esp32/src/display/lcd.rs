@@ -19,7 +19,8 @@ use esp_idf_svc::hal::spi::{
 };
 use esp_idf_svc::hal::units::FromValueType;
 
-use super::{Screen, View, LCD_LAYOUT};
+use super::draw::{render, Palette, View, LCD_LAYOUT};
+use super::Screen;
 
 const WIDTH: u32 = 160;
 const HEIGHT: u32 = 80;
@@ -28,7 +29,7 @@ const GAP: (u16, u16) = (1, 26);
 /// Row/column exchange (landscape), rows mirrored, BGR.
 const MADCTL: u8 = 0x20 | 0x80 | 0x08;
 
-const PALETTE: super::Palette<Rgb565> = super::Palette {
+const PALETTE: Palette<Rgb565> = Palette {
     bg: Rgb565::BLACK,
     fg: Rgb565::WHITE,
     muted: Rgb565::new(18, 36, 18),
@@ -37,6 +38,10 @@ const PALETTE: super::Palette<Rgb565> = super::Palette {
     alert: Rgb565::RED,
     alert_fg: Rgb565::WHITE,
     setup: Rgb565::new(6, 40, 31),
+    // The app logo's amber (#C6791A).
+    accent: Rgb565::new(24, 30, 3),
+    paper: Rgb565::WHITE,
+    ink: Rgb565::BLACK,
 };
 
 /// LilyGO's start-up, then our orientation and 16-bit colour.
@@ -168,7 +173,7 @@ impl Screen for Lcd {
     }
 
     fn draw(&mut self, view: &View) -> Result<()> {
-        let _ = super::render(&mut self.frame, view, &PALETTE, &LCD_LAYOUT);
+        let _ = render(&mut self.frame, view, &PALETTE, &LCD_LAYOUT);
         self.push()
     }
 }
