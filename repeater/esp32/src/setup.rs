@@ -24,7 +24,7 @@ use streetcryptid_repeater::setup::{
     self, BoardSession, ClaimState, Network, Reassembler, Reply, Request,
 };
 
-/// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup, unless the console
+/// The GPIO whose button, held for [`HOLD_SECS`], resets the board into setup, unless the console
 /// chose another (`button`, kept in NVS): the board's own ([`crate::board::SETUP_BUTTON`]: the
 /// reTerminal E1002's green button, GPIO3; the dongle's BOOT, GPIO0). `SC_SETUP_BUTTON_GPIO` at
 /// build time picks another default, `-1` none.
@@ -105,8 +105,9 @@ pub fn reboot_into_setup() -> ! {
 /// The highest GPIO an ESP32-S3 has.
 pub const MAX_GPIO: i32 = 48;
 
-/// Watch the setup button on `pin` (negative: none); held for [`HOLD_SECS`], reboot into setup.
-pub fn watch_button(pin: i32) -> Result<()> {
+/// Watch the setup button on `pin` (negative: none); held for [`HOLD_SECS`], call `reset` (which
+/// does not return: `main`'s factory reset, ending in [`reboot_into_setup`]).
+pub fn watch_button(pin: i32, reset: fn() -> !) -> Result<()> {
     if !(0..=MAX_GPIO).contains(&pin) {
         println!("No setup button (`button <gpio>` on this console sets one).");
         return Ok(());
@@ -139,12 +140,15 @@ pub fn watch_button(pin: i32) -> Result<()> {
                     crate::display::holding(Some((held * 100 / (HOLD_SECS * 10)) as u8));
                 }
                 if held == HOLD_SECS * 10 {
-                    println!("Setup button held: rebooting into Bluetooth setup.");
-                    reboot_into_setup();
+                    println!("Setup button held: resetting the repeater.");
+                    reset();
                 }
             }
         })?;
-    println!("Setup button: GPIO{pin}; hold it for {HOLD_SECS} seconds to set the board up again.");
+    println!(
+        "Setup button: GPIO{pin}; hold it for {HOLD_SECS} seconds to reset the board and set it up \
+         again."
+    );
     Ok(())
 }
 

@@ -38,8 +38,8 @@ publish one that has outgrown its slot.
 - **online**: its name, a closed padlock once it has an owner (yellow "no owner yet" before), and
   how many people it carries and how many connections are open;
 - **setup button held**: the whole screen red with how far the hold has gone (the dongle); at five
-  seconds the screen draws the setup screen, which on the e-paper is the flash that says to let
-  go, and the board restarts into setup once it has.
+  seconds the board resets (below) and the screen draws the setup screen, which on the e-paper is
+  the flash that says to let go, and the board restarts into setup once it has.
 
 The reTerminal's e-paper takes ~20 s and a visible flash to redraw, so it redraws only when the
 phase, name or owner changes, and for new counts at most every 15 minutes. Even then it refreshes
@@ -126,8 +126,9 @@ it against the signed hash, and reboots into it.
 ## Setting it up
 
 > **First time?** A new board needs no button: with no Wi-Fi saved it starts in setup on its own,
-> so flash it, power it, and add it from the app (below). The **setup button** is for later, to
-> move a board to another network, and **which button it is depends on the board**:
+> so flash it, power it, and add it from the app (below). The **setup button** is for later: it
+> **resets** the board, to set it up again or hand it to someone else, and **which button it is
+> depends on the board**:
 >
 > | Board                   | Setup button                    |
 > | ----------------------- | ------------------------------- |
@@ -135,9 +136,14 @@ it against the signed hash, and reboots into it.
 > | LilyGO T-Dongle-S3 Plus | BOOT, its only button (GPIO0)   |
 >
 > `button <gpio>` on the serial console picks another (any free button to ground). Hold it for 5
-> seconds (a screen turns red and counts the hold down) and the board reboots into setup. `button` alone says which one it is
-> using, and the board prints it at every boot (`Setup button: GPIO…`). Without a button, `setup`
-> on the console does the same.
+> seconds (a screen turns red and counts the hold down) and the board **resets**: it forgets its
+> owner, everyone it carried, its name and its Wi-Fi network, and reboots into setup. It keeps its
+> identity, and that is how the reset reaches the owner: the next time their phone reaches the
+> board, it finds it belongs to nobody and takes it off their repeaters, which their friends'
+> phones and the owner's other repeaters then hear. Setting it up again from the owner's phone
+> claims it back. `button` alone says which one it is using, and the board prints it at every
+> boot (`Setup button: GPIO…`). Without a button, `reset` on the console does the same; `setup`
+> reboots into setup keeping the network and the owner (to rename it, or see the QR code again).
 
 From the phone, over Bluetooth LE (`src/setup.rs`, protocol in `repeater/protocol/src/setup.rs`):
 in streetCryptid, **Settings → Repeaters → Add a repeater → New board over Bluetooth**. The app finds
@@ -148,7 +154,8 @@ online and claims it with the link the board hands back, as if its QR code had b
 A board is in setup, and advertises as `streetCryptid <4 hex>`, while it has no Wi-Fi saved, while
 its saved Wi-Fi does not answer (it keeps retrying that network every minute), or after its setup
 button (above; `button` on the console, kept in NVS, or `SC_SETUP_BUTTON_GPIO` at build time for
-the default, `-1` none) was held for 5 seconds, which reboots into setup. A board asked into setup
+the default, `-1` none) was held for 5 seconds, which resets it, or `setup` on the console. A board
+asked into setup with a network still saved
 waits 10 minutes before trying its saved network again, and never tries it while a phone is
 connected. Setup ends once the board is claimed (as soon as the phone disconnects, at most a
 minute later), when the phone says it is done with a claimed board, or 15 minutes after it opened; then the Bluetooth stack is torn down and its memory released
@@ -164,7 +171,9 @@ in setup could stand in the middle; a claimed board never hands out a claim link
 In setup the serial console also asks for the Wi-Fi network and password (not echoed), and it
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
-network and reboot into setup), `setup` (reboot into setup, keeping the network), `button
+network and reboot into setup), `setup` (reboot into setup, keeping the network and owner),
+`reset` (as holding the button: forget the owner, everyone carried, the name and the network),
+`button
 [<gpio>|off|default]` (which GPIO is the setup button), `update [on|off|now]`, `release`,
 `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
 this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the

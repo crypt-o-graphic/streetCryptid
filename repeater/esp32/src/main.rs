@@ -61,6 +61,8 @@ type StartArgs = (SecretKey, Option<String>, Option<String>);
 const MOUNT: &str = "/data";
 const STATE_DIR: &str = "/data/repeater";
 const NVS_NAMESPACE: &str = "sc";
+/// The NVS partition, for [`factory_reset`] (it can be taken only once, in `main`).
+static NVS_PART: std::sync::OnceLock<EspDefaultNvsPartition> = std::sync::OnceLock::new();
 /// The runtime thread's stack, in PSRAM. iroh's handshake futures are deep and every one of them
 /// is polled on this thread: 125 KiB was measured in use under a phone's sync, with the top-level
 /// future already boxed (held inline by `block_on` it took 87 KiB before the node was even up).
@@ -144,6 +146,7 @@ fn start() -> Result<()> {
     let peripherals = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
+    let _ = NVS_PART.set(nvs_part.clone());
     let mut nvs = EspNvs::new(nvs_part.clone(), NVS_NAMESPACE, true)?;
 
     let mut wifi = BlockingWifi::wrap(
@@ -169,6 +172,7 @@ fn start() -> Result<()> {
         nvs_get(&nvs, "button")
             .and_then(|pin| pin.parse().ok())
             .unwrap_or(setup::SETUP_BUTTON_GPIO),
+        factory_reset,
     )?;
     let board = Arc::new(BoardInfo {
         endpoint_id: *secret.public().as_bytes(),
@@ -647,7 +651,9 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                  name <name>    the name friends' apps show (40 characters at most)\n\
                  name           clear the name\n\
                  wifi           forget the Wi-Fi network and reboot into setup\n\
-                 setup          reboot into Bluetooth setup, keeping the network (as the button)\n\
+                 setup          reboot into Bluetooth setup, keeping the network and owner\n\
+                 reset          forget the owner, everyone carried, the name and the network, and\n\
+                                reboot into setup (as holding the button); keeps the identity\n\
                  update         firmware version and updates; `update on|off|now`\n\
                  button         which GPIO is the setup button; `button <gpio>|off|default` (reboots)\n\
                  release        forget the owner and everyone carried; prints a new claim link\n\
@@ -720,6 +726,7 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                 std::thread::sleep(Duration::from_millis(200));
                 unsafe { sys::esp_restart() };
             }
+            "reset" => factory_reset(),
             "setup" => {
                 println!("Rebooting into Bluetooth setup.");
                 std::thread::sleep(Duration::from_millis(200));
@@ -1198,6 +1205,36 @@ fn load_secret_key(dir: &Path) -> Result<SecretKey> {
         }
         Err(e) => Err(e).with_context(|| format!("read {}", path.display())),
     }
+}
+
+/// Reset the board, as holding its setup button does: forget its owner (the roster), everyone it
+/// carried, its name and its Wi-Fi network, then reboot into setup. It keeps its identity
+/// (`secret.key`), and that is how the reset reaches the owner: the next time their phone dials
+/// this machine it answers as belonging to nobody, and the phone takes it off the roster, which
+/// tells their friends and the roster's other machines (the app's `repeater::forget_reset`).
+///
+/// The roster goes from disk, not through the running node, so a node that is wedged or still
+/// starting cannot stop a reset; the node releases every namespace it carried at its next start,
+/// as an unclaimed repeater does.
+fn factory_reset() -> ! {
+    match trail_stash::repeater::Repeater::release_offline(Path::new(STATE_DIR)) {
+        Ok(true) => println!("Reset: forgot the owner."),
+        Ok(false) => {}
+        Err(e) => println!("Reset: could not forget the owner ({e:#})."),
+    }
+    match NVS_PART
+        .get()
+        .and_then(|part| EspNvs::new(part.clone(), NVS_NAMESPACE, true).ok())
+    {
+        Some(nvs) => {
+            for key in ["ssid", "pass", "name"] {
+                let _ = nvs.remove(key);
+            }
+            println!("Reset: forgot the name and the Wi-Fi network.");
+        }
+        None => println!("Reset: could not open settings to forget the network."),
+    }
+    setup::reboot_into_setup()
 }
 
 fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
