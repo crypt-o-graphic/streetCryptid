@@ -47,7 +47,7 @@
         <section class="sheet-card">
           <ol class="steps">
             <li>
-              <h2>Pick your board</h2>
+              <h2>Pick your board and install it</h2>
               <div class="tabs" role="tablist" aria-label="Board" id="boards">
                 <button
                   role="tab"
@@ -72,31 +72,41 @@
                 This browser can't reach a USB serial port. Open this page in Chrome or Edge on a
                 computer.
               </p>
-            </li>
 
-            <li>
-              <h2>Install it</h2>
-              <!-- One panel per board: flash.js fills in its version and offers its install button
-                   once firmware/<board>/manifest.json is there. -->
+              <!-- One flasher per board, holding everything installing needs: flash.js fills in
+                   its version and offers its install button once firmware/<board>/manifest.json
+                   is there. -->
               <div
-                class="board"
+                class="flasher board"
                 role="tabpanel"
                 id="board-reterminal-e1002"
                 aria-labelledby="tab-reterminal-e1002"
                 data-board="reterminal-e1002"
               >
-                <p>
-                  Plug the reTerminal into this computer with a USB data cable. Use Chrome or Edge:
-                  flashing goes over Web Serial, which Safari, Firefox and phones don't have.
-                </p>
-                <p class="flash-version" hidden></p>
-                <p class="notice flash-none" hidden>
-                  No reTerminal E1002 firmware has been released yet. Until then, build it from
-                  <a
-                    href="https://github.com/crypt-o-graphic/streetCryptid/tree/main/repeater/esp32"
-                    >the source</a
-                  >.
-                </p>
+                <div class="flasher-head">
+                  <span class="flasher-name">Seeed reTerminal E1002</span>
+                  <span class="flash-version" hidden></span>
+                </div>
+                <ol class="flasher-steps">
+                  <li>
+                    Plug it into this computer with a <strong>USB data cable</strong>, and use
+                    Chrome or Edge: flashing goes over Web Serial, which Safari, Firefox and phones
+                    don't have.
+                  </li>
+                  <li>
+                    Pick its port when the browser asks: <strong>USB Serial</strong> or
+                    <strong>CH340</strong>.
+                  </li>
+                  <li>
+                    <strong>A new board: erase it</strong> when asked.
+                    <strong>Already a repeater: don't erase</strong>, or it loses its identity and
+                    owner and friends have to be offered it again.
+                  </li>
+                  <li>
+                    <strong>Skip the Wi-Fi step</strong> the installer may offer: your phone does
+                    that next.
+                  </li>
+                </ol>
                 <div class="flash-install" hidden>
                   <esp-web-install-button
                     manifest="/repeater/esp32/firmware/reterminal-e1002/manifest.json"
@@ -108,40 +118,48 @@
                     <span slot="not-allowed">Flashing needs this page over HTTPS.</span>
                   </esp-web-install-button>
                 </div>
-                <ul class="options">
-                  <li>
-                    Pick its serial port when the browser asks: a <strong>USB Serial</strong> or
-                    <strong>CH340</strong> port.
-                  </li>
-                  <li>
-                    Its setup button is the <strong>green button on top</strong>. The e-paper screen
-                    shows its name and status once it's running.
-                  </li>
-                </ul>
-              </div>
-
-              <div
-                class="board"
-                role="tabpanel"
-                id="board-t-dongle-s3-plus"
-                aria-labelledby="tab-t-dongle-s3-plus"
-                data-board="t-dongle-s3-plus"
-              >
-                <p>
-                  Plug the dongle straight into this computer's USB port, or into an extension
-                  cable. Check it's the <strong>Plus</strong>, with a screen and 8 MB of PSRAM. Use
-                  Chrome or Edge: flashing goes over Web Serial, which Safari, Firefox and phones
-                  don't have.
-                </p>
-                <p class="flash-version" hidden></p>
                 <p class="notice flash-none" hidden>
-                  No T-Dongle-S3 Plus firmware has been released yet. It comes with the next ESP32
-                  release; until then, build it from
+                  No reTerminal E1002 firmware has been released yet. Until then, build it from
                   <a
                     href="https://github.com/crypt-o-graphic/streetCryptid/tree/main/repeater/esp32"
                     >the source</a
                   >.
                 </p>
+              </div>
+
+              <div
+                class="flasher board"
+                role="tabpanel"
+                id="board-t-dongle-s3-plus"
+                aria-labelledby="tab-t-dongle-s3-plus"
+                data-board="t-dongle-s3-plus"
+              >
+                <div class="flasher-head">
+                  <span class="flasher-name">LilyGO T-Dongle-S3 Plus</span>
+                  <span class="flash-version" hidden></span>
+                </div>
+                <ol class="flasher-steps">
+                  <li>
+                    Check it's the <strong>Plus</strong>, with a screen and 8 MB of PSRAM. Plug it
+                    straight into this computer, or into an extension cable, and use Chrome or Edge:
+                    flashing goes over Web Serial, which Safari, Firefox and phones don't have.
+                  </li>
+                  <li>
+                    Pick its port when the browser asks:
+                    <strong>USB JTAG/serial debug unit</strong>. No port, or it can't connect?
+                    Unplug it, hold its <strong>BOOT</strong> button while you plug it back in, let
+                    go, and try again.
+                  </li>
+                  <li>
+                    <strong>A new board: erase it</strong> when asked.
+                    <strong>Already a repeater: don't erase</strong>, or it loses its identity and
+                    owner and friends have to be offered it again.
+                  </li>
+                  <li>
+                    <strong>Skip the Wi-Fi step</strong> the installer may offer: your phone does
+                    that next.
+                  </li>
+                </ol>
                 <div class="flash-install" hidden>
                   <esp-web-install-button
                     manifest="/repeater/esp32/firmware/t-dongle-s3-plus/manifest.json"
@@ -153,47 +171,25 @@
                     <span slot="not-allowed">Flashing needs this page over HTTPS.</span>
                   </esp-web-install-button>
                 </div>
-                <ul class="options">
-                  <li>
-                    Pick its port when the browser asks: <strong>USB JTAG/serial debug unit</strong>
-                    (it has no serial chip; the ESP32-S3 talks USB itself).
-                  </li>
-                  <li>
-                    No port, or the install can't connect? Unplug it, hold its
-                    <strong>BOOT</strong> button (its only button) while you plug it back in, then
-                    let go and try again.
-                  </li>
-                  <li>
-                    BOOT is also its setup button later. Its screen shows its name and status once
-                    it's running.
-                  </li>
-                </ul>
+                <p class="notice flash-none" hidden>
+                  No T-Dongle-S3 Plus firmware has been released yet. Until then, build it from
+                  <a
+                    href="https://github.com/crypt-o-graphic/streetCryptid/tree/main/repeater/esp32"
+                    >the source</a
+                  >.
+                </p>
               </div>
-
-              <ul class="options">
-                <li>
-                  <strong>A new board: erase it</strong> when asked, so nothing from its old
-                  firmware is left.
-                </li>
-                <li>
-                  <strong>Already a repeater: don't erase.</strong> Its identity and owner are on
-                  the board, and erasing means friends have to be offered a new repeater. Installing
-                  over it keeps both.
-                </li>
-                <li>
-                  Skip the Wi-Fi step the installer may offer: the phone does that next, over
-                  Bluetooth.
-                </li>
-              </ul>
             </li>
 
             <li>
               <h2>Set it up from your phone</h2>
               <p>
-                A board with no Wi-Fi starts in setup by itself. In streetCryptid, go to
+                A board with no Wi-Fi starts in setup by itself, and its screen shows a QR code:
+                scan it with your phone's camera. Or, in streetCryptid, go to
                 <strong>Settings</strong> &gt; <strong>Repeaters</strong> &gt;
                 <strong>Add a repeater</strong> &gt; <strong>New board over Bluetooth</strong>. Name
-                it, pick its Wi-Fi network, and the app claims it.
+                it, pick its Wi-Fi network, and the app claims it; the board's screen says "Continue
+                on your phone" until it has.
               </p>
             </li>
 
@@ -206,8 +202,8 @@
                 </li>
                 <li>
                   To move it to another network later, hold its <strong>setup button</strong> for 5
-                  seconds: the green button on top of a reTerminal E1002, BOOT on a T-Dongle-S3
-                  Plus. The screen turns red while you hold it.
+                  seconds: the green button on top of a reTerminal E1002, BOOT (its only button) on
+                  a T-Dongle-S3 Plus. Its screen shows the QR code again when it's ready.
                 </li>
               </ul>
               <p class="footnote">
