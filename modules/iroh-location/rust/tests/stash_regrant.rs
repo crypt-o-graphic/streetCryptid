@@ -234,7 +234,7 @@ impl ReplicaListener for Answers {
     }
 }
 
-/// The app holds its map behind a cover until it hears this, so it must come for the pull an open
+/// The app's roster shows as updating until it hears this, so it must come for the pull an open
 /// app makes, whether or not the stash had anything (or was there at all), and never for a
 /// background runtime's budgeted one.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]

@@ -4233,7 +4233,7 @@ export class LocationSharingService {
 
   /**
    * The stash has answered the pull in flight for every friend: read it in at once and say so. Not
-   * through the coalescing timer, because the map may be covered until this lands (`catch-up.ts`).
+   * through the coalescing timer, because the roster may be shimmering until this lands (`catch-up.ts`).
    */
   private async readStashAnswer(): Promise<void> {
     if (this.status === 'stopped') return;

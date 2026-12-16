@@ -82,7 +82,7 @@ interface LocationSharingContextValue {
   hasLiveSelfFix: boolean;
   friends: FriendPresence[];
   locationStatus: LocationRuntimeStatus;
-  /** The newest positions are still on their way after an open; the map stays covered for them. */
+  /** The newest positions are still on their way after an open; the roster shimmers until they are in. */
   catchingUp: boolean;
   error: string | null;
   /** The in-app background-location disclosure (the location step of `PermissionsGate`). */
@@ -181,7 +181,7 @@ function profileSignature(
   return `${profile.handle}\u0000${profile.cryptidName}\u0000${profile.sigil}\u0000${profile.color}`;
 }
 
-/** Process-wide like the service below it: a remount must not cover a map already in use. */
+/** Process-wide like the service below it: a remount must not start a second catch-up. */
 const catchUp = new CatchUpGate(({ trigger, outcome, waitMs, friendsIn, selfIn }) => {
   getTelemetry()
     .startSpan('app.catch_up', {
@@ -353,7 +353,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       friendCount.current = next.friends.length;
       if (active) setSnapshot(next);
     });
-    // Drawn before it is announced, so the cover lifts on the new positions and not on the old.
+    // Drawn before it is announced, so the shimmer ends on the new positions and not on the old.
     const offCaughtUp = service.onCaughtUp((pullStartedAt) => {
       if (!active) return;
       void refreshTrail(service).finally(() => catchUp.friendsCurrent(pullStartedAt));

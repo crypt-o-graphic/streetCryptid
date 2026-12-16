@@ -1,5 +1,5 @@
 /**
- * Whether the map should wait behind its cover for the newest positions before it is shown.
+ * Whether the positions on screen are still from before this open, with the newest on their way.
  *
  * ## Why this exists
  * Opening the app used to draw what was on disk, re-aged against the clock, and then correct it:
@@ -11,7 +11,7 @@
  *
  * ## The rules
  * - A hold begins at launch, and on coming back after {@link CATCH_UP_AFTER_AWAY_MS} or more away.
- *   A quick app switch shows the map as it was left.
+ *   A quick app switch leaves everything as it was.
  * - It ends when the friends' newest positions AND our own are in. Our own is only worth
  *   {@link CATCH_UP_SELF_WAIT_MS}: a parked phone's GPS can take seconds to say "still here".
  * - It always ends by {@link CATCH_UP_MAX_MS}. Nothing on the network may keep someone from a map
@@ -40,7 +40,7 @@ export interface CatchUpReport {
 type Timer = ReturnType<typeof setTimeout>;
 
 export class CatchUpGate {
-  /** True from construction, so the first frame is already covered. */
+  /** True from construction, so the first frame already says so. */
   private holding = true;
   private started = false;
   private trigger: CatchUpTrigger = 'launch';
@@ -65,7 +65,7 @@ export class CatchUpGate {
     };
   };
 
-  /** Begin the launch hold. Idempotent: a remount must not cover a map already being used. */
+  /** Begin the launch hold. Idempotent: a remount must not start it again. */
   start(onScreen: boolean): void {
     if (this.started) return;
     this.started = true;
