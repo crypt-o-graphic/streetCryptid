@@ -268,6 +268,7 @@ import {
   TRAIL_CHANGE_COALESCE_MS,
   type SharingSnapshot,
 } from '../location-sharing';
+import { loadPushWake, savePushWake } from '../push-wake';
 
 /**
  * A service started here owns a 4s pairing poll (and, once sharing is on, a live-request poll).
@@ -851,14 +852,37 @@ describe('LocationSharingService — native delivery targets', () => {
       mockHolder.wakeConfig = null;
     });
 
-    it('are off until chosen, then asked for with the service this build names', async () => {
+    it('are asked for by default, from the service this build names, until turned off', async () => {
       const svc = await start();
       await svc.setOfficialRepeaterUse('carry');
+      expect(svc.pushWakeState()).toEqual({ available: true, on: true });
+      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+
+      await svc.setPushWake(false);
       expect(svc.pushWakeState()).toEqual({ available: true, on: false });
       expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
 
-      await svc.setPushWake(true);
-      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+      // Nothing else turns them back on.
+      await svc.setOfficialRepeaterUse('read');
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+    });
+
+    it('ask for nothing before a stored opt-out could have been read', async () => {
+      const svc = makeService();
+      await svc.setOfficialRepeaterUse('carry');
+      expect(configurePushWake).not.toHaveBeenCalled();
+    });
+
+    it('remember an opt-out across launches', async () => {
+      const kv = new Map<string, string>();
+      const store = {
+        get: async (key: string) => kv.get(key) ?? null,
+        set: async (key: string, value: string) => void kv.set(key, value),
+        remove: async (key: string) => void kv.delete(key),
+      };
+      expect(await loadPushWake(store)).toBe(true);
+      await savePushWake(store, false);
+      expect(await loadPushWake(store)).toBe(false);
     });
 
     it('stop when the official repeater is switched off, and come back with it', async () => {

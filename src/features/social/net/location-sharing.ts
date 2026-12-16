@@ -811,7 +811,8 @@ export class LocationSharingService {
   private stashEndpointId: string | null = null;
   /** How the official repeater is used (persisted). Unused until loaded. */
   private officialRepeaterUse: OfficialRepeaterUse = DEFAULT_OFFICIAL_REPEATER_USE;
-  private pushWakeOn = false;
+  /** On unless turned off. `null` until loaded: an opt-out must never be mistaken for the default. */
+  private pushWakeOn: boolean | null = null;
   /** Persisted native endpoint transports. All paths are enabled by default. */
   private transportPreferences: TransportPreferences = { ...DEFAULT_TRANSPORT_PREFERENCES };
   private pairingActivity = '';
@@ -1130,7 +1131,7 @@ export class LocationSharingService {
         typeof this.mod?.configurePushWake === 'function' &&
         getWakeConfig() !== null &&
         this.stashReadable(),
-      on: this.pushWakeOn,
+      on: this.pushWakeOn ?? true,
     };
   }
 
@@ -1148,6 +1149,7 @@ export class LocationSharingService {
    * one left there.
    */
   private applyPushWake(): void {
+    if (this.pushWakeOn === null) return;
     if (typeof this.mod?.configurePushWake !== 'function') return;
     const { available, on } = this.pushWakeState();
     const config = getWakeConfig();

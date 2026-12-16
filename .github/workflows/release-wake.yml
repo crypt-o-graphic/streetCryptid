@@ -87,7 +87,7 @@ jobs:
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.version=${{ steps.ver.outputs.version }}
             org.opencontainers.image.licenses=AGPL-3.0-or-later
-            org.opencontainers.image.description=Wakes opted-in streetCryptid iPhones with identical silent pushes on a timer
+            org.opencontainers.image.description=Wakes registered streetCryptid iPhones with identical silent pushes on a timer
 
       - name: Install Helm
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1

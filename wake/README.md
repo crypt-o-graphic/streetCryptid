@@ -1,6 +1,6 @@
 # The wake service
 
-A timer that wakes opted-in iPhones. Every two hours it sends each of them the same empty silent
+A timer that wakes iPhones. The app registers by default and its owner can switch it off. Every two hours it sends each of them the same empty silent
 push, through Apple. The app then takes a fresh position, publishes it and pulls friends' updates
 (`modules/iroh-location/ios/PushWake.swift`).
 
@@ -32,7 +32,7 @@ below about 1,000.
 
 Limits worth being honest about:
 
-- The crowd is only as big as the number of people opted in. With fifteen phones it is fifteen.
+- The crowd is only as big as the number of phones registered. With fifteen phones it is fifteen.
 - Apple knows which phones it delivers to, and when.
 - Grouping protects against someone reading logs or watching from outside. Whoever runs this service
   **and** the stash could change the code to push one phone and see who then connects.

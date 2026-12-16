@@ -168,7 +168,7 @@ stopped running, which `payload_ts` alone can never say, because a heartbeat del
 the original timestamp.
 
 The stash never wakes device B. B pulls on its own schedule — a Core Location wake, the native
-refresh, the two-hourly push wake if its owner opted in — so a gap of up to one interval between a
+refresh, the two-hourly push wake unless its owner turned it off — so a gap of up to one interval between a
 push and the friend seeing it is normal rather than a fault.
 
 ### Spans that fire when the pipeline does NOT run
@@ -371,7 +371,7 @@ it ended; the durable side is `wake.refresh_*` on `device.health`:
 { name = "device.health" && span.wake.refresh_overdue_ms > 21600000 }
 ```
 
-**Push wakes** (opt-in, iPhone) are `location.runtime{event=push}`, one per push iOS delivered:
+**Push wakes** (iPhone, on by default) are `location.runtime{event=push}`, one per push iOS delivered:
 `reason = completed`, `deadline` (the work outran 25 s; it may still finish) or `skipped`, with
 `why = off` / `unarmed` / `active` (the app was on screen) / `busy`. `location.detail` has `ran_ms`
 and the fresh position's `accuracy_m`, or `fix=none` when none came within 10 s. The durable side is

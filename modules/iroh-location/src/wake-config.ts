@@ -1,6 +1,6 @@
 /**
  * Client-side config for the optional **wake service** (`wake/` in this repository): a timer that
- * sends every opted-in iPhone the same empty silent push, so a parked one runs often enough to
+ * sends every iPhone that has not turned it off the same empty silent push, so a parked one runs often enough to
  * publish. Optional like the stash: a build without it has no setting for it.
  *
  * Set it only beside the stash it was deployed with, and only in builds Apple's production push

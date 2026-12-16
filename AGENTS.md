@@ -19,7 +19,7 @@ One repository, four products, their website and a wake service, one Cargo works
   main that touches it deploys to Buttercup (`release-website.yml`, image + chart on GHCR); no tags.
   Its own notes: `website/README.md`. A new repeater platform or install step changes
   `website/site/repeater/` in the same pull request.
-- **The wake service** — `wake/` (crate `streetcryptid-wake`): sends opted-in iPhones an identical
+- **The wake service** — `wake/` (crate `streetcryptid-wake`): sends registered iPhones an identical
   silent push on a timer. Every push to main that touches it publishes an image and chart
   (`release-wake.yml`); no tags. CI tests it in the repeater server's lane. `wake/README.md`.
 - **Shared** — `repeater/host` (the desktop repeater both Windows and Linux run: node, identity,
@@ -269,15 +269,16 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   badges (`refreshSessionHealth`); they were written only by the JS publish path. (4)
   `engine.ingest` / `engine.heartbeat` are emitted by `DrainEngine` itself, with the JS
   `sc.drop_reason` spellings (`publish::drop_reason`), so JS-free wakes are observable.
-- **A silent push wakes an opted-in iPhone, and nothing may trigger one but the clock** (`wake/`,
+- **A silent push wakes a parked iPhone, and nothing may trigger one but the clock** (`wake/`,
   `PushWake.swift`, 2026-12-15). iOS left parked friends' phones dead for days with no fence, visit
   or refresh to bring them back. The service wakes whole groups with one identical empty push every
   two hours. Never send one because an entry arrived or a friend asked: that tells Apple who talks
   to whom. Never give the stash a push token or the wake service an endpoint id, since holding both
   joins a real person to a trail (ARCHITECTURE §10). Groups come from a keyed hash of the token and
   nothing else. On the phone a wake takes a fresh fix first (10 s), then `servicePush` publishes and
-  pulls; the completion handler runs exactly once, by 25 s. `wake.push_*` counts it. The setting
-  exists only on iOS, with `EXPO_PUBLIC_WAKE_URL` set and the official stash in use.
+  pulls; the completion handler runs exactly once, by 25 s. `wake.push_*` counts it. The setting is
+  on by default (opt-out, decided 2026-12-16), no token is sent before the phone shares in the
+  background, and it exists only on iOS, with `EXPO_PUBLIC_WAKE_URL` set and the official stash in use.
 - **Never hold a `CLBackgroundActivitySession`.** Apple documents it as "an object that manages a
   visual indicator", and on our `Always`-authorized iPhones it still put a persistent location
   indicator on screen: v2.16.0/v2.17.0 held one for as long as sharing ran and brought back what

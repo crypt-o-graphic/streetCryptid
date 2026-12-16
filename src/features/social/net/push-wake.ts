@@ -6,9 +6,9 @@ import type { PersistentKV } from './background/persistent-kv';
  */
 const PUSH_WAKE_KEY = 'sc.social.pushWake';
 
-/** Off until someone turns it on. */
+/** On unless someone has turned it off. */
 export async function loadPushWake(kv: PersistentKV): Promise<boolean> {
-  return (await kv.get(PUSH_WAKE_KEY)) === '1';
+  return (await kv.get(PUSH_WAKE_KEY)) !== '0';
 }
 
 export async function savePushWake(kv: PersistentKV, on: boolean): Promise<void> {

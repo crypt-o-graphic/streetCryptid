@@ -1,4 +1,4 @@
-//! The wake service: every opted-in iPhone gets an identical empty background push on a fixed
+//! The wake service: every registered iPhone gets an identical empty background push on a fixed
 //! timer, and that is all it can do.
 //!
 //! * No endpoint sends a push. [`Service::tick`] is called by a clock and by nothing else.

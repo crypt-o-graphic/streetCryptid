@@ -30,7 +30,7 @@ import { useRepeaters } from '../hooks/use-repeaters';
  *   sending and receiving are separate there: carry your trail on it, and read friends from it.
  *   Carrying implies reading. Turning carrying off leaves reading on — most friends are reachable
  *   only there — and a phone that carries itself on its own repeater can stop at that. An iPhone
- *   that uses it can also ask to be woken by a silent push (`wake/`), off until switched on.
+ *   that uses it is also woken by a silent push (`wake/`) unless that is switched off.
  * - WHO CARRIES YOUR LOCATION: your own roster (opening Your repeaters, where its machines, policy
  *   and people live), and every other roster that carries you. Off is a Withdraw.
  * - OFFERED: rosters on friends' cards (§4.2) or offered at pairing. On asks first, in a sheet that
@@ -121,13 +121,12 @@ export default function RepeatersScreen() {
         />
         {snapshot?.pushWake.available ? (
           <GroupRow
-            title="Wake this phone"
-            text="iOS can stop this app for days while you stay in one place. With this on, our server sends an empty message through Apple about every two hours, and the app updates your location and your friends’. The server keeps this phone’s push token. It is never told where you are or who your friends are."
+            title="Allow phone to wake and sync"
             right={
               <RowSwitch
                 value={snapshot.pushWake.on}
                 accent={chrome.green}
-                accessibilityLabel="Wake this phone to update locations"
+                accessibilityLabel="Allow phone to wake and sync"
                 onChange={(on) =>
                   void run(
                     setPushWake(on).then(

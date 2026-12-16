@@ -14,11 +14,12 @@ import UIKit
 ///
 /// ## What it gives away, and what it does not
 ///
-/// Opt-in (Settings → Repeaters). The token goes to the wake service (`wake/`), which keeps it with
-/// the day it was last refreshed and nothing else. Every phone in a wake group gets the same empty
-/// message at the same time, on a clock, so a push says nothing about anyone's movements or
-/// friends. The service never sees a trail, a friend or an endpoint id, and the trail stash never
-/// sees a token.
+/// On unless its owner turns it off (Settings → Repeaters), and only once the phone shares in the
+/// background: without that a wake can do nothing, so the token is not collected. The token goes to
+/// the wake service (`wake/`), which keeps it with the day it was last refreshed and nothing else.
+/// Every phone in a wake group gets the same empty message at the same time, on a clock, so a push
+/// says nothing about anyone's movements or friends. The service never sees a trail, a friend or an
+/// endpoint id, and the trail stash never sees a token.
 ///
 /// ## What one wake does
 ///
@@ -90,6 +91,8 @@ enum PushWake {
     dispatchPrecondition(condition: .onQueue(.main))
     guard ProtectedDataGate.isAvailable else { return }
     if isEnabled {
+      // Not sharing yet, or no longer: no new token, and one already there is left to expire.
+      guard BackgroundLocationRuntime.wasArmed else { return }
       UIApplication.shared.registerForRemoteNotifications()
     } else if defaults.string(forKey: tokenKey) != nil {
       removeToken()  // an opt-out whose request did not get through
@@ -98,7 +101,7 @@ enum PushWake {
 
   static func didRegister(_ deviceToken: Data) {
     dispatchPrecondition(condition: .onQueue(.main))
-    guard isEnabled else { return }
+    guard isEnabled, BackgroundLocationRuntime.wasArmed else { return }
     BackgroundWakeLedger.notePushRegistration(error: nil)
     let token = deviceToken.map { String(format: "%02x", $0) }.joined()
     let url = defaults.string(forKey: urlKey) ?? ""

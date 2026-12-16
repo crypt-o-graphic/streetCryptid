@@ -137,7 +137,7 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     if BackgroundLocationRuntime.wasArmed && (background || locationLaunch) {
       BackgroundLocationRuntime.shared.start()
     }
-    // Apple may have changed our push token since the last launch. Does nothing unless opted in.
+    // Apple may have changed our push token since the last launch. Does nothing if switched off.
     PushWake.register()
   }
 

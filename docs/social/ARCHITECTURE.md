@@ -316,7 +316,7 @@ friends' slots ─▶ live engine / reconcile ─▶ InsertRemote ─▶ Replica
   `expo-background-task` (iOS `BGTaskScheduler` / Android `WorkManager`, ~15 min, OS-scheduled)
   periodically wakes to heartbeat, drain any queued outbox and pull what friends left at the stash
   and on each other. Scheduled while background sharing is on.
-- **Push wake (iPhone, opt-in)** (`wake/`, `PushWake.swift`): a service of its own sends every
+- **Push wake (iPhone, on by default)** (`wake/`, `PushWake.swift`): a service of its own sends every
   registered iPhone the same empty silent push every two hours, on a timer and for no other reason.
   The app takes a fresh fix, publishes it and pulls. It exists because iOS can leave a parked
   process dead for days, with no fence, visit or `BGProcessingTask` to bring it back. A silent push
@@ -327,7 +327,7 @@ friends' slots ─▶ live engine / reconcile ─▶ InsertRemote ─▶ Replica
 - **The revive tripwire** (`background/revive-task.ts`) is a single 200 m exit-only geofence that
   re-centers on the user as they move. Core Location's standard location service keeps a _suspended_
   app awake but never relaunches a _terminated_ one; region monitoring is the only mechanism
-  expo-location exposes that does, and a silent push is opt-in. On
+  expo-location exposes that does, and a silent push can be switched off. On
   Android it cannot resurrect anything, but a geofence transition is a documented exemption to the
   Android 12+ ban on starting a foreground service from the background, which is the only way
   `ensureSharingArmedHeadless` can legally re-arm.
@@ -612,7 +612,7 @@ engine (§5) — two phones syncing the same namespace already exchange each wri
   under bilateral pairing your token appeared against every friend's namespace and never your own,
   so the operator recovered `token → your namespace` by set complement. The stash drops token
   fields from old builds unread and has no push code.
-- **Wake service operator** (`wake/`, opt-in): holds push tokens, encrypted on disk, with the day
+- **Wake service operator** (`wake/`, on by default, can be turned off): holds push tokens, encrypted on disk, with the day
   each was last renewed, and knows no endpoint id, namespace or friendship. It sees the IP address of
   a phone registering, and does not log it. Its pushes are identical, untriggered and sent to whole
   groups in shuffled order; a phone's group is a keyed hash of its token and nothing else, fixed, so
@@ -620,7 +620,7 @@ engine (§5) — two phones syncing the same namespace already exchange each wri
   What this does **not** stop: whoever runs both services could change the code to push one phone
   and watch which endpoint then reaches the stash, or compare addresses seen by each. We run both, so
   this is trust in us rather than a property of the design, and the crowd is only as large as the
-  number of phones opted in.
+  number of phones registered.
 - **Nearby attacker:** BLE proximity and motion are not trusted. Pairing messages remain bound to
   authenticated iroh endpoint identities, and friendship remains blocked on the mandatory mutual
   visual SAS check.

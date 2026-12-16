@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-or-later"
-description = "Wakes every opted-in iPhone on a fixed timer with an identical empty push. Knows tokens and nothing else."
+description = "Wakes every registered iPhone on a fixed timer with an identical empty push. Knows tokens and nothing else."
 
 [dependencies]
 anyhow = "1"
