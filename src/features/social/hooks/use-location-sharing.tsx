@@ -14,6 +14,7 @@ import { AppState, Platform } from 'react-native';
 import { getTelemetry } from '@/features/dev/telemetry';
 import { useCryptidProfile } from '@/features/account/hooks/use-cryptid-profile';
 import { runDevCommand as runDevCommandImpl } from '@/features/dev/commands/dev-commands';
+import { CatchUpGate } from '@/features/social/core/catch-up';
 import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 import { withFixtureFriends, withFixtureTrail } from '@/features/dev/fixtures';
 import {
@@ -81,6 +82,8 @@ interface LocationSharingContextValue {
   hasLiveSelfFix: boolean;
   friends: FriendPresence[];
   locationStatus: LocationRuntimeStatus;
+  /** The newest positions are still on their way after an open; the map stays covered for them. */
+  catchingUp: boolean;
   error: string | null;
   /** The in-app background-location disclosure (the location step of `PermissionsGate`). */
   disclosureStatus: LocationDisclosureStatus;
@@ -178,6 +181,21 @@ function profileSignature(
   return `${profile.handle}\u0000${profile.cryptidName}\u0000${profile.sigil}\u0000${profile.color}`;
 }
 
+/** Process-wide like the service below it: a remount must not cover a map already in use. */
+const catchUp = new CatchUpGate(({ trigger, outcome, waitMs, friendsIn, selfIn }) => {
+  getTelemetry()
+    .startSpan('app.catch_up', {
+      attributes: {
+        trigger,
+        outcome,
+        wait_ms: waitMs,
+        friends_in: friendsIn,
+        self_in: selfIn,
+      },
+    })
+    .end();
+});
+
 /**
  * The native `IrohLocation` module is a process-wide singleton that owns a single node, and the
  * background location service is meant to outlive any single mount of this provider. So the service
@@ -231,6 +249,8 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
   const [disclosureStatus, setDisclosureStatus] = useState<LocationDisclosureStatus>('loading');
   const [serviceReady, setServiceReady] = useState(false);
   const lifecycle = useSyncExternalStore(supervisor.subscribe, supervisor.getLifecycle);
+  const catchingUp = useSyncExternalStore(catchUp.subscribe, catchUp.isHolding);
+  const friendCount = useRef(0);
   // Bumped by the foreground self-heal to re-run the init effect against a rebuilt service.
   const [initAttempt, setInitAttempt] = useState(0);
   const locationStartRequested = useRef(false);
@@ -330,7 +350,13 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
     let active = true;
 
     const offSnapshot = service.onChange((next) => {
+      friendCount.current = next.friends.length;
       if (active) setSnapshot(next);
+    });
+    // Drawn before it is announced, so the cover lifts on the new positions and not on the old.
+    const offCaughtUp = service.onCaughtUp((pullStartedAt) => {
+      if (!active) return;
+      void refreshTrail(service).finally(() => catchUp.friendsCurrent(pullStartedAt));
     });
     const offLocalFix = service.onLocalFix((fix) => {
       if (!active) return;
@@ -348,6 +374,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
 
     void (async () => {
       if (!LocationSharingService.isAvailable()) {
+        catchUp.release('unavailable');
         if (active) {
           setLocationStatus('unavailable');
           setServiceError('Friend sync needs an installed Android or iOS build.');
@@ -361,6 +388,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
         await service.hydrateFromStore();
         if (!active) return;
         await refreshTrail(service);
+        if (friendCount.current === 0) catchUp.release('no-friends');
         // Join the attempt in flight, or begin one: exactly one per process, whatever mounts. The
         // supervisor bounds the wait by the watchdog, owns the retry latch, and reports a stall.
         const result = await supervisor.attempt(async (svc) => {
@@ -409,6 +437,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
             await service.syncTrail(0);
           });
           if (!active) return;
+          catchUp.release('unavailable');
           setLocationStatus('error');
           setServiceError(
             'Location sync is taking longer than expected. Reopening the app retries.'
@@ -425,6 +454,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
         await service.syncTrail(0);
       } catch (initError: unknown) {
         if (!active) return;
+        catchUp.release('unavailable');
         setLocationStatus('error');
         setServiceError(errorMessage(initError));
       }
@@ -440,6 +470,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       offSnapshot();
       offLocalFix();
       offTrail();
+      offCaughtUp();
       offError();
     };
   }, [initialProfile, refreshTrail, startLocation, initAttempt]);
@@ -719,6 +750,37 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
     }
   }, []);
 
+  /**
+   * Get the newest positions, ours and our friends', whenever the app is opened: at launch and on
+   * coming back from long enough away. `catch-up.ts` has the rules for how long the map waits.
+   *
+   * At launch the friends' half is the init effect's own `syncTrail`. Our own read runs with
+   * `prompt: false`, because the OS dialog must never precede the in-app disclosure screen; the
+   * locate button is the user-initiated path that may ask.
+   */
+  useEffect(() => {
+    const locate = (): void => {
+      const startedAt = Date.now();
+      void locateNow({ prompt: false }).finally(() => catchUp.selfSettled(startedAt));
+    };
+    catchUp.start(AppState.currentState !== 'background');
+    locate();
+    const subscription = AppState.addEventListener('change', (next) => {
+      if (next === 'background') {
+        catchUp.left();
+        return;
+      }
+      const leftAt = catchUp.returned();
+      if (leftAt === null) return;
+      locate();
+      if (friendCount.current === 0) catchUp.release('no-friends');
+      // Before `ready` there is no node to ask, and init pulls by itself when it gets there.
+      const service = serviceRef.current;
+      if (service && isServiceReady(supervisor.lifecycle)) void service.syncAfterAway(leftAt);
+    });
+    return () => subscription.remove();
+  }, [locateNow]);
+
   const forceLocationPush = useCallback(async (trigger: 'manual' | 'scheduled' = 'manual') => {
     const service = serviceRef.current;
     if (!service) {
@@ -996,6 +1058,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       hasLiveSelfFix,
       friends,
       locationStatus: effectiveLocationStatus,
+      catchingUp,
       error,
       disclosureStatus,
       acknowledgeLocationDisclosure,
@@ -1034,6 +1097,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       hasLiveSelfFix,
       friends,
       effectiveLocationStatus,
+      catchingUp,
       disclosureStatus,
       acknowledgeLocationDisclosure,
       error,

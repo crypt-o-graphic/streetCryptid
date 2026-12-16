@@ -48,6 +48,7 @@ import {
 } from '@/features/map';
 import { resolveMapBackAction } from '@/features/map/core/back-action';
 import { islandLayout } from '@/features/map/core/island-layout';
+import { CatchUpCover } from '@/features/map/components/catch-up-cover';
 import { useMapReleased } from '@/features/map/perf/map-release';
 import { useSystemRail } from '@/hooks/use-system-rail';
 import { sampleTrailForMap } from '@/features/map/core/trail-sampling';
@@ -113,6 +114,7 @@ export default function MapScreenBody() {
     trail,
     friends,
     locationStatus,
+    catchingUp,
     snapshot,
     locateNow,
     toggleShare,
@@ -283,15 +285,6 @@ export default function MapScreenBody() {
     [toggleSelection]
   );
   const selectSelf = useCallback(() => toggleSelection(SELF_AUTHOR), [toggleSelection]);
-  // Ask where the user is as soon as the map exists, so their own marker and the opening camera
-  // stop waiting on the sharing pipeline too — `initialCenter` and `selfLocation` below are gated
-  // on `hasLiveSelfFix`, which nothing but a publish used to set. `prompt: false` keeps this
-  // silent when permission has not been granted yet: the OS dialog must never precede the in-app
-  // disclosure screen, and the locate button is the user-initiated path that may ask.
-  useEffect(() => {
-    void locateNow({ prompt: false });
-  }, [locateNow]);
-
   const [locating, setLocating] = useState(false);
   /**
    * Take the user to where they are. Always — this is a map control, not a sharing control.
@@ -510,13 +503,21 @@ export default function MapScreenBody() {
     fix: LocationFix | null;
     settled: boolean;
   }>({ fix: null, settled: false });
-  // Not when the session opened on a friend: that camera belongs to them.
-  if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+  // Not settled while the cover is up: after a resume the first "live" fix is the one from before
+  // the app left, and the read that says otherwise lands during the catch-up.
+  if (mapReleased) {
+    // The next session opens afresh: no anchor, and no flight to whatever was last tapped.
+    if (storedAnchor.fix || storedAnchor.settled) setStoredAnchor({ fix: null, settled: false });
+    if (locateTarget) setLocateTarget(null);
+  } else if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+    // (Not when the session opened on a friend: that camera belongs to them.)
+    const settled = hasLiveSelfFix && !catchingUp;
     if (!storedAnchor.fix) {
-      setStoredAnchor({ fix: hasLiveSelfFix ? null : selfFix, settled: hasLiveSelfFix });
+      setStoredAnchor({ fix: selfFix, settled });
     } else if (hasLiveSelfFix) {
-      setStoredAnchor({ fix: storedAnchor.fix, settled: true });
-      if (distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M) {
+      const moved = distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M;
+      if (moved || settled) setStoredAnchor({ fix: moved ? selfFix : storedAnchor.fix, settled });
+      if (moved) {
         setLocateTarget((current) => ({
           requestId: (current?.requestId ?? 0) + 1,
           location: { lat: selfFix.lat, lon: selfFix.lon },
@@ -697,6 +698,7 @@ export default function MapScreenBody() {
         visible={
           repeatersIntro.visible &&
           focused &&
+          !catchingUp &&
           locationStatus !== 'starting' &&
           locationStatus !== 'permission-denied'
         }
@@ -754,6 +756,9 @@ export default function MapScreenBody() {
           </MapDrawer>
         </View>
       )}
+      {/* Last, over everything: the roster is as out of date as the map. Up already while the map
+          is released, so coming back starts covered instead of flashing the old screen. */}
+      {catchingUp || mapReleased ? <CatchUpCover theme={theme} /> : null}
     </View>
   );
 }

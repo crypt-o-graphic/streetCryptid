@@ -179,23 +179,24 @@ between a push and the friend seeing it is normal rather than a fault.
 These exist because their absence was indistinguishable from a phone that was never woken. None of
 them describe a ping; all of them describe why there wasn't one.
 
-| Span                                                   | Says                                                                                                                                                                                        |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device.health`                                        | the periodic liveness record — OS permissions, task registration, `last_*_age_ms`                                                                                                           |
-| `storage.degraded`                                     | persistence fell back to memory; nothing this device saves survives a restart                                                                                                               |
-| `outbox.load` (`sc.drop_reason=outbox-*`)              | the durable queue was unreadable, so every fix waiting in it is gone                                                                                                                        |
-| `cadence.rearm`                                        | the OS refused a cadence change, so sampling is pinned at an interval nobody chose                                                                                                          |
-| `engine.failed`                                        | `doFlush` / `heartbeat` threw; the engine is in `error` and only the UI knew                                                                                                                |
-| `bg.selfheal` (`sharing-disabled` / `already-running`) | the self-heal ran and had nothing to do — distinct from never running                                                                                                                       |
-| `bg.session` (`precheck-empty`)                        | a headless wake found an empty outbox — distinct from no wake at all                                                                                                                        |
-| `revive.arm` (`outcome`)                               | whether the iOS tripwire is actually armed, rather than only believed to be — `armed` \| `throttled` \| `task-undefined` \| `unavailable` \| `failed`                                       |
-| `device.health` (`sharing.muted`)                      | this phone believes it is sharing and cannot — `foreground-permission` \| `background-permission` \| `location-task-stopped` \| `no-recipients`                                             |
-| `location.runtime` (`location.event`)                  | the native location runtime describing itself, JS or no JS (iOS, and Android's foreground service) — see [below](#is-core-location-delivering-locationruntime)                              |
-| `friend.pull` (`pull.outcome`)                         | a native receive-side pull and what it cost against the OS's background allowance — see [below](#is-the-background-pull-safe-friendpull)                                                    |
-| `app.init.timeout` (`trigger`)                         | an init attempt outlived the 30 s watchdog — `watchdog` (its timer) or `foreground` (judged by the clock on resume, since a backgrounded Android app's timers do not run). Once per attempt |
-| `app.init.step` (`init.step`, `outcome`)               | a post-ready step (`profiles` / `stash-grant` / `pairing-poll`): `ok` \| `error` \| `overrun` (still running at 20 s, sent while it runs) \| `late` \| `abandoned` (shutdown)               |
-| `pairing.poll.stalled` (`gen`)                         | one pairing poll ran past 20 s and was released so it no longer blocks pairing; the native call it was waiting on never answered                                                            |
-| `pairing.poll.late` (`gen`)                            | a stalled poll came back after a newer one; its drained events were handled, its session list was not                                                                                       |
+| Span                                                   | Says                                                                                                                                                                                                         |
+| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `device.health`                                        | the periodic liveness record — OS permissions, task registration, `last_*_age_ms`                                                                                                                            |
+| `storage.degraded`                                     | persistence fell back to memory; nothing this device saves survives a restart                                                                                                                                |
+| `outbox.load` (`sc.drop_reason=outbox-*`)              | the durable queue was unreadable, so every fix waiting in it is gone                                                                                                                                         |
+| `cadence.rearm`                                        | the OS refused a cadence change, so sampling is pinned at an interval nobody chose                                                                                                                           |
+| `engine.failed`                                        | `doFlush` / `heartbeat` threw; the engine is in `error` and only the UI knew                                                                                                                                 |
+| `bg.selfheal` (`sharing-disabled` / `already-running`) | the self-heal ran and had nothing to do — distinct from never running                                                                                                                                        |
+| `bg.session` (`precheck-empty`)                        | a headless wake found an empty outbox — distinct from no wake at all                                                                                                                                         |
+| `revive.arm` (`outcome`)                               | whether the iOS tripwire is actually armed, rather than only believed to be — `armed` \| `throttled` \| `task-undefined` \| `unavailable` \| `failed`                                                        |
+| `device.health` (`sharing.muted`)                      | this phone believes it is sharing and cannot — `foreground-permission` \| `background-permission` \| `location-task-stopped` \| `no-recipients`                                                              |
+| `location.runtime` (`location.event`)                  | the native location runtime describing itself, JS or no JS (iOS, and Android's foreground service) — see [below](#is-core-location-delivering-locationruntime)                                               |
+| `friend.pull` (`pull.outcome`)                         | a native receive-side pull and what it cost against the OS's background allowance — see [below](#is-the-background-pull-safe-friendpull)                                                                     |
+| `app.init.timeout` (`trigger`)                         | an init attempt outlived the 30 s watchdog — `watchdog` (its timer) or `foreground` (judged by the clock on resume, since a backgrounded Android app's timers do not run). Once per attempt                  |
+| `app.catch_up` (`trigger`, `outcome`)                  | how long an open kept the map covered for the newest positions (`wait_ms`): `current` \| `timeout` (3 s, shown anyway) \| `no-friends` \| `unavailable`; `friends_in` / `self_in` say which half was missing |
+| `app.init.step` (`init.step`, `outcome`)               | a post-ready step (`profiles` / `stash-grant` / `pairing-poll`): `ok` \| `error` \| `overrun` (still running at 20 s, sent while it runs) \| `late` \| `abandoned` (shutdown)                                |
+| `pairing.poll.stalled` (`gen`)                         | one pairing poll ran past 20 s and was released so it no longer blocks pairing; the native call it was waiting on never answered                                                                             |
+| `pairing.poll.late` (`gen`)                            | a stalled poll came back after a newer one; its drained events were handled, its session list was not                                                                                                        |
 
 ### Spans that say what the phone and its human were doing
 
@@ -867,7 +868,8 @@ like this:
 Every outcome is also a durable counter on the next `device.health` (`wake.pull_*`), because the two
 that matter most — `expired` and `stranded` — are exactly the ones that may never ship as spans. A
 mounted app is told after a pull that brought something (`onFriendsPulled`) and re-reads the
-replica, recorded as `trail.refresh.native_pull` with `recovered`.
+replica, recorded as `trail.refresh.native_pull` with `recovered`. A pull the app makes itself says
+when the stash has answered, long before it ends; that read is `trail.refresh.stash`.
 
 ```traceql
 # One phone's pulls.

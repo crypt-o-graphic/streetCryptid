@@ -990,6 +990,12 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   position, a live fix, or a friend, for at most `MAP_ANCHOR_WAIT_MS`. A re-anchor is a remount
   (new engine, empty caches), and opening on the dataset's fallback home meant every launch fetched
   and drew Seattle first, wherever the user was.
+- **An open shows the newest positions or a cover, never the old ones** (`social/core/catch-up.ts`,
+  `CatchUpCover`, span `app.catch_up`). At launch and after 20 s away the map loads under a cover
+  until friends' newest positions are in, 3 s at most. What it waits for is the STASH's answer
+  (p90 under 1 s), which the node announces as an `onReplicaChanged` with no authors, and not the end
+  of `syncLatest`, which waits on friends' sleeping phones (p90 25 s). Do not raise the limit or wait
+  for anything else there. `syncAfterAway` never joins a pull from before the app left: iOS froze it.
 - **Buildings come from z14 tiles only** (`BUILDING_TILE_ZOOM`). OpenMapTiles merges z13 buildings
   into simplified block-sized unions; drawn as footprints (the z13 overview stage of a z14 stream)
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms
