@@ -14,6 +14,7 @@ mod windows 'repeater/windows'
 mod linux 'repeater/linux'
 mod macos 'repeater/macos'
 mod website 'website'
+mod wake 'wake'
 
 # --- Setup -------------------------------------------------------------------
 

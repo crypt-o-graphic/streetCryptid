@@ -15,7 +15,7 @@
 
 A single, stateless, in-memory container: a headless iroh node that replicates friends' **encrypted**
 trails so two phones that are rarely online together can still exchange location history, plus a
-small HTTP control API and a silent-push waker. It runs **alongside** your relay / pairing-mailbox /
+small HTTP control API. It runs **alongside** your relay / pairing-mailbox /
 tiles — it is a peer, not the relay. It holds only ciphertext (never any keys), and a restart wipes
 everything.
 
@@ -25,8 +25,7 @@ everything.
 - A reachable iroh relay — the same one the app uses (`EXPO_PUBLIC_IROH_RELAY_URLS`). The stash uses
   the built-in n0 relays by default; pin your own for production (see "Networking").
 - A way to expose the control API over TLS (a reverse proxy such as Caddy, as the tile stack uses).
-- To edit the app's `.env` and rebuild the custom dev client (adds `expo-notifications` native code).
-- (Optional, for push wake) Apple APNs and/or Firebase FCM credentials.
+- To edit the app's `.env` and rebuild the app.
 
 ## Step 1 — generate the two secrets
 
@@ -56,16 +55,13 @@ there.
 
 ## Step 3 — run it
 
-| Env var                          | Required         | Default                  | Purpose                                                   |
-| -------------------------------- | ---------------- | ------------------------ | --------------------------------------------------------- |
-| `TRAIL_STASH_SECRET_KEY`         | **yes**          | —                        | 64-hex node identity seed (Step 1).                       |
-| `TRAIL_STASH_PSK`                | recommended      | —                        | Control-API bearer; unset ⇒ open API (warned at startup). |
-| `PORT`                           | no               | `8787`                   | Control-API port.                                         |
-| `TRAIL_STASH_RETENTION_HOURS`    | no               | `48`                     | Prune window (clamped 1–336). Lower ⇒ less data at rest.  |
-| `TRAIL_STASH_PRUNE_INTERVAL_MIN` | no               | `15`                     | Prune sweep cadence.                                      |
-| `APNS_BUNDLE_ID` / `APNS_HOST`   | for iOS push     | — / `api.push.apple.com` | Enables the APNs route.                                   |
-| `FCM_PROJECT_ID`                 | for Android push | —                        | Enables the FCM route.                                    |
-| `APNS_BEARER` / `FCM_BEARER`     | for push         | —                        | **Placeholder** static push credentials (see "Push").     |
+| Env var                          | Required    | Default | Purpose                                                   |
+| -------------------------------- | ----------- | ------- | --------------------------------------------------------- |
+| `TRAIL_STASH_SECRET_KEY`         | **yes**     | —       | 64-hex node identity seed (Step 1).                       |
+| `TRAIL_STASH_PSK`                | recommended | —       | Control-API bearer; unset ⇒ open API (warned at startup). |
+| `PORT`                           | no          | `8787`  | Control-API port.                                         |
+| `TRAIL_STASH_RETENTION_HOURS`    | no          | `48`    | Prune window (clamped 1–336). Lower ⇒ less data at rest.  |
+| `TRAIL_STASH_PRUNE_INTERVAL_MIN` | no          | `15`    | Prune sweep cadence.                                      |
 
 ```bash
 docker run -d --name trail-stash -p 8787:8787 \
@@ -133,18 +129,11 @@ EXPO_PUBLIC_TRAIL_STASH_PSK=<same as TRAIL_STASH_PSK>
 ```
 
 All three are required to enable the feature client-side; leaving any unset keeps the app on
-peer-only reconciliation (the feature simply doesn't appear). Then **rebuild the custom dev client**
-— this change added `expo-notifications` (native), so a JS-only reload is not enough:
-
-```bash
-bunx expo prebuild   # regenerates native projects with the expo-notifications plugin
-# then EAS build / local run as usual (see AGENTS.md)
-```
+peer-only reconciliation (the feature simply doesn't appear). Then rebuild the app: `EXPO_PUBLIC_*` values are compiled in.
 
 The feature is **opt-in**: in the app, Friends tab → "Offline delivery" toggle (only shown when the
-stash is configured). Turning it on persists the choice, requests notification permission, grants
-the stash replication of the user's + friends' trail namespaces, and subscribes the device's push
-token for wake-ups.
+stash is configured). Turning it on persists the choice and
+grants the stash replication of the user's + friends' trail namespaces.
 
 ## Step 7 — verify end to end
 
@@ -162,17 +151,11 @@ token for wake-ups.
 4. **Real devices:** enable the toggle on two paired phones, move one while the other is fully
    backgrounded/offline, then bring the second online — its friend's missed trail should backfill.
 
-## Push (optional, for prompt wake)
+## Waking phones
 
-Without push, offline catch-up still works — it just waits for the phone's next foreground sync. To
-wake a backgrounded phone promptly:
-
-- Set `APNS_BUNDLE_ID` (= `com.unrealjune.streetcryptid`) and/or `FCM_PROJECT_ID`.
-- Provide credentials. **Current limitation:** the sender reads a _static_ bearer from
-  `APNS_BEARER` / `FCM_BEARER` (placeholder `EnvCredentials`). Production needs short-lived
-  credentials — an APNs ES256 JWT and an FCM OAuth2 access token, refreshed on a timer. That
-  credential-minting is the one remaining piece (tracked in `PLAN.md`); the payload construction and
-  send path are done and tested.
+The stash does not wake phones. A phone catches up the next time it syncs. The wake service
+([`wake/README.md`](../../wake/README.md)) wakes opted-in iPhones on a timer; it is separate on
+purpose, so nothing that sees trails also holds push tokens.
 
 ## Networking notes
 
@@ -189,7 +172,7 @@ wake a backgrounded phone promptly:
 - [ ] `TRAIL_STASH_SECRET_KEY` and `TRAIL_STASH_PSK` come from a secret manager, not the repo.
 - [ ] `TRAIL_STASH_PSK` is set (startup warns if not) and matches `EXPO_PUBLIC_TRAIL_STASH_PSK`.
 - [ ] Control API is behind TLS; consider proxy-level rate limiting.
-- [ ] You accept the metadata exposure (which namespaces, timing, `namespace → push token` map). The
+- [ ] You accept the metadata exposure (which namespaces, and timing). The
       stash never sees locations — envelopes are E2E encrypted and it's never wrapped for. Self-host
       to keep that metadata in your control.
 - [ ] Retention window is set to your tolerance for data-at-rest vs. offline catch-up depth.

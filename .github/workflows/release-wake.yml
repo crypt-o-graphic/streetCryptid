@@ -1,0 +1,107 @@
+name: Release / wake
+
+# Publishes the wake service (wake/README.md). Every push to main that touches `wake/` runs the
+# server lane on that commit, then publishes:
+#   - image ghcr.io/<owner>/streetcryptid-wake:0.1.<run> (+ :sha-<short>, :latest)
+#   - chart oci://ghcr.io/<owner>/charts/streetcryptid-wake 0.1.<run>, appVersion 0.1.<run>
+# No tags and no Conventional Commit gate, for the reasons in release-website.yml. The first publish
+# creates both packages private; make each one public once.
+
+on:
+  push:
+    branches:
+      - main
+    paths:
+      - wake/**
+      - .github/workflows/release-wake.yml
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  # Moves :latest; never overlap, never drop a queued run (its version would still be newer).
+  group: release-wake
+  cancel-in-progress: false
+
+env:
+  REGISTRY: ghcr.io
+
+jobs:
+  ci:
+    name: CI
+    uses: ./.github/workflows/ci-repeater-server.yml
+
+  publish:
+    name: Publish
+    needs: ci
+    # A dispatch on another branch would put unreviewed code in front of the cluster.
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - name: Resolve the version
+        id: ver
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}" # GHCR requires a lowercase path
+          version="0.1.${GITHUB_RUN_NUMBER}"
+          short="${GITHUB_SHA::7}"
+          image="${REGISTRY}/${owner}/streetcryptid-wake"
+          {
+            echo "owner=${owner}"
+            echo "version=${version}"
+            echo "image=${image}"
+            echo "tags=${image}:${version},${image}:sha-${short},${image}:latest"
+          } >> "$GITHUB_OUTPUT"
+          echo "### Wake service ${version} at \`${short}\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      - name: Build and push image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: wake/Dockerfile
+          push: true
+          platforms: linux/amd64
+          tags: ${{ steps.ver.outputs.tags }}
+          labels: |
+            org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
+            org.opencontainers.image.revision=${{ github.sha }}
+            org.opencontainers.image.version=${{ steps.ver.outputs.version }}
+            org.opencontainers.image.licenses=AGPL-3.0-or-later
+            org.opencontainers.image.description=Wakes opted-in streetCryptid iPhones with identical silent pushes on a timer
+
+      - name: Install Helm
+        uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
+
+      # The chart goes out only after its image exists, so Flux never sees a chart it cannot pull.
+      - name: Package and push the chart
+        env:
+          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GHCR_USER: ${{ github.actor }}
+          OWNER: ${{ steps.ver.outputs.owner }}
+          VERSION: ${{ steps.ver.outputs.version }}
+        run: |
+          set -euo pipefail
+          echo "$GHCR_TOKEN" | helm registry login "$REGISTRY" -u "$GHCR_USER" --password-stdin
+          helm package wake/charts/streetcryptid-wake \
+            --version "$VERSION" --app-version "$VERSION" --destination "$RUNNER_TEMP"
+          helm push "$RUNNER_TEMP/streetcryptid-wake-${VERSION}.tgz" "oci://${REGISTRY}/${OWNER}/charts"

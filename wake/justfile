@@ -1,0 +1,12 @@
+# The wake service (crate `streetcryptid-wake`), as `just wake::<recipe>` from the repository root.
+
+test:
+    cargo test --locked --profile repeater-test -p streetcryptid-wake
+
+check: test
+    cargo fmt -p streetcryptid-wake --check
+    helm lint --strict charts/streetcryptid-wake
+
+# Build the image exactly as the release does, from the repository root.
+image tag="streetcryptid-wake:dev":
+    cd .. && DOCKER_BUILDKIT=1 docker build -f wake/Dockerfile -t {{tag}} .

@@ -1,5 +1,5 @@
-# The only image built from this repository is the repeater server's
-# (`docker build -f repeater/server/Dockerfile .`). An allowlist, so the context never carries
+# For the images built from the repository root: the repeater server's
+# (`docker build -f repeater/server/Dockerfile .`) and the wake service's (`wake/Dockerfile`). An allowlist, so the context never carries
 # node_modules, every target/ or the app.
 #
 # Cargo loads every workspace member's manifest -- and the phone's path dependencies -- even for
@@ -20,4 +20,6 @@
 !repeater/host/src/
 !repeater/linux/Cargo.toml
 !repeater/linux/src/
+!wake/Cargo.toml
+!wake/src/
 **/target/

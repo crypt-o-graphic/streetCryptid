@@ -43,7 +43,7 @@ pub fn instance_id(endpoint_id: &iroh::PublicKey) -> String {
 }
 
 #[cfg(feature = "otel")]
-pub use imp::{http_request_span, otel_layers, shutdown, traceparent_of};
+pub use imp::{http_request_span, otel_layers, shutdown};
 
 #[cfg(feature = "otel")]
 mod imp {
@@ -87,8 +87,7 @@ mod imp {
             .filter(|s| !s.trim().is_empty())
             .unwrap_or_else(|| "trail-stash".to_owned());
 
-        // The propagator powers both traceparent extraction (control API) and injection (push
-        // payloads / [`traceparent_of`]).
+        // Powers traceparent extraction on the control API.
         opentelemetry::global::set_text_map_propagator(TraceContextPropagator::new());
 
         let resource = Resource::builder()
@@ -138,16 +137,6 @@ mod imp {
             let _ = traces.shutdown();
             let _ = logs.shutdown();
         }
-    }
-
-    /// The W3C `traceparent` naming `span`, via the global propagator. `None` when telemetry is
-    /// dormant (no propagator → empty carrier) or the span is disabled — callers just skip
-    /// embedding it.
-    pub fn traceparent_of(span: &tracing::Span) -> Option<String> {
-        let cx = span.context();
-        let mut carrier: HashMap<String, String> = HashMap::new();
-        opentelemetry::global::get_text_map_propagator(|p| p.inject_context(&cx, &mut carrier));
-        carrier.remove("traceparent").filter(|tp| !tp.is_empty())
     }
 
     /// Axum middleware: one span per control-API request, parented on the phone's `traceparent`

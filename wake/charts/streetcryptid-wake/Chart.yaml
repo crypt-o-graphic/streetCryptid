@@ -1,0 +1,12 @@
+apiVersion: v2
+name: streetcryptid-wake
+description: Wakes opted-in streetCryptid iPhones with identical silent pushes on a timer.
+type: application
+# CI stamps both on every publish (.github/workflows/release-wake.yml).
+version: 0.1.0
+appVersion: '0.1.0'
+home: https://streetcrypt.id
+sources:
+  - https://github.com/crypt-o-graphic/streetCryptid/tree/main/wake
+maintainers:
+  - name: June Philip
