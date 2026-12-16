@@ -714,10 +714,14 @@ process cannot report anything itself. The first `start()` afterwards does:
   that died before the unlock are counted by the next one.
 - `armed_mismatch=1`: `UserDefaults` said sharing was off while the unprotected marker said on, so
   something overwrote the intent.
-- `launch=` (since 2026-12): what classified the launch — `location`, `no-scene`, or
-  `scene:<state>` with the activation state the connecting scene reported. A `bg=0` launch whose
-  `process.footprint` stays `background` and never comes to the foreground started React in a
-  pocket (~300 MB): 84f86b144a made four on 2026-12-03, and `launch=` is what will say why.
+- `launch=` (since 2026-12): what classified the launch. `scene:foreground` is a scene on its way to
+  the screen (someone opened the app, `bg=0`); `scene:background` a connected scene that settled off
+  screen, `no-scene` none within a second, `location` the launch key (all `bg=1`). **v4.16.0 and
+  v4.17.x say `bg=0 launch=scene:unattached` for every launch**, because they judged the scene as it
+  connected and UIKit reports `.unattached` there for a tap and a relaunch alike. Of 44 starts on
+  two iPhones (2026-12-11..15), 38 were off screen and booted React in a pocket at 100-380 MB.
+  `bg=0` with a `process.footprint{memory.trigger=started}` whose `memory.app_state` is
+  `background` is that bug back. A JS-free `started` footprint is tens of MB.
 
 On Android the same event's detail is `trigger=<boot|package-replaced|watchdog|app-or-redeliver>
 boot_age_s=N`, so whether the boot receiver brought a phone back is visible too.
@@ -1053,6 +1057,16 @@ collection), and `process.footprint{memory.trigger=released}` 25 s after leaving
 what the process gave back. iOS holds the process awake under a background task until then
 (`ProcessFootprintSampler`): a parked iPhone is otherwise suspended within seconds, and a suspended
 process neither runs the release nor receives a memory warning.
+
+**Then Skia's caches are purged** (`release-gpu-memory.ts`, 1.5 s after the release). Until then the
+release gave back only what we owned: on 2026-12-15 84f86b144a's `released` sample was 1,054 MB
+with 577 MB of it Metal, against 581 MB before. Skia keeps freed textures for reuse in one context
+per thread (JS rasterizes, main draws), 256 MB each, and nothing trimmed them.
+`Skia.purgeGpuResources()` is our patch to React Native Skia (iOS only), and logs
+`[RNSkia] purged GPU cache (<js|main> thread): <before> -> <after> MB`. It works if
+`memory.metal_allocated_bytes` on `released` is far below the same trip's `background`.
+The same step collects the UI runtime's heap and then JS's. If `hermes.allocated_bytes` climbs from
+one `background` sample to the next within one `sc.run_id`, unmounted maps are being retained again.
 
 The part `map.memory` cannot see is in `process.footprint`'s breakdown (above). Whether the
 release gave it back:

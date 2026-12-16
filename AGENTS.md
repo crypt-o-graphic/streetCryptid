@@ -480,24 +480,28 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   is live. `willFinishLaunching` is the only usable hook — `subscriberDidRegister` runs from `+load`
   before `main()`. It arms the Core Location ladder but deliberately does NOT take ownership, so a
   foreground launch is byte-for-byte unchanged.
-- **Since SDK 58 the scene starts React, and the scene classifies the launch.** The iOS 27 SDK
-  requires the UIKit scene life cycle: `ExpoAppSceneDelegate.scene(_:willConnectTo:)` builds the
-  window and starts React, and `applicationState` before a scene connects says nothing about
-  whether the launch is a background one. So `IrohLaunchClassifier` decides once per process from
-  the `.location` launch key, else the first connecting scene's `activationState` (the generated
-  `SceneDelegate` posts `IrohLocationSceneWillConnect` synchronously before it reads
-  `sc.bg.rn_deferred`), else "no scene by the first main-queue turn" = background.
-  `withDeferredReactNativeStart` rewrites the template `SceneDelegate` to hold a background
-  connection back and replay it into `super` only when the scene comes to the foreground — replaying
-  the ORIGINAL options is what keeps `Linking.getInitialURL()` working for a cold-start link. **React
-  starts only for a scene on its way to the screen**; everything else is native. A URL or user
-  activity delivered to a held-back scene still in `.background` is queued and replayed after the
-  foreground starts React — it is never a reason to start it. Do not add a start path; the plugin
-  test counts the callers of `startReactNativeIfNeeded`. The
-  bootstrap NSLog's `via=` (`location` / `scene` / `no-scene`) says which evidence decided; a
-  `no-scene` on a launch someone opened means the ladder was armed before JS. UIKit no longer calls
-  the app delegate's foreground/background methods; `ExpoAppSceneDelegate` forwards the scene's to
-  every subscriber.
+- **Since SDK 58 the scene starts React, and a CONNECTING scene does not say why it was launched.** The
+  iOS 27 SDK requires the UIKit scene life cycle: `ExpoAppSceneDelegate.scene(_:willConnectTo:)`
+  builds the window and starts React. UIKit connects every scene `.unattached`, with
+  `applicationState == .background` and no launch options, whether a person tapped the icon or Core
+  Location relaunched us (measured on iOS 27.2). The classifier read that as "opened" from the SDK 58
+  migration to v4.17.1, so every background relaunch booted React and drew the map in a pocket: 38
+  of 38 on two iPhones over 2026-12-11..15, at 100-380 MB, each killed for memory ~10 times a day.
+  Now `withDeferredReactNativeStart` holds EVERY Release connection back and replays it into
+  `super` from `sceneWillEnterForeground`, ~20 ms later on a real open; replaying the ORIGINAL
+  options is what keeps `Linking.getInitialURL()` working for a cold-start link. `IrohLaunchClassifier`
+  decides once per process: that same callback (`IrohLocationSceneWillShow`, posted before React
+  starts) is a foreground launch; a connected scene that settles in `.background`, or no scene for a
+  second, is a background one. Core Location events that arrive first are held and replayed
+  (`IrohLaunchClassifier.hold`), because `guard running` would drop the visit or exit that launched
+  us. **React starts only for a scene on its way to the screen**; everything else is native. A URL
+  or user activity delivered to a held-back scene off screen is queued and replayed. Do not add
+  a start path; the plugin test counts the callers of `startReactNativeIfNeeded`. Check
+  `location.runtime{event=started}`: `launch=scene:foreground` must be `bg=0` and everything else
+  `bg=1`. Only a Release build exercises any of this (DEBUG starts React at once). To test
+  it on a simulator, `kill -9` the backgrounded app and `simctl location start` a route. UIKit no
+  longer calls the app delegate's foreground/background methods; `ExpoAppSceneDelegate` forwards the
+  scene's to every subscriber.
 - **`BackgroundLocationRuntime.shared` is built by the launch bootstrap, on main, on every launch.**
   Core Location delivers to the run loop of the thread that created the manager, and a thread
   without one receives nothing and says nothing. Left to JS, the first touch was
@@ -1030,6 +1034,13 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   Do not lengthen it past iOS's hold either: a parked iPhone is suspended within seconds off
   screen, and a suspended process runs no JS timer and gets no memory warning, so
   `ProcessFootprintSampler` holds it awake 25 s under a background task for the release to run.
+  **Disposing is not freeing**: Skia keeps the textures in a per-thread GPU cache (256 MB each on JS
+  and main), so v4.16.0's release left 577 of 581 MB of Metal memory behind and the kills did not
+  change. **Unmounting is not freeing either**: the `runOnJS` callbacks a map's worklets captured are
+  held from Reanimated's UI runtime, an idle heap that never collects, and one kept every unmounted
+  map whole (+40 MB a trip on a simulator). `release-gpu-memory.ts` collects the UI runtime, then
+  JS, then calls `Skia.purgeGpuResources()` (our patch to RN Skia, iOS only), in that order. A new
+  GPU context on another thread needs the same purge.
 - **Nothing live reaches the map's props, and the map screen must stay compiled.** The island's
   readouts change mid-gesture, so they live in `LiveReadoutStore`. A prop on the map, such as its
   accessibility label, reads the `settled*` copies, and only `MeIsland` subscribes to the live
