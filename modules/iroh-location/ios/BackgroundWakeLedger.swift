@@ -134,6 +134,18 @@ enum BackgroundWakeLedger {
   private static let refreshOsDueAt = "sc.bg.refresh_os_due_at_ms"
   private static let refreshOsProbedAt = "sc.bg.refresh_os_probed_at_ms"
 
+  /// Silent pushes from the wake service (`PushWake`). `received` against the two-hourly schedule
+  /// says how many Apple and iOS let through; `fix` how many found a fresh position.
+  private static let pushReceived = "sc.bg.push_received"
+  private static let pushCompleted = "sc.bg.push_completed"
+  private static let pushDeadline = "sc.bg.push_deadline"
+  private static let pushSkipped = "sc.bg.push_skipped"
+  private static let pushFix = "sc.bg.push_fix"
+  private static let pushUploadFailed = "sc.bg.push_upload_failed"
+  /// State, not counts: not reset.
+  private static let pushLastAt = "sc.bg.push_last_at_ms"
+  private static let pushRegistrationError = "sc.bg.push_registration_error"
+
   /// Marks of an open window. Absent means nothing is being timed, which is the ordinary state of a
   /// foregrounded app.
   private static let openCpu = "sc.bg.open_cpu_ms"
@@ -516,6 +528,52 @@ enum BackgroundWakeLedger {
     defaults.set(nowMs(), forKey: refreshOsProbedAt)
   }
 
+  // MARK: - Silent pushes
+
+  static func notePushReceived() {
+    bump(pushReceived)
+    defaults.set(nowMs(), forKey: pushLastAt)
+  }
+
+  /// `reason` is `PushWake`'s: `completed`, `deadline` or `skipped`.
+  static func notePushEnded(_ reason: String, hadFix: Bool) {
+    switch reason {
+    case "completed": bump(pushCompleted)
+    case "deadline": bump(pushDeadline)
+    default: bump(pushSkipped)
+    }
+    if hadFix { bump(pushFix) }
+  }
+
+  static func notePushUpload(ok: Bool) {
+    if !ok { bump(pushUploadFailed) }
+  }
+
+  static func notePushRegistration(error: String?) {
+    if let error {
+      defaults.set(error, forKey: pushRegistrationError)
+    } else {
+      defaults.removeObject(forKey: pushRegistrationError)
+    }
+  }
+
+  private static func pushSnapshot(into out: inout [String: Any]) {
+    for (key, name) in [
+      (pushReceived, "push_received"), (pushCompleted, "push_completed"),
+      (pushDeadline, "push_deadline"), (pushSkipped, "push_skipped"), (pushFix, "push_fix"),
+      (pushUploadFailed, "push_upload_failed"),
+    ] {
+      out[name] = defaults.integer(forKey: key)
+    }
+    out["push_enabled"] = PushWake.isEnabled
+    if let last = defaults.object(forKey: pushLastAt) as? Double {
+      out["push_last_age_ms"] = Int(nowMs() - last)
+    }
+    if let error = defaults.string(forKey: pushRegistrationError) {
+      out["push_registration_error"] = error
+    }
+  }
+
   /// The `refresh_*` attributes. `refresh_overdue_ms` is how far past its earliest date the pending
   /// request is: positive and climbing means iOS is holding a request it will not run.
   private static func refreshSnapshot(into out: inout [String: Any]) {
@@ -655,6 +713,7 @@ enum BackgroundWakeLedger {
     out["publish_held_ms_total"] = Int(defaults.double(forKey: publishHeldMsTotal))
     out["publish_held_ms_max"] = Int(defaults.double(forKey: publishHeldMsMax))
     refreshSnapshot(into: &out)
+    pushSnapshot(into: &out)
     if let at = defaults.object(forKey: pullOpenAt) as? Double {
       out["pull_open"] = true
       out["pull_open_age_ms"] = Int(Date().timeIntervalSince1970 * 1000 - at)
@@ -684,11 +743,14 @@ enum BackgroundWakeLedger {
       refreshSubmitted, refreshSubmitFailed, refreshFired, refreshCompleted, refreshExpired,
       refreshSkipped, refreshDelayMsTotal, refreshDelayMsMax,
     ]
+    let pushes = [
+      pushReceived, pushCompleted, pushDeadline, pushSkipped, pushFix, pushUploadFailed,
+    ]
     for key in [
       wakes, bgLaunches, jsBoots, cpuTotal, cpuMax, wallTotal, wallAtCpuMax, syncs, dropped,
       windowsOrphaned,
     ]
-      + groups + pulls + publishes + refreshes
+      + groups + pulls + publishes + refreshes + pushes
     {
       defaults.removeObject(forKey: key)
     }

@@ -76,9 +76,7 @@ Real parent/child trace context flows only where a real channel exists:
   service identity. Publishing is native end to end (`engine.ingest` → `publish.fix` →
   `docs.write`, then `trail.push` from the same drain), so it roots its own trace.
 - **app → stash control API**: the app sends `traceparent`; the stash's `http.request` span
-  parents on it (one trace covers register/unsubscribe round-trips).
-- **stash → woken phone**: the silent push payload carries the `stash.wake.push` span's
-  `traceparent`; the phone's `push.wake` span **links** to it.
+  parents on it (one trace covers register round-trips).
 
 Every span also carries `service.name` (`streetcryptid-app`, `streetcryptid-core`, `trail-stash`)
 and `service.instance.id` (short endpoint id) — so "device A" vs "device B" is always one filter.
@@ -169,10 +167,9 @@ two clocks: a gap in a friend's trail can be read back to whether the sender was
 stopped running, which `payload_ts` alone can never say, because a heartbeat deliberately preserves
 the original timestamp.
 
-Device B is no longer woken by the stash: push-token upload was removed (ARCHITECTURE §10), so
-there is no `stash.wake.push` → `push.wake` hop any more. B pulls on its own schedule — the
-periodic refresh or the live-request poll — which is why a gap of up to one refresh interval
-between a push and the friend seeing it is normal rather than a fault.
+The stash never wakes device B. B pulls on its own schedule — a Core Location wake, the native
+refresh, the two-hourly push wake if its owner opted in — so a gap of up to one interval between a
+push and the friend seeing it is normal rather than a fault.
 
 ### Spans that fire when the pipeline does NOT run
 
@@ -374,6 +371,19 @@ it ended; the durable side is `wake.refresh_*` on `device.health`:
 { name = "device.health" && span.wake.refresh_overdue_ms > 21600000 }
 ```
 
+**Push wakes** (opt-in, iPhone) are `location.runtime{event=push}`, one per push iOS delivered:
+`reason = completed`, `deadline` (the work outran 25 s; it may still finish) or `skipped`, with
+`why = off` / `unarmed` / `active` (the app was on screen) / `busy`. `location.detail` has `ran_ms`
+and the fresh position's `accuracy_m`, or `fix=none` when none came within 10 s. The durable side is
+`wake.push_*`:
+
+```traceql
+{ name = "location.runtime" && span.location.event = "push" }
+{ name = "device.health" && span.wake.push_enabled = true && span.wake.push_last_age_ms > 21600000 }
+```
+
+The service itself sends no telemetry about phones, on purpose; its logs count sends per round.
+
 Pushes that never completed a reconciliation with the stash — the fixes are written locally but
 stranded (`finished=false` means no `SyncFinished` before the deadline: unreachable stash, no
 network, or the wake ended too early):
@@ -465,11 +475,10 @@ few minutes by a `stash.grant{reason="untracked"}` or `{reason="start"}` from ev
 leader's unanswered restart header rides along (FORWARD-SECRECY.md §4.7), `3` otherwise. It was a
 constant `3` until 2026-10-06, so a restart could not be seen leaving the phone.
 
-Stash-side activity for one namespace (arrivals and the pushes they triggered):
+Stash-side arrivals for one namespace:
 
 ```traceql
 { name = "stash.entry.received" && span.sc.namespace = "0f1e2d3c4b" }
-{ name = "stash.wake.push" && span.sc.namespace = "0f1e2d3c4b" }
 ```
 
 Entries that reached the replica but could not be opened (no wrap for us, a ratchet miss, a
@@ -1240,9 +1249,8 @@ restarted session` / `asked the leader to restart our session` (`sc_restart` lab
    that moment. Look for `trail.push` from the same drain: absent means nothing pushed it (no
    durable peer tickets), `finished=false` or no `finished` `trail.push.peer` means nobody answered. Hour-long gaps in a friend's trail with healthy `publish.fix` spans
    are the signature of a publish path that never pushes.
-5. **Did the stash see it?** `stash.entry.received` with the same hash. Note `wake_targets` will be
-   **0** and there will be no child `stash.wake.push`: the app no longer uploads a device push
-   token, so nothing is ever nudged (ARCHITECTURE §10). That is expected, not a fault.
+5. **Did the stash see it?** `stash.entry.received` with the same hash. `wake_targets` is always **0**: the stash has no push
+   tokens (ARCHITECTURE §10).
 6. **Did device B recover it?** B pulls on its own schedule now — the periodic `bg.refresh`
    (~15 min requested, throttled further) or the 5-min live-request poll — rather than being
    woken. Follow
@@ -1342,6 +1350,9 @@ foreground resume. Its value is in the _mismatches_:
 | `wake.refresh_fired` small against `wake.refresh_submitted`                                         | iOS is accepting refresh requests and not running them. On 2026-12-03 eleven iPhones asking every 15 min got ~60 runs in a week, 44 on the charging field-soak SE. `wake.refresh_overdue_ms` (ours) and `wake.refresh_os_overdue_ms` (from `getPendingTaskRequests`, probed at foreground) climbing past hours is a request iOS holds and will not start |
 | `wake.refresh_submit_failed` > 0                                                                    | `BGTaskScheduler.submit` threw; `wake.refresh_last_submit_error` is the code (1 unavailable, 2 too many pending, 3 not permitted). Each one is also `location.runtime{event=refresh, reason=submit_failed}`                                                                                                                                              |
 | `wake.refresh_fired` above `_completed` + `_expired` + `_skipped`                                   | runs the process did not survive. `wake.refresh_delay_ms_max` is the latest a run came against its earliest date; `wake.refresh_registered=false` means the handler never registered and no run can fire                                                                                                                                                 |
+| `wake.push_enabled` true, `wake.push_received` at 0 for a day                                       | no push is arriving: the token never reached the service (`wake.push_upload_failed`, `wake.push_registration_error`), the app was force-quit, Low Power Mode or Background App Refresh is off, or the service is down                                                                                                                                    |
+| `wake.push_received` above `_completed` + `_deadline` + `_skipped`                                  | wakes the process did not survive                                                                                                                                                                                                                                                                                                                        |
+| `wake.push_fix` small against `wake.push_completed`                                                 | wakes are publishing the last known position: no fresh fix came within 10 s, or location is not `Always`                                                                                                                                                                                                                                                 |
 | `bg.refresh.expired` present at all                                                                 | iOS is cutting the periodic refresh short. Invisible before this span existed: a terminated refresh and one that was never scheduled both leave a span that never ends                                                                                                                                                                                   |
 
 `location.*` comes from the native runtime's `nativeBackgroundState()` (`BackgroundLocationRuntime`

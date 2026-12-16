@@ -64,7 +64,10 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     ProcessFootprintSampler.install()
 
     // 3. Everything that depends on whether this is a background launch. See the type docs.
-    IrohLaunchClassifier.begin(locationLaunch: launchOptions?[.location] != nil)
+    //    A silent push is a background launch too, and its key says so before any scene connects.
+    IrohLaunchClassifier.begin(
+      locationLaunch: launchOptions?[.location] != nil,
+      pushLaunch: launchOptions?[.remoteNotification] != nil)
 
     // MUST be true — see the note above about the subscriber reduction.
     return true
@@ -134,6 +137,8 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     if BackgroundLocationRuntime.wasArmed && (background || locationLaunch) {
       BackgroundLocationRuntime.shared.start()
     }
+    // Apple may have changed our push token since the last launch. Does nothing unless opted in.
+    PushWake.register()
   }
 
   /// Decide, for every scene that connects, whether React Native is held back until that scene
@@ -166,6 +171,28 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     return defer_
   }
 
+  // Silent pushes from the wake service. See `PushWake`.
+
+  public func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  ) {
+    PushWake.didRegister(deviceToken)
+  }
+
+  public func application(
+    _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error
+  ) {
+    PushWake.didFailToRegister(error)
+  }
+
+  public func application(
+    _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    PushWake.handle(completion: completionHandler)
+  }
+
   // Under the scene life cycle UIKit no longer calls these on the app delegate; ExpoAppSceneDelegate
   // forwards the scene's own transitions to every subscriber instead.
 
@@ -178,6 +205,7 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   public func applicationWillEnterForeground(_ application: UIApplication) {
     ProtectedDataGate.poll(via: "foreground")
     BackgroundWakeLedger.enterForeground()
+    PushWake.register()
     // What iOS holds, for `wake.refresh_os_*` on the next `device.health`.
     NativeRefreshTask.probePending()
   }
@@ -204,6 +232,7 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
 ///
 /// 1. `UIApplication.LaunchOptionsKey.location`: a background launch, decided in
 ///    `willFinishLaunching`. iOS 27 was not seen to set it; it costs nothing to keep.
+///    `.remoteNotification` likewise: we are only ever sent silent pushes.
 /// 2. A scene on its way to the screen (`sceneWillShow`, posted by the generated `SceneDelegate`
 ///    BEFORE it starts React): someone opened the app.
 /// 3. A connected scene that has settled in `.background`: a background launch.
@@ -230,7 +259,7 @@ enum IrohLaunchClassifier {
   private static var observers: [NSObjectProtocol] = []
   private static var held: [() -> Void] = []
 
-  static func begin(locationLaunch: Bool) {
+  static func begin(locationLaunch: Bool, pushLaunch: Bool) {
     dispatchPrecondition(condition: .onQueue(.main))
     begun = true
     // `queue: nil` runs the block synchronously on the posting thread — the scene delegate, on
@@ -257,6 +286,10 @@ enum IrohLaunchClassifier {
 
     if locationLaunch {
       decide(background: true, locationLaunch: true, via: "location")
+      return
+    }
+    if pushLaunch {
+      decide(background: true, locationLaunch: false, via: "push")
       return
     }
     DispatchQueue.main.asyncAfter(deadline: .now() + sceneWait) {

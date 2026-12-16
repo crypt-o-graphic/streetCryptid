@@ -58,11 +58,21 @@ Android. The web app opens Google Maps directions.
 
 ### Push notification token
 
-If you allow notifications, the app registers your device's push token
-(Apple APNs or Google FCM) with the stash server so it can send a silent
-"wake" signal when a friend has an update waiting. This token identifies a
-device destination for notifications; it is not linked to your name or an
-account, and you can revoke it by disabling notifications or unsubscribing.
+On iPhone you can turn on **Wake this phone** in the repeaters screen. It is off unless you turn it
+on, and is only offered when you use our own stash server. When it is on, the app sends your
+device's Apple push token to a wake service we run, which every couple of hours sends every
+registered phone the same empty, silent push. The app then checks your position, shares it with
+your friends as usual and picks up their updates. You see no notification and need not allow any.
+
+The wake service stores your token encrypted, with the date it was last renewed, and nothing else
+about you: not your location, your friends, your streetCryptid identifiers or your network address.
+It is separate from the stash server, which never receives the token. Pushes go out on a timer to
+whole groups of phones at once, never because of something you or a friend did.
+
+Apple can connect a push token to the device it belongs to, and sees when pushes are delivered.
+Because we operate both servers, you are trusting us not to combine them: a push sent to one phone
+on purpose could reveal which encrypted trail on the stash belongs to it. Our service has no way to
+do that, but leave the setting off if you would rather not rely on it.
 
 ### Cryptographic identifiers
 
@@ -86,8 +96,8 @@ Data reaches the following parties only as described above:
   read your location. Because you choose these servers, their operators are
   responsible for any metadata they observe, under their own policies. If you run
   your own, no third party is involved at all.
-- **Apple (APNs) and Google (FCM)** — deliver the silent wake notifications, per
-  their own privacy policies.
+- **Apple (APNs)** — if you turned on Wake this phone, delivers the silent wake pushes, per its
+  own privacy policy.
 - **The maps provider you open with Navigate** — receives the destination coordinates
   for that request, as described under "Opening directions."
 
@@ -96,8 +106,8 @@ Data reaches the following parties only as described above:
 - Location and trails stored on your device remain until you delete them or
   uninstall the app.
 - Unpairing a friend stops sharing with them.
-- Disabling notifications or unsubscribing removes your device's wake
-  subscription from the stash.
+- Turning off Wake this phone deletes your push token from the wake service. It is also deleted
+  when Apple reports it no longer works, or after 30 days without a renewal from the app.
 - Uninstalling the app removes all locally stored data from your device.
 - You can export the hexes you have explored to a file from Settings, and
   restore that file on another device. The file contains only the identifiers of

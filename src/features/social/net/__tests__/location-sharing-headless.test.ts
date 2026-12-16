@@ -94,6 +94,7 @@ jest.mock('iroh-location', () => ({
   getIrohLocation: () => mockHolder.mod,
   tryGetIrohLocation: () => mockHolder.mod,
   getStashConfig: () => mockHolder.stashConfig,
+  getWakeConfig: () => null,
 }));
 
 jest.mock('expo-secure-store', () => ({
