@@ -69,6 +69,8 @@ interface MapDrawerProps {
   readonly activeTab: IslandTab;
   /** Your chosen signal color, worn by the ME tab. */
   readonly signal: string;
+  /** Passed to the FRIENDS tab (`IslandTabs`). */
+  readonly friendsUpdating?: boolean;
   readonly theme: CryptidTheme;
   /** Safe-area insets: the drawer clears the gesture bar at rest and the notch when full. */
   readonly insetBottom: number;
@@ -110,6 +112,7 @@ export function MapDrawer({
   children,
   activeTab,
   signal,
+  friendsUpdating,
   theme,
   insetBottom,
   insetTop,
@@ -448,7 +451,13 @@ export function MapDrawer({
 
       <Animated.View style={tabPadStyle}>
         <View onLayout={measureTabs}>
-          <IslandTabs active={activeTab} onSelect={onSelectTab} signal={signal} theme={theme} />
+          <IslandTabs
+            active={activeTab}
+            friendsUpdating={friendsUpdating}
+            onSelect={onSelectTab}
+            signal={signal}
+            theme={theme}
+          />
         </View>
       </Animated.View>
     </Animated.View>

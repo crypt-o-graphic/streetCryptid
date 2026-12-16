@@ -5300,11 +5300,21 @@ impl LocationNode {
                         .map(|end| end.saturating_duration_since(n0_future::time::Instant::now()))
                         .unwrap_or(std::time::Duration::from_secs(15))
                         .min(std::time::Duration::from_secs(15));
-                    if self
+                    let answered = self
                         .stash_batch(base_url, psk.as_deref(), false, true, timeout)
                         .await
-                        .is_ok()
-                    {
+                        .is_ok();
+                    // Tell the app now, not when the pass ends: the rest of it is spent on friends'
+                    // phones (p90 25 s), and an app being opened is holding its map back for this.
+                    // No authors means "the stash has had its say, read the replica". It is said for
+                    // a failure too, because then there is nothing left worth holding a map for. A
+                    // budgeted pull is a background one, whose caller reports it by itself.
+                    if budget.is_none() {
+                        if let Some(listener) = self.replica_listener.get() {
+                            listener.on_friend_entries(Vec::new());
+                        }
+                    }
+                    if answered {
                         if let Some(stash) = self.peer_roles().await.stash().copied() {
                             shared.retain(|addr| addr.id.as_bytes() != &stash);
                         }

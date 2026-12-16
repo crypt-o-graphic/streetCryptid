@@ -699,6 +699,7 @@ export class LocationSharingService {
   private readonly snapshotListeners = new Set<SnapshotListener>();
   private readonly localFixListeners = new Set<LocalFixListener>();
   private readonly trailChangeListeners = new Set<TrailChangeListener>();
+  private readonly caughtUpListeners = new Set<(pullStartedAt: number) => void>();
   /** Pending coalesced trail-change fan-out; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private trailChangeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -880,7 +881,8 @@ export class LocationSharingService {
    * all reconciling the same replicas and between them saturating the docs engine that the
    * pairing poll's profile reads have to queue behind.
    */
-  private trailSyncInFlight: Promise<void> | null = null;
+  private trailSyncInFlight: { readonly run: Promise<void>; readonly startedAt: number } | null =
+    null;
   /** Last poll-error message surfaced, so we don't spam listeners with identical errors. */
   private lastPollErrorSig: string | null = null;
   /** JSON signature of the last emitted pairing snapshot, so polling only emits on real change. */
@@ -2851,6 +2853,7 @@ export class LocationSharingService {
     // scripts/e2e/relay-e2e.sh, which failed for exactly that reason.
     const peerTickets = this.durablePeerTickets();
 
+    let startedAt = Date.now();
     const span = getTelemetry().startSpan('trail.sync.app', {
       parent,
       attributes: {
@@ -2861,7 +2864,9 @@ export class LocationSharingService {
     });
     try {
       span.setAttribute('coalesced', this.trailSyncInFlight !== null);
-      await this.reconcileTrailOnce(peerTickets, span);
+      const pass = this.reconcileTrailOnce(peerTickets, span);
+      startedAt = pass.startedAt;
+      await pass.run;
       span.setStatus('ok');
     } catch (err) {
       // Best effort — the durable path may be unavailable (e.g. web without docs) — but when it
@@ -2880,6 +2885,37 @@ export class LocationSharingService {
     this.lastSyncRecovered = recovered;
     this.notifyTrailChanged();
     this.emit();
+    this.notifyCaughtUp(startedAt);
+  }
+
+  /**
+   * Pull because the app is back on screen after leaving it at `leftAt`.
+   *
+   * Never joins a pass from before that. iOS suspends the process with the pass half done, and one
+   * resumed hours later fails or returns what it had: joining it meant opening the app fetched
+   * nothing. The abandoned pass ends on its own timeouts.
+   */
+  async syncAfterAway(leftAt: number): Promise<void> {
+    if (this.trailSyncInFlight && this.trailSyncInFlight.startedAt <= leftAt) {
+      this.trailSyncInFlight = null;
+    }
+    await this.syncTrail(0);
+  }
+
+  /**
+   * Subscribe to "friends' newest positions are in the local store", with when the pull that
+   * brought them began. Said as soon as the stash has answered for everyone, and again when the
+   * whole pull ends; a binary that cannot say the first still says the second.
+   */
+  onCaughtUp(listener: (pullStartedAt: number) => void): () => void {
+    this.caughtUpListeners.add(listener);
+    return () => {
+      this.caughtUpListeners.delete(listener);
+    };
+  }
+
+  private notifyCaughtUp(pullStartedAt: number): void {
+    this.caughtUpListeners.forEach((listener) => listener(pullStartedAt));
   }
 
   /**
@@ -2889,17 +2925,23 @@ export class LocationSharingService {
    * concurrent caller wants exactly the work already underway. The replica read that follows it in
    * {@link syncTrail} is per-caller (it is keyed by `sinceTs`) and stays outside this.
    */
-  private reconcileTrailOnce(peerTickets: string[], span: Span): Promise<void> {
+  private reconcileTrailOnce(
+    peerTickets: string[],
+    span: Span
+  ): { readonly run: Promise<void>; readonly startedAt: number } {
     if (this.trailSyncInFlight) return this.trailSyncInFlight;
+    const startedAt = Date.now();
     const mod = this.mod;
-    if (!mod) return Promise.resolve();
+    if (!mod) return { run: Promise.resolve(), startedAt };
     const run = mod
       .syncLatest(peerTickets, getTelemetry().enabled ? traceparentFor(span.context) : null)
       .finally(() => {
-        this.trailSyncInFlight = null;
+        // Not if `syncAfterAway` has already replaced this pass with a newer one.
+        if (this.trailSyncInFlight === pass) this.trailSyncInFlight = null;
       });
-    this.trailSyncInFlight = run;
-    return run;
+    const pass = { run, startedAt };
+    this.trailSyncInFlight = pass;
+    return pass;
   }
 
   /**
@@ -4154,7 +4196,8 @@ export class LocationSharingService {
     if (!this.replicaSub) {
       this.replicaSub =
         mod.addListener?.('onReplicaChanged', (event: OnReplicaChangedEvent) => {
-          this.scheduleReplicaRefresh(event.authors);
+          if (event.authors.length === 0) void this.readStashAnswer();
+          else this.scheduleReplicaRefresh(event.authors);
         }) ?? null;
     }
     try {
@@ -4186,6 +4229,21 @@ export class LocationSharingService {
       this.replicaRefreshTimer = null;
       void this.readReplicaInto('trail.refresh.replica', { 'replica.authors': authors.length });
     }, TRAIL_CHANGE_COALESCE_MS);
+  }
+
+  /**
+   * The stash has answered the pull in flight for every friend: read it in at once and say so. Not
+   * through the coalescing timer, because the roster may be shimmering until this lands (`catch-up.ts`).
+   */
+  private async readStashAnswer(): Promise<void> {
+    if (this.status === 'stopped') return;
+    const startedAt = this.trailSyncInFlight?.startedAt ?? Date.now();
+    if (this.replicaRefreshTimer !== null) {
+      clearTimeout(this.replicaRefreshTimer);
+      this.replicaRefreshTimer = null;
+    }
+    await this.readReplicaInto('trail.refresh.stash', {});
+    this.notifyCaughtUp(startedAt);
   }
 
   /**

@@ -1,0 +1,129 @@
+import {
+  CATCH_UP_AFTER_AWAY_MS,
+  CATCH_UP_MAX_MS,
+  CATCH_UP_SELF_WAIT_MS,
+  CatchUpGate,
+  type CatchUpReport,
+} from '../catch-up';
+
+describe('CatchUpGate', () => {
+  let reports: CatchUpReport[];
+  let gate: CatchUpGate;
+
+  beforeEach(() => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    reports = [];
+    gate = new CatchUpGate((report) => reports.push(report));
+  });
+  afterEach(() => jest.useRealTimers());
+
+  /** A launch that has been caught up, with the app on screen. */
+  function open(): void {
+    gate.start(true);
+    gate.release('current');
+    reports = [];
+  }
+  function away(ms: number): number | null {
+    gate.left();
+    jest.advanceTimersByTime(ms);
+    return gate.returned();
+  }
+
+  it('covers the first frame, and lifts once both halves are in', () => {
+    expect(gate.isHolding()).toBe(true);
+    gate.start(true);
+    jest.advanceTimersByTime(300);
+    gate.friendsCurrent(Date.now());
+    expect(gate.isHolding()).toBe(true);
+    gate.selfSettled(Date.now());
+    expect(gate.isHolding()).toBe(false);
+    expect(reports).toEqual([
+      { trigger: 'launch', outcome: 'current', waitMs: 300, friendsIn: true, selfIn: true },
+    ]);
+  });
+
+  it('stops waiting for our own position long before it stops waiting for friends', () => {
+    gate.start(true);
+    gate.friendsCurrent(Date.now());
+    jest.advanceTimersByTime(CATCH_UP_SELF_WAIT_MS);
+    expect(reports).toMatchObject([{ outcome: 'current', selfIn: false }]);
+  });
+
+  it('lifts at once when friends land after the wait for our own position is over', () => {
+    gate.start(true);
+    jest.advanceTimersByTime(CATCH_UP_SELF_WAIT_MS + 1);
+    expect(gate.isHolding()).toBe(true);
+    gate.friendsCurrent(Date.now());
+    expect(gate.isHolding()).toBe(false);
+  });
+
+  it('never holds past the limit, whatever the network does', () => {
+    gate.start(true);
+    jest.advanceTimersByTime(CATCH_UP_MAX_MS);
+    expect(gate.isHolding()).toBe(false);
+    expect(reports).toMatchObject([{ outcome: 'timeout', waitMs: CATCH_UP_MAX_MS }]);
+  });
+
+  it('leaves a quick app switch alone', () => {
+    open();
+    expect(away(CATCH_UP_AFTER_AWAY_MS - 1)).toBeNull();
+    expect(gate.isHolding()).toBe(false);
+  });
+
+  it('holds again after a real absence, once', () => {
+    open();
+    const left = Date.now();
+    expect(away(CATCH_UP_AFTER_AWAY_MS)).toBe(left);
+    expect(gate.isHolding()).toBe(true);
+    // iOS reports `inactive` and then `active`.
+    expect(gate.returned()).toBeNull();
+  });
+
+  it('does not take a pull from before the absence for news', () => {
+    open();
+    const before = Date.now();
+    away(60_000);
+    gate.selfSettled(Date.now());
+    gate.friendsCurrent(before);
+    expect(gate.isHolding()).toBe(true);
+    gate.friendsCurrent(Date.now());
+    expect(gate.isHolding()).toBe(false);
+    expect(reports).toMatchObject([{ trigger: 'resume', outcome: 'current' }]);
+  });
+
+  it('runs no clock off screen, and starts over on the way back', () => {
+    gate.start(true);
+    jest.advanceTimersByTime(CATCH_UP_MAX_MS - 1);
+    expect(away(5_000)).not.toBeNull();
+    expect(gate.isHolding()).toBe(true);
+    jest.advanceTimersByTime(CATCH_UP_MAX_MS - 1);
+    expect(gate.isHolding()).toBe(true);
+    jest.advanceTimersByTime(1);
+    expect(gate.isHolding()).toBe(false);
+  });
+
+  it('waits for the screen when launched without one', () => {
+    gate.start(false);
+    jest.advanceTimersByTime(60_000);
+    expect(gate.isHolding()).toBe(true);
+    expect(gate.returned()).not.toBeNull();
+    jest.advanceTimersByTime(CATCH_UP_MAX_MS);
+    expect(gate.isHolding()).toBe(false);
+  });
+
+  it('does not cover a map in use when the provider remounts', () => {
+    open();
+    gate.start(true);
+    expect(gate.isHolding()).toBe(false);
+  });
+
+  it('releases once and tells its subscribers', () => {
+    const heard = jest.fn();
+    gate.subscribe(heard);
+    gate.start(true);
+    gate.release('no-friends');
+    gate.release('unavailable');
+    expect(heard).toHaveBeenCalledTimes(1);
+    expect(reports).toHaveLength(1);
+  });
+});
