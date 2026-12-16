@@ -122,6 +122,7 @@ export default function RepeatersScreen() {
         {snapshot?.pushWake.available ? (
           <GroupRow
             title="Allow phone to wake and sync"
+            text="Using this feature sends a device-specific identifier to streetCryptid’s wake server. We use it only to wake your phone and never log it, but bad actors could get data about you in adversarial network conditions."
             right={
               <RowSwitch
                 value={snapshot.pushWake.on}

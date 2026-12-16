@@ -70,6 +70,12 @@ about you: not your location, your friends, your streetCryptid identifiers or yo
 It is separate from the stash server, which never receives the token. Pushes go out on a timer to
 whole groups of phones at once, never because of something you or a friend did.
 
+A push token is a device-specific identifier. We use it only to wake your phone and never log it, but
+our service has to be able to read it to send a push. Bad actors could get data about you in
+adversarial network conditions: someone able to watch network traffic, or who broke into our
+servers, could try to match the times phones are woken with the times they connect. They still could
+not read your location, which stays end-to-end encrypted.
+
 Apple can connect a push token to the device it belongs to, and sees when pushes are delivered.
 Because we operate both servers, you are trusting us not to combine them: a push sent to one phone
 on purpose could reveal which encrypted trail on the stash belongs to it. Our service has no way to
