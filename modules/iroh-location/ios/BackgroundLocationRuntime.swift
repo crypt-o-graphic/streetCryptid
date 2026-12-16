@@ -1613,6 +1613,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   func locationManager(_ manager: CLLocationManager, didUpdateLocations locations: [CLLocation]) {
     // The first wake since the phone was unlocked starts the runtime, then handles this delivery.
     ProtectedDataGate.poll(via: "location")
+    if IrohLaunchClassifier.hold({ [unowned self] in
+      self.locationManager(manager, didUpdateLocations: locations)
+    }) { return }
     guard let location = locations.last else { return }
     let battery = Self.battery()
     lastSeenLocation = location
@@ -1851,6 +1854,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     _ manager: CLLocationManager, didExitRegion region: CLRegion
   ) {
     ProtectedDataGate.poll(via: "location")
+    if IrohLaunchClassifier.hold({ [unowned self] in
+      self.locationManager(manager, didExitRegion: region)
+    }) { return }
     // A fence registered by an earlier process can fire into one that is not sharing, or one still
     // locked after a reboot. `enterMoving` would persist state either way.
     guard running else { return }
@@ -1921,6 +1927,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   ///   While `moving` it changes nothing: the precise stream already has the phone.
   func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
     ProtectedDataGate.poll(via: "location")
+    if IrohLaunchClassifier.hold({ [unowned self] in
+      self.locationManager(manager, didVisit: visit)
+    }) { return }
     lastVisitAt = Date()
     guard running else { return }
     note(.visit)

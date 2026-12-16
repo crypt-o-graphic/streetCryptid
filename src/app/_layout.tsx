@@ -28,6 +28,7 @@ import {
   startUiLivenessProbe,
 } from '@/features/dev/telemetry';
 import { startMapMemoryProbe } from '@/features/map/perf/map-memory-probe';
+import { startGpuMemoryRelease } from '@/features/map/perf/release-gpu-memory';
 import { PairingOverlays } from '@/features/social/components/pairing-overlays';
 import { PermissionsGate } from '@/features/social/components/permissions-gate';
 import { LocationSharingProvider } from '@/features/social/hooks/use-location-sharing';
@@ -46,6 +47,8 @@ startUiLivenessProbe();
 // on screen (`map.memory`), beside iOS's `process.footprint`. Only where telemetry is compiled in:
 // a stripped build would pay for the listeners and ship nothing.
 if (DEV_TELEMETRY_ENABLED) startMapMemoryProbe();
+// The map's unmount off screen frees our bitmaps; this frees what Skia kept of them.
+startGpuMemoryRelease();
 
 SplashScreen.preventAutoHideAsync();
 
