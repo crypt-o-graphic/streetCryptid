@@ -126,7 +126,7 @@ bg.refresh         (the OS-scheduled periodic wake; bg.refresh.expired if iOS cu
     └ outbox.drain   (published/retained, publish.failed reason)
       └ publish.fix        (sc.seq)
         └ docs.write       (sc.entry_hash, sc.envelope, dropped, sc.drop_reason?, dropped_peers?)  ─ LOCAL replica; live engine broadcasts it
-      └ session.recover    (desynced, primed, restarted, requested, withdrawn, await_prekey, no_key, control_written)  ─ §4.6, once per drain
+      └ session.recover    (desynced, primed, advanced, restarted, requested, withdrawn, await_prekey, no_key, control_written)  ─ §4.6, once per drain
       └ trail.push         (entries_sent, finished, push.budget_ms, push.durable_via)  ─ reconciliation ─►  stash.entry.received (sc.entry_hash)
         ├ trail.push.live       (waiting on the node lock)
         ├ trail.push.open       (doc handle + event subscription)
@@ -1228,6 +1228,10 @@ session` line on a read). `await_prekey>0` on the leader means the follower has 
    receiving key and their profile is not in the replica, so our control record cannot be sealed
    to them. A Pixel 9 spent a week (2026-09-22..29) at `dropped == recipients` because recovery
    only ran on the JS publish path the native drain had replaced.
+   `advanced` counts sessions that stepped onto a friend's new ratchet key this pass without a
+   read. It is what keeps a pair inside `T_lapse` while neither app is open: zero on every pass
+   of a phone whose friends are publishing means their envelopes carry no wrap for it (they
+   have dropped it) or are not reaching its replica, and `lapsed` follows within a day.
    `no_sending_chain` that persists is a **stuck follower**: it never received the leader's first
    envelope on its session. After an hour it reports `desynced` and requests a restart; on
    2026-10-02/03 a Pixel sat in exactly that state for a day with nothing calling it broken.

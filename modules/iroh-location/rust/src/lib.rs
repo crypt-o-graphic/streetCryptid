@@ -2493,6 +2493,11 @@ impl LocationNode {
     ///    runtime, which has nobody to hand a fix to, and opening the envelope would spend the only
     ///    key that decrypts it. On 2026-10-03 a Pixel whose app was not running sat on a broken
     ///    session for hours because only a JS read ever looked at what arrived.
+    ///    **Either role: keep alive.** The same envelopes are checked for a new ratchet key from
+    ///    the friend, and the session steps on it, again without consuming the fix
+    ///    ([`SessionManager::keep_alive`](sessions::SessionManager::keep_alive)). Without this a
+    ///    phone nobody opens takes in no key at all, and §4.5 drops every friend it has a day
+    ///    after its last read (2026-12-18).
     /// 2. **Decide.** A leader restarts on a request from the follower or on its own evidence; a
     ///    follower asks, repeats, or withdraws ([`restart::plan_leader`],
     ///    [`restart::plan_follower`]).
@@ -2511,6 +2516,7 @@ impl LocationNode {
             peers = peers.len(),
             desynced = tracing::field::Empty,
             primed = tracing::field::Empty,
+            advanced = tracing::field::Empty,
             restarted = tracing::field::Empty,
             requested = tracing::field::Empty,
             withdrawn = tracing::field::Empty,
@@ -2541,21 +2547,20 @@ impl LocationNode {
                 }
             }
 
-            // What the replica holds: our leaders' latest envelopes (a restart may ride on them),
-            // and the control records of the friends we lead.
-            let mut leader_envelopes = Vec::new();
+            // What the replica holds: every friend's latest envelopes (a leader's restart may
+            // ride on them, and anyone's may carry a new ratchet key to step on), and the
+            // control records of the friends we lead.
+            let mut friend_envelopes = Vec::new();
             let mut peer_controls = HashMap::new();
             if let Some(live) = live.as_ref() {
                 let leads_us = |peer: &[u8; 32]| manager.role(peer) == sessions::Role::Follower;
-                if friends.iter().any(leads_us) {
+                if !friends.is_empty() {
                     match live.trail.read_latest_sealed().await {
                         Ok(sealed) => {
-                            leader_envelopes = sealed
+                            friend_envelopes = sealed
                                 .iter()
                                 .filter_map(|bytes| crypto::verify_v3(bytes).ok())
-                                .filter(|verified| {
-                                    friends.contains(&verified.author) && leads_us(&verified.author)
-                                })
+                                .filter(|verified| friends.contains(&verified.author))
                                 .collect();
                         }
                         Err(err) => {
@@ -2571,7 +2576,7 @@ impl LocationNode {
             }
 
             let report =
-                restart::run_pass(&manager, &friends, &leader_envelopes, &peer_controls, now);
+                restart::run_pass(&manager, &friends, &friend_envelopes, &peer_controls, now);
             if let Some(err) = report.errors.first() {
                 span.record("error", tracing::field::display(err));
             }
@@ -2588,6 +2593,7 @@ impl LocationNode {
 
             span.record("desynced", report.desynced);
             span.record("primed", report.primed);
+            span.record("advanced", report.advanced);
             span.record("restarted", report.restarted);
             span.record("requested", report.requested);
             span.record("withdrawn", report.withdrawn);
