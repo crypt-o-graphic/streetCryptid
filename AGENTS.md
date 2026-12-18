@@ -693,6 +693,18 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   An envelope with every recipient dropped is not a publish: it does not stamp
   `last_published_at` or count as `reached`. `publishResync`/`pollResync`/`clearResync` survive
   only as binding-compatible shims.
+- **A session stays alive without anyone opening the app, and only because recovery steps it.**
+  §4.5 drops a friend whose last fresh ratchet key is older than `T_lapse` (24 h), and a key is
+  taken in only when the ratchet steps on it. A read did that and nothing else, and a read needs
+  a mounted app; once capture, publishing and pulling were native (and v4.17.2 stopped iOS
+  booting React on background relaunches) a phone nobody opened dropped every friend a day after
+  its last read. On 2026-12-18 an iPhone unopened for 38 h sealed for 5 of 11 friends, exactly
+  the 5 restarted that day, and its owner's friends read "no signal for 1 day" about a phone
+  publishing every 30 minutes; the fleet had been making 200-350 restart requests a day for
+  weeks. `restart::run_pass` now calls `SessionManager::keep_alive` on every friend's newest
+  envelopes: the DH step a read performs, without consuming the fix. `session.recover{advanced}`
+  counts it. Do not gate it on role or on the app being absent, and do not "tidy" it into the
+  read: a read never runs on the phones that need it.
 - **The ratchet acceptance window is sized by how long a READER can stay away.** A sender's
   chain resets only when the reader opens something (on iOS, only while the app is mounted), and
   every tick spent two positions while a gossip lane and the docs lane each called `next_wraps`
