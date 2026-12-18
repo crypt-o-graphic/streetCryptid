@@ -4,11 +4,11 @@
  * ciphertext-blind: presenting a read-ticket only grants *replication* of already-sealed envelopes,
  * never decryption.
  *
- * **Device push tokens are deliberately never sent** (ARCHITECTURE.md §10). The stash's wake API
- * still exists server-side, but registering a token against namespaces let the operator identify
- * which namespace was ours — under bilateral pairing your token appeared against every friend's
- * namespace and never your own, so the gap named you. Registration is now a read-ticket and
- * nothing else.
+ * **Device push tokens are deliberately never sent** (ARCHITECTURE.md §10). Registering a token
+ * against namespaces let the operator identify which namespace was ours — under bilateral pairing
+ * your token appeared against every friend's namespace and never your own, so the gap named you.
+ * Registration is a read-ticket and nothing else. Silent pushes come from a service that knows no
+ * namespaces (`wake/`, `PushWake.swift`).
  *
  * All calls are best-effort — a failure only means offline delivery is degraded, never that live
  * sync or peer-only reconciliation breaks. Mirrors the pairing-mailbox client conventions.
@@ -58,8 +58,8 @@ export class HttpStashClient implements StashClient {
   }
 
   async registerNamespace(reg: StashRegistration): Promise<void> {
-    // Read ticket only — the `push_token` / `platform` fields the server still accepts are
-    // deliberately never populated. See the module header.
+    // Read ticket only — the `push_token` / `platform` fields the server still accepts (and
+    // drops) are deliberately never populated. See the module header.
     const body: Record<string, string> = { read_ticket: reg.readTicket };
     const res = await this.request('POST', '/v1/namespaces', JSON.stringify(body));
     if (res.status === 201) return;

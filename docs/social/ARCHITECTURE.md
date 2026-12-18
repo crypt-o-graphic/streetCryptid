@@ -316,17 +316,18 @@ friends' slots ─▶ live engine / reconcile ─▶ InsertRemote ─▶ Replica
   `expo-background-task` (iOS `BGTaskScheduler` / Android `WorkManager`, ~15 min, OS-scheduled)
   periodically wakes to heartbeat, drain any queued outbox and pull what friends left at the stash
   and on each other. Scheduled while background sharing is on.
-- **There is no push-wake anywhere, by design.** The stash's control API still accepts a device
-  push token and the server can still send a silent `trail-sync` push, but the app **never uploads
-  one** (`stash-client.ts` sends a read-ticket and nothing else). See §10: an APNs/FCM token is the
-  only identifier in this system a third party can resolve to a real person, and registering it
-  against namespaces let the stash operator work out which namespace was ours. The cost is
-  accepted and real: unless both phones are syncing live at once, a friend's fixes land on our next
-  pull or periodic refresh rather than seconds after they publish.
+- **Push wake (iPhone, on by default)** (`wake/`, `PushWake.swift`): a service of its own sends every
+  registered iPhone the same empty silent push every two hours, on a timer and for no other reason.
+  The app takes a fresh fix, publishes it and pulls. It exists because iOS can leave a parked
+  process dead for days, with no fence, visit or `BGProcessingTask` to bring it back. A silent push
+  relaunches an app iOS terminated, but not one its owner force-quit. The stash is not involved and
+  cannot wake anyone: a push sent because an entry arrived would tell Apple who publishes to whom
+  (§10). So friends' fixes still land on our next pull, not seconds after they publish. Android has
+  none, because its foreground service keeps running.
 - **The revive tripwire** (`background/revive-task.ts`) is a single 200 m exit-only geofence that
   re-centers on the user as they move. Core Location's standard location service keeps a _suspended_
   app awake but never relaunches a _terminated_ one; region monitoring is the only mechanism
-  expo-location exposes that does, and silent push was given up with the push token (§10). On
+  expo-location exposes that does, and a silent push can be switched off. On
   Android it cannot resurrect anything, but a geofence transition is a documented exemption to the
   Android 12+ ban on starting a foreground service from the background, which is the only way
   `ensureSharingArmedHeadless` can legally re-arm.
@@ -604,15 +605,22 @@ engine (§5) — two phones syncing the same namespace already exchange each wri
 - **Stash operator:** holds sealed envelopes and sealed profiles (§9a.1) it cannot decrypt, plus metadata — which namespaces
   exist, when entries arrive, and their sizes. It sees a live session as a cadence change from the
   ambient interval to ~4s, which §9 already treats as visible on the wire.
-  **Device push tokens are the sharp edge here, and we no longer upload them.** An APNs/FCM token is
-  the only identifier in this system a third party (Apple/Google) can resolve to a real person, and
-  it is subpoenable — so pairing one with a namespace is a join from real-world identity to a
-  location trail, worth more than the ciphertext. Worse, the old scheme leaked _which namespace was
-  yours_ even though we never registered a token against it: under bilateral pairing your token
-  appeared against every friend's namespace and never your own, so the operator recovered
-  `token → your namespace` by set complement. `stash-client.ts` now sends a read-ticket and nothing
-  else. Rows uploaded by older app versions remain
-  server-side until purged; the server's push API is dead code the app never calls.
+  **Device push tokens are the sharp edge, and the stash never gets one.** An APNs token is the
+  only identifier in this system a third party (Apple) can resolve to a real person, and it is
+  subpoenable, so pairing one with a namespace is a join from real-world identity to a location
+  trail, worth more than the ciphertext. The old scheme also leaked _which namespace was yours_:
+  under bilateral pairing your token appeared against every friend's namespace and never your own,
+  so the operator recovered `token → your namespace` by set complement. The stash drops token
+  fields from old builds unread and has no push code.
+- **Wake service operator** (`wake/`, on by default, can be turned off): holds push tokens, encrypted on disk, with the day
+  each was last renewed, and knows no endpoint id, namespace or friendship. It sees the IP address of
+  a phone registering, and does not log it. Its pushes are identical, untriggered and sent to whole
+  groups in shuffled order; a phone's group is a keyed hash of its token and nothing else, fixed, so
+  groups carry no location, sign-up time or friendship and watching many rounds narrows nothing.
+  What this does **not** stop: whoever runs both services could change the code to push one phone
+  and watch which endpoint then reaches the stash, or compare addresses seen by each. We run both, so
+  this is trust in us rather than a property of the design, and the crowd is only as large as the
+  number of phones registered.
 - **Nearby attacker:** BLE proximity and motion are not trusted. Pairing messages remain bound to
   authenticated iroh endpoint identities, and friendship remains blocked on the mandatory mutual
   visual SAS check.

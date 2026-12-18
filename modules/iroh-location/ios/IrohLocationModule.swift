@@ -1132,6 +1132,11 @@ public final class IrohLocationModule: Module {
       TelemetryConfigurator.apply(endpoint: endpoint, instanceId: instanceId, remember: true)
     }
 
+    /// Silent wake pushes (`PushWake`): whether this phone asks for them, and from which service.
+    Function("configurePushWake") { (enabled: Bool, url: String, psk: String) in
+      PushWake.configure(enabled: enabled, url: url, psk: psk)
+    }
+
     AsyncFunction("flushTelemetry") { () async in
       await flushTelemetry()
     }

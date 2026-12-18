@@ -9952,6 +9952,12 @@ public enum LocationRuntimeKind: Equatable, Hashable {
      * refresh that ran, one that never ran and one that was never accepted looked the same.
      */
     case refresh
+    /**
+     * A silent push from the wake service (`PushWake`). One per push iOS delivered, at its end:
+     * `reason` is `completed`, `deadline` (our own 25 s bound) or `skipped`, and `detail` has
+     * `ran_ms`, the fetched position's `accuracy_m` (or `fix=none`), and `why` for a skip.
+     */
+    case push
 
 
 
@@ -10000,6 +10006,8 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         case 13: return .fenceRearm
         
         case 14: return .refresh
+        
+        case 15: return .push
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10063,6 +10071,10 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         
         case .refresh:
             writeInt(&buf, Int32(14))
+        
+        
+        case .push:
+            writeInt(&buf, Int32(15))
         
         }
     }

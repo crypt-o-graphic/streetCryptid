@@ -5,8 +5,8 @@
 //! *some other pool member* is online when a phone reconnects (see `docs/social/ARCHITECTURE.md`
 //! §1.3, §5–6). In a two-person pool that set is empty. The stash is a headless, always-on member
 //! of every opted-in pool: it replicates each user's encrypted trail 24/7 so either phone can
-//! reconcile against it instead of needing the other phone, and it nudges backgrounded phones to
-//! sync via a silent push (the [`waker`] seam).
+//! reconcile against it instead of needing the other phone. It never wakes a phone: that is a
+//! separate service with no trails in it (`wake/`, and why in [`waker`]).
 //!
 //! ## What the stash is NOT
 //! It is never a recipient, so it is **never wrapped for** (§4): it holds only opaque ciphertext,
@@ -19,8 +19,7 @@
 //!   re-register. Nothing user-derived is ever at rest here.
 //! * **Opt-in.** Nothing is replicated until a device presents a read-ticket
 //!   ([`api::RegisterRequest`]); no grant → no data.
-//! * **Blind logging.** Push tokens are never logged in full (see
-//!   [`subscriptions::PushSubscription::redacted`]).
+//! * **No device tokens.** The control API takes a read ticket and nothing that names a phone.
 //!
 //! ## Build status
 //! The modules below ([`config`], [`retention`], [`subscriptions`], [`mls`], [`waker`], [`api`])
@@ -37,7 +36,6 @@ pub mod content;
 pub mod disk;
 pub mod log_redaction;
 pub mod mls;
-pub mod push;
 pub mod retention;
 pub mod subscriptions;
 pub mod waker;

@@ -1,0 +1,267 @@
+//! Sending the push. Every phone in a tick gets the same bytes: same headers, same body, same
+//! expiry. Nothing in it names a phone, a friend, a namespace or a reason, because there is none.
+
+use std::sync::Arc;
+
+use anyhow::{Context, Result};
+use base64::engine::general_purpose::URL_SAFE_NO_PAD;
+use base64::Engine;
+use p256::ecdsa::{signature::Signer, Signature, SigningKey};
+use p256::pkcs8::DecodePrivateKey;
+use rand::seq::SliceRandom;
+use tokio::sync::{Mutex, Semaphore};
+use tokio::task::JoinSet;
+
+/// The whole message. A background push may carry nothing else in `aps`, and we carry nothing else
+/// at all.
+pub const BODY: &str = r#"{"aps":{"content-available":1}}"#;
+
+/// Apple refuses a provider token older than an hour, and refuses a new one more often than every
+/// twenty minutes.
+const JWT_LIFE: u64 = 45 * 60;
+
+const CONCURRENCY: usize = 100;
+
+pub struct ApnsConfig {
+    /// `https://api.push.apple.com`, or the sandbox for a development build.
+    pub base_url: String,
+    pub topic: String,
+    pub team_id: String,
+    pub key_id: String,
+    /// The `.p8` file's contents.
+    pub key_pem: String,
+}
+
+pub struct Apns {
+    client: reqwest::Client,
+    config: ApnsConfig,
+    key: SigningKey,
+    jwt: Mutex<Option<(String, u64)>>,
+}
+
+/// What Apple said about one push.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Verdict {
+    Accepted,
+    /// The token is dead: the app was removed, or the token was replaced.
+    Gone,
+    /// The token does not belong to this topic or environment. It may be junk — or we may be
+    /// pointed at the wrong environment, in which case EVERY token reads this way.
+    Mismatched,
+    /// Our credentials were refused. Nothing about the token.
+    Unauthorized,
+    /// Throttled, an outage, or no answer. Nothing about the token; the next tick tries again.
+    Failed,
+}
+
+pub fn classify(status: u16, reason: &str) -> Verdict {
+    match (status, reason) {
+        (200, _) => Verdict::Accepted,
+        (410, _) => Verdict::Gone,
+        (400, "BadDeviceToken" | "DeviceTokenNotForTopic") => Verdict::Mismatched,
+        (403, _) => Verdict::Unauthorized,
+        _ => Verdict::Failed,
+    }
+}
+
+#[derive(Debug, Default, PartialEq, Eq)]
+pub struct Report {
+    pub accepted: usize,
+    pub failed: usize,
+    pub unauthorized: usize,
+    /// Tokens to forget.
+    pub dead: Vec<Vec<u8>>,
+}
+
+impl Report {
+    /// `Mismatched` tokens are dropped only when Apple accepted another token in the same tick.
+    /// Pointed at the wrong environment, Apple refuses all of them, and believing it would erase
+    /// the fleet over a typo.
+    pub fn from_verdicts(verdicts: Vec<(Vec<u8>, Verdict)>) -> Self {
+        let any_accepted = verdicts.iter().any(|(_, v)| *v == Verdict::Accepted);
+        let mut report = Self::default();
+        for (token, verdict) in verdicts {
+            match verdict {
+                Verdict::Accepted => report.accepted += 1,
+                Verdict::Gone => report.dead.push(token),
+                Verdict::Mismatched if any_accepted => report.dead.push(token),
+                Verdict::Mismatched | Verdict::Failed => report.failed += 1,
+                Verdict::Unauthorized => report.unauthorized += 1,
+            }
+        }
+        report
+    }
+}
+
+impl Apns {
+    pub fn new(config: ApnsConfig) -> Result<Self> {
+        let key = SigningKey::from_pkcs8_pem(config.key_pem.trim())
+            .map_err(|_| anyhow::anyhow!("APNS_KEY is not a PKCS#8 P-256 key (the .p8 file)"))?;
+        let client = reqwest::Client::builder()
+            .timeout(std::time::Duration::from_secs(20))
+            .build()
+            .context("building the HTTP client")?;
+        Ok(Self {
+            client,
+            config,
+            key,
+            jwt: Mutex::new(None),
+        })
+    }
+
+    fn mint(&self, now: u64) -> String {
+        let header = serde_json::json!({ "alg": "ES256", "kid": self.config.key_id });
+        let claims = serde_json::json!({ "iss": self.config.team_id, "iat": now });
+        let signed = format!(
+            "{}.{}",
+            URL_SAFE_NO_PAD.encode(header.to_string()),
+            URL_SAFE_NO_PAD.encode(claims.to_string())
+        );
+        let signature: Signature = self.key.sign(signed.as_bytes());
+        format!("{signed}.{}", URL_SAFE_NO_PAD.encode(signature.to_bytes()))
+    }
+
+    async fn bearer(&self, now: u64) -> String {
+        let mut jwt = self.jwt.lock().await;
+        match &*jwt {
+            Some((token, minted)) if now.saturating_sub(*minted) < JWT_LIFE => token.clone(),
+            _ => {
+                let token = self.mint(now);
+                *jwt = Some((token.clone(), now));
+                token
+            }
+        }
+    }
+
+    /// Push to every token, in an order that says nothing. `expires` is when Apple should stop
+    /// trying a phone that is off: the group's next tick, which replaces this one anyway.
+    pub async fn wake(
+        self: &Arc<Self>,
+        mut tokens: Vec<Vec<u8>>,
+        now: u64,
+        expires: u64,
+    ) -> Report {
+        tokens.shuffle(&mut rand::rng());
+        let bearer: Arc<str> = self.bearer(now).await.into();
+        let slots = Arc::new(Semaphore::new(CONCURRENCY));
+        let mut sends = JoinSet::new();
+        let mut verdicts = Vec::with_capacity(tokens.len());
+        for token in tokens {
+            let permit = slots.clone().acquire_owned().await.expect("never closed");
+            let apns = self.clone();
+            let bearer = bearer.clone();
+            sends.spawn(async move {
+                let verdict = apns.send(&token, &bearer, expires).await;
+                drop(permit);
+                (token, verdict)
+            });
+            while let Some(done) = sends.try_join_next() {
+                verdicts.extend(done);
+            }
+        }
+        while let Some(done) = sends.join_next().await {
+            verdicts.extend(done);
+        }
+        Report::from_verdicts(verdicts)
+    }
+
+    async fn send(&self, token: &[u8], bearer: &str, expires: u64) -> Verdict {
+        let url = format!("{}/3/device/{}", self.config.base_url, crate::hex(token));
+        let sent = self
+            .client
+            .post(url)
+            .bearer_auth(bearer)
+            .header("apns-push-type", "background")
+            // Mandatory for a background push; 10 is refused.
+            .header("apns-priority", "5")
+            .header("apns-topic", &self.config.topic)
+            .header("apns-expiration", expires.to_string())
+            .body(BODY)
+            .send()
+            .await;
+        // The error is dropped, not logged: reqwest prints the URL, and the URL holds the token.
+        let Ok(response) = sent else {
+            return Verdict::Failed;
+        };
+        let status = response.status().as_u16();
+        if status == 200 {
+            return Verdict::Accepted;
+        }
+        let reason = response
+            .json::<serde_json::Value>()
+            .await
+            .ok()
+            .and_then(|v| v["reason"].as_str().map(str::to_owned))
+            .unwrap_or_default();
+        classify(status, &reason)
+    }
+}
+
+#[cfg(test)]
+pub(crate) mod tests {
+    use super::*;
+    use p256::ecdsa::{signature::Verifier, VerifyingKey};
+    use p256::pkcs8::{EncodePrivateKey, LineEnding};
+
+    pub(crate) fn config(base_url: &str) -> ApnsConfig {
+        let key = SigningKey::from_slice(&[9; 32]).unwrap();
+        ApnsConfig {
+            base_url: base_url.into(),
+            topic: "com.example.app".into(),
+            team_id: "TEAM".into(),
+            key_id: "KEY".into(),
+            key_pem: key.to_pkcs8_pem(LineEnding::LF).unwrap().to_string(),
+        }
+    }
+
+    #[test]
+    fn the_body_is_an_empty_wake() {
+        let body: serde_json::Value = serde_json::from_str(BODY).unwrap();
+        assert_eq!(body, serde_json::json!({"aps": {"content-available": 1}}));
+    }
+
+    #[test]
+    fn the_provider_token_verifies() {
+        let apns = Apns::new(config("http://unused")).unwrap();
+        let jwt = apns.mint(1_000);
+        let (signed, signature) = jwt.rsplit_once('.').unwrap();
+        let signature = Signature::from_slice(&URL_SAFE_NO_PAD.decode(signature).unwrap()).unwrap();
+        VerifyingKey::from(&apns.key)
+            .verify(signed.as_bytes(), &signature)
+            .unwrap();
+    }
+
+    #[tokio::test]
+    async fn the_provider_token_is_reused_then_renewed() {
+        let apns = Apns::new(config("http://unused")).unwrap();
+        let first = apns.bearer(1_000).await;
+        assert_eq!(first, apns.bearer(1_000 + JWT_LIFE - 1).await);
+        assert_ne!(first, apns.bearer(1_000 + JWT_LIFE).await);
+    }
+
+    #[test]
+    fn a_dead_token_is_forgotten_and_an_outage_is_not() {
+        assert_eq!(classify(410, "Unregistered"), Verdict::Gone);
+        assert_eq!(classify(429, "TooManyRequests"), Verdict::Failed);
+        assert_eq!(classify(503, ""), Verdict::Failed);
+        assert_eq!(classify(403, "InvalidProviderToken"), Verdict::Unauthorized);
+        let report = Report::from_verdicts(vec![
+            (vec![1], Verdict::Accepted),
+            (vec![2], Verdict::Gone),
+            (vec![3], Verdict::Mismatched),
+            (vec![4], Verdict::Failed),
+        ]);
+        assert_eq!(report.dead, vec![vec![2], vec![3]]);
+        assert_eq!((report.accepted, report.failed), (1, 1));
+    }
+
+    #[test]
+    fn the_wrong_environment_does_not_erase_the_fleet() {
+        let report = Report::from_verdicts(vec![
+            (vec![1], Verdict::Mismatched),
+            (vec![2], Verdict::Mismatched),
+        ]);
+        assert!(report.dead.is_empty());
+        assert_eq!(report.failed, 2);
+    }
+}
