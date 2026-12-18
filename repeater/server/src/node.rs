@@ -183,6 +183,112 @@ pub enum ConnAdmission {
 /// [`StashNode::live_connections`].
 static LIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
+/// See [`StashNode::set_reaper`].
+static REAPER: std::sync::OnceLock<Reaper> = std::sync::OnceLock::new();
+
+/// When to close idle connections, and which: [`StashNode::set_reaper`].
+struct Reaper {
+    /// Given how many connections are live, whether the node is short of room for more.
+    short: Arc<dyn Fn(usize) -> bool + Send + Sync>,
+    /// A connection is a candidate once it has carried no stream data for this long.
+    idle: std::time::Duration,
+}
+
+/// How often the reaper looks.
+const REAP_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The close code of a connection the reaper closed.
+pub const REAPED_IDLE: u32 = 0x5c_b6;
+
+/// A connection [`AdmissionHook`] let through and has not seen close, for the reaper.
+struct Tracked {
+    id: usize,
+    conn: iroh::endpoint::WeakConnectionHandle,
+    /// Stream frames sent and received when last looked at, and since when that count has held.
+    frames: u64,
+    quiet_since: std::time::Instant,
+}
+
+/// Every [`Tracked`] connection, while a reaper is set.
+static TRACKED: std::sync::Mutex<Vec<Tracked>> = std::sync::Mutex::new(Vec::new());
+
+/// Stream frames either way: application data. Keep-alive pings and path probing are other
+/// frames, so a connection that only keeps itself alive counts as quiet.
+fn stream_frames(conn: &iroh::endpoint::Connection) -> u64 {
+    let stats = conn.stats();
+    stats.frame_rx.stream + stats.frame_tx.stream
+}
+
+/// One look: refresh every tracked connection's quiet time and, while the node is short of room,
+/// close the connection that has been quiet longest, if longer than the reaper's `idle`. Returns
+/// how many it closed.
+fn reap_once(reaper: &Reaper, now: std::time::Instant) -> usize {
+    let mut tracked = TRACKED.lock().expect("tracked connections poisoned");
+    tracked.retain_mut(|t| match t.conn.upgrade() {
+        Some(conn) => {
+            let frames = stream_frames(&conn);
+            if frames != t.frames {
+                t.frames = frames;
+                t.quiet_since = now;
+            }
+            true
+        }
+        None => false,
+    });
+    let mut closed = 0;
+    // `live` counts down as we close: a closed connection takes a moment to let go of its memory,
+    // and asking `short` again with the old count would close the next one for nothing.
+    let mut live = LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    while (reaper.short)(live) {
+        let Some(at) = tracked
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| now.duration_since(t.quiet_since) >= reaper.idle)
+            .min_by_key(|(_, t)| t.quiet_since)
+            .map(|(i, _)| i)
+        else {
+            break;
+        };
+        let t = tracked.swap_remove(at);
+        if let Some(conn) = t.conn.upgrade() {
+            tracing::info!(
+                remote = %conn.remote_id().fmt_short(),
+                alpn = %String::from_utf8_lossy(conn.alpn()),
+                quiet_secs = now.duration_since(t.quiet_since).as_secs(),
+                live,
+                "stash: closing an idle connection to make room"
+            );
+            conn.close(iroh::endpoint::VarInt::from_u32(REAPED_IDLE), b"idle");
+            closed += 1;
+        }
+        live = live.saturating_sub(1);
+        // One at a time per look, unless the node is far over: memory is given back as the
+        // closed connection drains, and the next look sees it.
+        if closed >= 4 {
+            break;
+        }
+    }
+    closed
+}
+
+/// Run [`reap_once`] every [`REAP_EVERY`], for the life of the process.
+fn start_reaper() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(reaper) = REAPER.get() else {
+        return;
+    };
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(REAP_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            reap_once(reaper, std::time::Instant::now());
+        }
+    });
+}
+
 fn admitted(at: ConnAdmission) -> bool {
     let live = LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
     ADMISSION.get().is_none_or(|admit| admit(at, live))
@@ -222,11 +328,34 @@ impl iroh::endpoint::EndpointHooks for AdmissionHook {
             // Registered while the hook's caller still holds the connection, so `closed`
             // is guaranteed to resolve (iroh's `WeakConnectionHandle::closed`); the weak
             // handle does not keep it open.
-            let closed = conn.weak_handle().closed();
+            let weak = conn.weak_handle();
+            let closed = weak.closed();
             LIVE_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = REAPER.get().map(|_| {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                TRACKED
+                    .lock()
+                    .expect("tracked connections poisoned")
+                    .push(Tracked {
+                        id,
+                        conn: weak,
+                        frames: stream_frames(conn),
+                        quiet_since: std::time::Instant::now(),
+                    });
+                start_reaper();
+                id
+            });
             tokio::spawn(async move {
                 let _ = closed.await;
                 LIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(id) = id {
+                    TRACKED
+                        .lock()
+                        .expect("tracked connections poisoned")
+                        .retain(|t| t.id != id);
+                }
             });
             iroh::endpoint::AfterHandshakeOutcome::Accept
         }
@@ -410,6 +539,44 @@ impl StashNode {
     /// built. First call wins; elsewhere nothing is set and every connection is admitted.
     pub fn set_admission(admit: impl Fn(ConnAdmission, usize) -> bool + Send + Sync + 'static) {
         let _ = ADMISSION.set(Arc::new(admit));
+    }
+
+    /// While `short(live connections)` says the node is short of room, close the connection that
+    /// has carried no stream data for longest, once it has been quiet for `idle`; one a look,
+    /// every few seconds. Needs [`Self::set_admission`] (it watches the connections that lets
+    /// through). The ESP32 repeater sets it: iroh keeps every connection alive with pings, so
+    /// a connection a peer is not using is never closed for idleness, and each holds ~80 KiB of
+    /// its 8 MiB. On 2026-12-15 thirty-four held it all night and the board turned its owner's
+    /// phone away (about a thousand refusals) instead. A peer whose connection was closed dials
+    /// again when it has something to say. First call wins; elsewhere nothing is closed.
+    pub fn set_reaper(
+        short: impl Fn(usize) -> bool + Send + Sync + 'static,
+        idle: std::time::Duration,
+    ) {
+        let _ = REAPER.set(Reaper {
+            short: Arc::new(short),
+            idle,
+        });
+    }
+
+    /// What the reaper watches: each live connection's ALPN and how long it has carried no stream
+    /// data, quietest first. Empty unless [`Self::set_reaper`] is set.
+    pub fn connection_quiet_times() -> Vec<(String, std::time::Duration)> {
+        let now = std::time::Instant::now();
+        let mut out: Vec<(String, std::time::Duration)> = TRACKED
+            .lock()
+            .expect("tracked connections poisoned")
+            .iter()
+            .filter_map(|t| {
+                let conn = t.conn.upgrade()?;
+                Some((
+                    String::from_utf8_lossy(conn.alpn()).into_owned(),
+                    now.duration_since(t.quiet_since),
+                ))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out
     }
 
     /// Connections past the handshake and not yet closed, across this process's nodes. Counted

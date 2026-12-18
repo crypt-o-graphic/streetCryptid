@@ -24,7 +24,7 @@ use streetcryptid_repeater::setup::{
     self, BoardSession, ClaimState, Network, Reassembler, Reply, Request,
 };
 
-/// The GPIO whose button, held for [`HOLD_SECS`], reboots the board into setup, unless the console
+/// The GPIO whose button, held for [`HOLD_SECS`], resets the board into setup, unless the console
 /// chose another (`button`, kept in NVS): the board's own ([`crate::board::SETUP_BUTTON`]: the
 /// reTerminal E1002's green button, GPIO3; the dongle's BOOT, GPIO0). `SC_SETUP_BUTTON_GPIO` at
 /// build time picks another default, `-1` none.
@@ -91,8 +91,10 @@ pub fn take_setup_request() -> bool {
 
 /// Reboot into setup, keeping the saved network: the button, or `setup` on the console.
 pub fn reboot_into_setup() -> ! {
-    crate::display::restarting();
-    // Long enough for the screen or LED to say so.
+    // The screen draws the setup screen first: the e-paper's refresh is how a person holding the
+    // button knows to let go, and the board wakes up to the screen it needs.
+    crate::display::restarting(true, Duration::from_secs(45));
+    // Long enough for the LED to say so on a board whose screen had nothing to draw.
     std::thread::sleep(Duration::from_millis(300));
     unsafe {
         core::ptr::write_volatile(&raw mut SETUP_REQUEST, SETUP_MAGIC);
@@ -103,8 +105,9 @@ pub fn reboot_into_setup() -> ! {
 /// The highest GPIO an ESP32-S3 has.
 pub const MAX_GPIO: i32 = 48;
 
-/// Watch the setup button on `pin` (negative: none); held for [`HOLD_SECS`], reboot into setup.
-pub fn watch_button(pin: i32) -> Result<()> {
+/// Watch the setup button on `pin` (negative: none); held for [`HOLD_SECS`], call `reset` (which
+/// does not return: `main`'s factory reset, ending in [`reboot_into_setup`]).
+pub fn watch_button(pin: i32, reset: fn() -> !) -> Result<()> {
     if !(0..=MAX_GPIO).contains(&pin) {
         println!("No setup button (`button <gpio>` on this console sets one).");
         return Ok(());
@@ -137,12 +140,15 @@ pub fn watch_button(pin: i32) -> Result<()> {
                     crate::display::holding(Some((held * 100 / (HOLD_SECS * 10)) as u8));
                 }
                 if held == HOLD_SECS * 10 {
-                    println!("Setup button held: rebooting into Bluetooth setup.");
-                    reboot_into_setup();
+                    println!("Setup button held: resetting the repeater.");
+                    reset();
                 }
             }
         })?;
-    println!("Setup button: GPIO{pin}; hold it for {HOLD_SECS} seconds to set the board up again.");
+    println!(
+        "Setup button: GPIO{pin}; hold it for {HOLD_SECS} seconds to reset the board and set it up \
+         again."
+    );
     Ok(())
 }
 
@@ -210,6 +216,7 @@ impl Setup {
                 }
                 current.store(desc.conn_handle(), Ordering::Relaxed);
                 phone.store(true, Ordering::Relaxed);
+                crate::display::phone_started();
                 let _ = chunks_tx.try_send(Event::Connected);
             });
         }

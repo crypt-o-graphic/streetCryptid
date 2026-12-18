@@ -190,7 +190,7 @@ fn run(part: EspDefaultNvsPartition, ready: impl Fn() -> bool) {
             Ok(Some(version)) => {
                 println!("Installed firmware {version}; rebooting into it.");
                 tracing::info!(from = VERSION, to = %version, "update: installed, rebooting");
-                crate::display::restarting();
+                crate::display::restarting(false, Duration::from_secs(1));
                 std::thread::sleep(Duration::from_secs(2));
                 unsafe { sys::esp_restart() };
             }

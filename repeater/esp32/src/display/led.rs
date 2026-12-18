@@ -16,7 +16,7 @@
 use anyhow::Result;
 use esp_idf_svc::hal::gpio::{Output, OutputPin, PinDriver};
 
-use super::Phase;
+use super::draw::Phase;
 
 pub enum Led {
     /// Lit when its pin is low.
@@ -55,9 +55,10 @@ impl Led {
                 let on = match phase {
                     Phase::Starting | Phase::Updating(_) => t < 10,
                     Phase::Setup => t < 2 || (4..6).contains(&t),
+                    Phase::Continue => t < 2,
                     Phase::Online => !claimed && t < 1,
                     Phase::Holding(_) => tick % 2 == 0,
-                    Phase::Restarting => true,
+                    Phase::Restarting { .. } => true,
                 };
                 let _ = if on { pin.set_low() } else { pin.set_high() };
             }
@@ -70,6 +71,7 @@ impl Led {
                 let (r, g, b) = match phase {
                     Phase::Starting => (16, 16, 16),
                     Phase::Setup => (0, 0, breath),
+                    Phase::Continue => (0, breath / 2, breath),
                     Phase::Online if claimed => (0, 24, 0),
                     Phase::Online => (24, 18, 0),
                     Phase::Holding(pct) => {
@@ -80,7 +82,7 @@ impl Led {
                             (24, 0, 0)
                         }
                     }
-                    Phase::Restarting => (255, 0, 0),
+                    Phase::Restarting { .. } => (255, 0, 0),
                     Phase::Updating(_) => (40, 0, 40),
                 };
                 self.rgb(r, g, b);

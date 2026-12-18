@@ -1,6 +1,7 @@
 import type { NativeRepeaterSetupNetwork } from 'iroh-location';
 
 import type { BoardSetupClient } from '../net/board-setup-client';
+import { NO_ANSWER } from './repeaters';
 
 /**
  * Setting a repeater board up from the phone (`repeater/protocol/src/setup.rs`): find it, give it
@@ -88,4 +89,39 @@ export async function waitForClaimLink(
     await sleep(intervalMs);
   }
   return { kind: 'timeout' };
+}
+
+/** How long a claim straight after setup keeps trying a board that does not answer yet. */
+export const CLAIM_RETRY_MS = 60_000;
+const CLAIM_RETRY_INTERVAL_MS = 3_000;
+
+/**
+ * Run a claim (`attempt`, resolving with what went wrong or `null`) until it gets an answer. A
+ * board hands over its claim link once it has a relay, and can still take a few seconds after
+ * that to be reachable; a claim that went unanswered then was the end of setup. Only "did not
+ * answer" ([`NO_ANSWER`]) is tried again: a refusal is the board's answer, and trying a refused
+ * secret again changes nothing.
+ */
+export async function claimUntilAnswered(
+  attempt: () => Promise<string | null>,
+  {
+    timeoutMs = CLAIM_RETRY_MS,
+    intervalMs = CLAIM_RETRY_INTERVAL_MS,
+    now = () => Date.now(),
+    sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms)),
+    cancelled = () => false,
+  }: {
+    timeoutMs?: number;
+    intervalMs?: number;
+    now?: () => number;
+    sleep?: (ms: number) => Promise<void>;
+    cancelled?: () => boolean;
+  } = {}
+): Promise<string | null> {
+  const deadline = now() + timeoutMs;
+  for (;;) {
+    const failure = await attempt();
+    if (failure !== NO_ANSWER || now() >= deadline || cancelled()) return failure;
+    await sleep(intervalMs);
+  }
 }

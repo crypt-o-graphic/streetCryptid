@@ -39,6 +39,29 @@ export function isWebClaimLink(s: string): boolean {
   return rest === '' || rest.startsWith('?') || rest.startsWith('#');
 }
 
+/**
+ * What a repeater board's screen shows as a QR code while it waits for setup:
+ * `https://streetcrypt.id/repeater/setup#id=<short id>` (`repeater/esp32/src/display/mod.rs`),
+ * the short id being the four hex characters its Bluetooth name ends with. Claimed as a Universal
+ * Link / App Link like `/repeater/claim`, so the phone's camera opens Bluetooth setup; without the
+ * app it is the setup guide.
+ */
+const SETUP_WEB_PREFIX = `${CLAIM_WEB_PREFIX}/setup`;
+
+/** True when `s` is a board's setup QR link (with or without its fragment). */
+export function isWebSetupLink(s: string): boolean {
+  if (!s.startsWith(SETUP_WEB_PREFIX)) return false;
+  const rest = s.slice(SETUP_WEB_PREFIX.length).replace(/^\//, '');
+  return rest === '' || rest.startsWith('?') || rest.startsWith('#');
+}
+
+/** The board a setup QR link names (its short id, lower case), or `null` if it names none. */
+export function setupLinkBoard(s: string): string | null {
+  if (!isWebSetupLink(s)) return null;
+  const id = /[#?&]id=([0-9a-fA-F]{4})(?:$|&)/.exec(s)?.[1];
+  return id ? id.toLowerCase() : null;
+}
+
 const CUT_SHORT = 'That link is cut short. Copy the whole line from the console.';
 
 function shaped(ticket: string, secret: string): ClaimLinkCheck {
@@ -442,6 +465,12 @@ export function retentionWords(ms: number): string {
  * inside the error text (`the repeater refused: AlreadyClaimed`), and the native bridges pass that
  * text through, so this matches on the names the shared crate defines.
  */
+/**
+ * What a claim (or any call) that never reached the repeater says. The one failure worth trying
+ * again unasked: a board that has only just come online can take a few seconds to be reachable.
+ */
+export const NO_ANSWER = 'The repeater did not answer. Is it running, and online?';
+
 export function repeaterErrorCopy(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const cases: [RegExp, string][] = [
@@ -469,7 +498,7 @@ export function repeaterErrorCopy(error: unknown): string {
     [/not a repeater claim link/, 'That is not a repeater link.'],
     [/no such roster/, 'This phone does not know that roster any more.'],
     [/NoNode|createNode first|NotStarted/, 'Sharing has not started yet. Try again in a moment.'],
-    [/timed out|timeout|Timeout/, 'The repeater did not answer. Is it running, and online?'],
+    [/timed out|timeout|Timeout|dial repeater/, NO_ANSWER],
   ];
   for (const [pattern, copy] of cases) {
     if (pattern.test(text)) return copy;
