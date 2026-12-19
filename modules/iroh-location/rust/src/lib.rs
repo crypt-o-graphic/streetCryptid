@@ -71,6 +71,7 @@ pub mod session_store;
 pub mod sessions;
 mod stash;
 pub mod transport;
+pub mod wake_kit;
 
 /// The `mesh_epoch` every DOCS-path envelope carries.
 ///
@@ -2121,6 +2122,10 @@ pub struct LocationNode {
     /// [`SessionStore`](session_store::SessionStore) claims the session directory for the
     /// process and that claim must be released on shutdown.
     sessions: Mutex<Option<Arc<sessions::SessionManager>>>,
+    /// Held across "delete the wake kit, then derive wraps" in a publish and across the whole of
+    /// a mint, so a kit can never be written with tickets a publish has already overtaken
+    /// (`wake_kit.rs`, rule 2). Never held across an await.
+    wake_kit_gate: std::sync::Mutex<()>,
     /// This device's monotonic publish counter (`seq_store.rs`). Created on `start` alongside the
     /// session store and for the same reason: it claims a directory for the process, and that
     /// claim has to be released on shutdown.
@@ -3055,6 +3060,7 @@ fn new_location_node_at(
         pair: PairCore::new(identity_seed, author, recv_public),
         profile_events: ProfileEventQueue::default(),
         sessions: Mutex::new(None),
+        wake_kit_gate: std::sync::Mutex::new(()),
         seq: Mutex::new(None),
         outbox: Mutex::new(None),
         recipients: Mutex::new(None),
@@ -4396,8 +4402,11 @@ impl LocationNode {
     /// Forget the session with this peer (un-friending, or a §4.6 restart).
     pub async fn forget_session(&self, peer_endpoint_hex: String) -> Result<(), LocationError> {
         let peer = decode_endpoint(&peer_endpoint_hex)?;
-        self.session_manager()
-            .await?
+        let manager = self.session_manager().await?;
+        // A ticket minted for this peer must not outlive the session it was minted from.
+        let _kit = self.wake_kit_gate.lock().unwrap_or_else(|e| e.into_inner());
+        self.clear_wake_kit("forget-session");
+        manager
             .remove(&peer)
             .map_err(|e| LocationError::Network(e.to_string()))
     }
@@ -6235,6 +6244,60 @@ impl LocationNode {
         self.write_ratcheted(seq, None, ts, watcher_endpoints).await
     }
 
+    /// Where the wake kit lives (`wake_kit.rs`).
+    fn wake_kit_store(&self) -> wake_kit::KitStore {
+        wake_kit::KitStore::new(&self.state_dir.join("wake-kit"), &self.identity_seed)
+    }
+
+    /// Delete the wake kit. Call with `wake_kit_gate` held. A failure is logged, not returned:
+    /// a publish must not wait on it, and a ticket spent from a kit that survived is refused by
+    /// every reader that has seen the newer envelope.
+    fn clear_wake_kit(&self, why: &'static str) {
+        match self.wake_kit_store().clear() {
+            Ok(true) => tracing::debug!(why, "wake kit cleared"),
+            Ok(false) => {}
+            Err(err) => tracing::warn!(error = %err, why, "wake kit could not be cleared"),
+        }
+    }
+
+    /// Set aside a fresh wake kit for the current fix recipients, replacing any other.
+    ///
+    /// For the end of a wake's work, once, not after each publish: a publish deletes the kit, and
+    /// minting spends [`wake_kit::KIT_TICKETS`] ratchet positions per friend.
+    pub async fn mint_wake_kit(&self) -> Result<wake_kit::MintReport, LocationError> {
+        let manager = self.session_manager().await?;
+        let seq = self.seq_store().await?;
+        let peers = self
+            .recipient_store()
+            .await?
+            .get()
+            .iter()
+            .map(|hex| decode_endpoint(hex).map(|e| e.to_vec()))
+            .collect::<Result<Vec<_>, _>>()?;
+        let span = tracing::info_span!(
+            "wake_kit.mint",
+            sc.author = %telemetry::short_hex(&self.author),
+            recipients = tracing::field::Empty,
+            tickets = tracing::field::Empty,
+            dropped = tracing::field::Empty,
+        );
+        let _entered = span.enter();
+        let _kit = self.wake_kit_gate.lock().unwrap_or_else(|e| e.into_inner());
+        let report = wake_kit::mint(
+            &self.wake_kit_store(),
+            &manager,
+            &seq,
+            &self.author,
+            &peers,
+            now_ms(),
+        )
+        .map_err(|e| LocationError::Network(e.to_string()))?;
+        span.record("recipients", report.recipients);
+        span.record("tickets", report.tickets);
+        span.record("dropped", report.dropped.len());
+        Ok(report)
+    }
+
     /// Both lanes. `fix.is_none()` is the null lane, which differs only in carrying an empty padded
     /// payload and landing in a separate LWW slot — the two envelopes a tick produces are wrapped
     /// for disjoint recipient sets, so sharing a slot would have them supersede each other.
@@ -6272,9 +6335,15 @@ impl LocationNode {
             let payload = encode_fix_payload(fix.as_ref())?;
             // Persist-before-publish: every counter these wraps represent is on disk before the
             // seal below, let alone the write (§4.2).
-            let set = manager
-                .next_wraps(&peers, now_ms())
-                .map_err(|e| LocationError::Network(e.to_string()))?;
+            let set = {
+                // Any wrap derived here overtakes every ticket in the wake kit, so the kit goes
+                // first, under the gate a mint holds.
+                let _kit = self.wake_kit_gate.lock().unwrap_or_else(|e| e.into_inner());
+                self.clear_wake_kit("publish");
+                manager
+                    .next_wraps(&peers, now_ms())
+                    .map_err(|e| LocationError::Network(e.to_string()))?
+            };
             let dropped: Vec<String> = set
                 .dropped
                 .iter()

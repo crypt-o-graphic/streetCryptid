@@ -154,3 +154,26 @@ fn a_seeded_floor_survives_reopen() {
     assert_eq!(reopened.current(), 8_706);
     assert_eq!(reopened.next().unwrap(), 8_707);
 }
+
+#[test]
+fn reserve_hands_out_a_run_in_one_step_and_survives_a_reopen() {
+    let scratch = Scratch::new("reserve");
+    {
+        let store = SeqStore::open(&scratch.0).unwrap();
+        assert_eq!(store.next().unwrap(), 1);
+        assert_eq!(
+            store.reserve(12).unwrap(),
+            2,
+            "the run starts at the next value"
+        );
+        assert_eq!(store.current(), 13);
+        assert_eq!(store.reserve(0).unwrap(), 14, "an empty run moves nothing");
+        assert_eq!(store.current(), 13);
+    }
+    let store = SeqStore::open(&scratch.0).unwrap();
+    assert_eq!(
+        store.next().unwrap(),
+        14,
+        "a reopened store is past the whole run"
+    );
+}
