@@ -341,6 +341,20 @@ Product consequence, stated plainly: a friend whose device has not run the app i
 stops receiving until it does, and should be visibly "hasn't checked in" — distinct from
 revoked, distinct from merely stale.
 
+**"Run the app" means the node, not the screen.** A peer contributes a ratchet key when it takes
+ours in, and for a long time the only thing that took a key in was a read, which only a mounted
+app performs. Capture, publishing and pulling had all moved into the native runtime, so a phone
+nobody opened contributed nothing, dropped every friend at T_lapse and was dropped back, and
+each pair then waited on a §4.6 restart that needs both phones awake in turn (2026-12-18: an
+iPhone unopened for 38 h sealed for 5 of its 11 friends, exactly the 5 restarted that day). The
+native recovery pass now steps the session in use onto a friend's new ratchet key from the
+envelopes already in the replica, without consuming the fix (`SessionManager::keep_alive`, the
+same primitive as §4.6's prime). The bound is unchanged in what it demands: a device must keep
+running, pulling and emitting signed envelopes to stay in anyone's wrap set, and one that has
+stopped lapses as before. What it no longer demands is that somebody look at the map. A seized
+device left powered on and online was already able to ask for a restart (§4.6); this gives it
+nothing new.
+
 ### 4.6 Desync detection and recovery
 
 Any ratchet deployment's real risk is the recovery path becoming the bypass. The second-order

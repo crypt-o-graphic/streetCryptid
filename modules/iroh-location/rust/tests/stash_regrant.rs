@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use iroh_location::delivery::DeliveryConfig;
 use iroh_location::gate::BatteryState;
-use iroh_location::{LocationFix, LocationNode, RecipientKey};
+use iroh_location::{LocationFix, LocationNode, RecipientKey, ReplicaListener};
 use streetcryptid_repeater::stash_batch::{
     decode_request, encode_response, BatchResponse, PublishStatus, BATCH_PATH,
 };
@@ -220,4 +220,53 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
         "slots earlier batches stored are sent again too: {} < {before}",
         stash.stored.len()
     );
+}
+
+/// Counts the announcements that name nobody: "the stash has answered the pull in flight".
+#[derive(Default)]
+struct Answers(std::sync::atomic::AtomicUsize);
+
+impl ReplicaListener for Answers {
+    fn on_friend_entries(&self, authors: Vec<Vec<u8>>) {
+        if authors.is_empty() {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// The app's roster shows as updating until it hears this, so it must come for the pull an open
+/// app makes, whether or not the stash had anything (or was there at all), and never for a
+/// background runtime's budgeted one.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_open_app_is_told_when_the_stash_has_answered() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let phone = start_node().await;
+    let answers = Arc::new(Answers::default());
+    phone.watch_replica(answers.clone());
+    let url = serve(Arc::new(Mutex::new(Stash::default()))).await;
+    for (stash, heard) in [(url, 1), ("http://127.0.0.1:1".to_string(), 2)] {
+        phone
+            .set_delivery_config(DeliveryConfig {
+                peer_tickets: Vec::new(),
+                stash_base_url: Some(stash),
+                stash_psk: None,
+                stash_receive_only: false,
+            })
+            .await
+            .unwrap();
+        let pull = tokio::spawn({
+            let phone = phone.clone();
+            async move { phone.sync_latest(Vec::new(), None).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while answers.0.load(SeqCst) < heard {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        })
+        .await
+        .expect("announced");
+        pull.abort();
+    }
+    let _ = phone.pull_latest(Vec::new(), Some(500), None).await;
+    assert_eq!(answers.0.load(SeqCst), 2, "a background pull says nothing");
 }

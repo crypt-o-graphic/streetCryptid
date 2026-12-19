@@ -6,6 +6,7 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CryptidTheme } from '@/constants/cryptid-theme';
 import { resolveSignalColor } from '@/constants/signal-colors';
 import { Spacing } from '@/constants/theme';
+import { HexShimmer } from '@/components/hex-shimmer';
 import { HexTab } from '@/components/hex-tab';
 import { CryptidAvatar } from '@/features/account/components/cryptid-avatar';
 import { useGlassAvailable } from '@/features/map/components/glass-surface';
@@ -51,6 +52,8 @@ interface FriendDetailIslandProps {
   /** The trail stash's endpoint id, when known, so a stashed hop reads as the stash. */
   readonly stashEndpointId?: string | null;
   readonly theme: CryptidTheme;
+  /** Their newest position is on its way; shimmer rather than state the old one as current. */
+  readonly updating?: boolean;
   onBack(): void;
   onToggleShare(on: boolean): Promise<void>;
   onRemove(): Promise<void>;
@@ -115,6 +118,7 @@ export function FriendDetailIsland({
   peers,
   stashEndpointId,
   theme,
+  updating = false,
   onBack,
   onToggleShare,
   onRemove,
@@ -156,7 +160,7 @@ export function FriendDetailIsland({
     stashEndpointId,
     repeaters,
   });
-  const warning = presenceWarning(presence);
+  const warning = updating ? null : presenceWarning(presence);
   const subLine = [
     describePresence(presence).toUpperCase(),
     distance?.replace(' away', '').toUpperCase(),
@@ -229,7 +233,7 @@ export function FriendDetailIsland({
         <View
           accessible
           accessibilityRole="summary"
-          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.${warning ? ` ${warning.label}.` : ''}`}
+          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${updating ? 'updating' : subLine.toLowerCase()}.${warning ? ` ${warning.label}.` : ''}`}
           style={styles.hero}
         >
           <CryptidAvatar
@@ -248,9 +252,15 @@ export function FriendDetailIsland({
             <Text style={[styles.place, { color: chrome.ink }]} numberOfLines={1}>
               {placeName ?? '—'}
             </Text>
-            <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
-              {subLine}
-            </Text>
+            {updating ? (
+              <View style={styles.subShimmer}>
+                <HexShimmer color={signalColor} count={6} size={9} />
+              </View>
+            ) : (
+              <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
+                {subLine}
+              </Text>
+            )}
             {warning ? (
               <Text style={[styles.warning, { color: chrome.amber }]} numberOfLines={2}>
                 {warning.label.toUpperCase()}
@@ -676,6 +686,13 @@ const styles = StyleSheet.create({
     fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 9,
     letterSpacing: 1,
+    lineHeight: 12,
+    paddingTop: 2,
+  },
+  // The height of `sub`, so nothing under it moves when the words arrive.
+  subShimmer: {
+    height: 14,
+    justifyContent: 'center',
     paddingTop: 2,
   },
   warning: {

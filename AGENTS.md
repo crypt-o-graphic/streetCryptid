@@ -706,6 +706,18 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   An envelope with every recipient dropped is not a publish: it does not stamp
   `last_published_at` or count as `reached`. `publishResync`/`pollResync`/`clearResync` survive
   only as binding-compatible shims.
+- **A session stays alive without anyone opening the app, and only because recovery steps it.**
+  §4.5 drops a friend whose last fresh ratchet key is older than `T_lapse` (24 h), and a key is
+  taken in only when the ratchet steps on it. A read did that and nothing else, and a read needs
+  a mounted app; once capture, publishing and pulling were native (and v4.17.2 stopped iOS
+  booting React on background relaunches) a phone nobody opened dropped every friend a day after
+  its last read. On 2026-12-18 an iPhone unopened for 38 h sealed for 5 of 11 friends, exactly
+  the 5 restarted that day, and its owner's friends read "no signal for 1 day" about a phone
+  publishing every 30 minutes; the fleet had been making 200-350 restart requests a day for
+  weeks. `restart::run_pass` now calls `SessionManager::keep_alive` on every friend's newest
+  envelopes: the DH step a read performs, without consuming the fix. `session.recover{advanced}`
+  counts it. Do not gate it on role or on the app being absent, and do not "tidy" it into the
+  read: a read never runs on the phones that need it.
 - **The ratchet acceptance window is sized by how long a READER can stay away.** A sender's
   chain resets only when the reader opens something (on iOS, only while the app is mounted), and
   every tick spent two positions while a gossip lane and the docs lane each called `next_wraps`
@@ -1003,6 +1015,14 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   position, a live fix, or a friend, for at most `MAP_ANCHOR_WAIT_MS`. A re-anchor is a remount
   (new engine, empty caches), and opening on the dataset's fallback home meant every launch fetched
   and drew Seattle first, wherever the user was.
+- **An open never states old positions as current, and never blocks the map for the new ones**
+  (`social/core/catch-up.ts`, `HexShimmer`, span `app.catch_up`). At launch and after 20 s away the
+  FRIENDS tab, the roster's count, statuses and distances, and an open friend's status line shimmer
+  until friends' newest positions are in, 3 s at most. It was a full-screen cover first, which
+  blocked a map that can be used meanwhile. What it waits for is the STASH's answer
+  (p90 under 1 s), which the node announces as an `onReplicaChanged` with no authors, and not the end
+  of `syncLatest`, which waits on friends' sleeping phones (p90 25 s). Do not raise the limit or wait
+  for anything else there. `syncAfterAway` never joins a pull from before the app left: iOS froze it.
 - **Buildings come from z14 tiles only** (`BUILDING_TILE_ZOOM`). OpenMapTiles merges z13 buildings
   into simplified block-sized unions; drawn as footprints (the z13 overview stage of a z14 stream)
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms

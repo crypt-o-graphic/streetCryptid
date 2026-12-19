@@ -628,7 +628,12 @@ export interface OnFriendsPulledEvent {
  * `watchReplica` and `unwatchReplica`, and only for namespaces this device imported as a friend's.
  */
 export interface OnReplicaChangedEvent {
-  /** Lowercase hex endpoint ids, one per author, deduplicated within the batch. */
+  /**
+   * Lowercase hex endpoint ids, one per author, deduplicated within the batch.
+   *
+   * EMPTY means something else: the stash has answered (or failed) the `syncLatest` in flight, for
+   * every friend at once, well before that call resolves. Older binaries never send it.
+   */
   authors: string[];
 }
 

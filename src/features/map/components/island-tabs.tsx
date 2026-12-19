@@ -3,6 +3,7 @@ import type { ComponentProps } from 'react';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { CryptidTheme } from '@/constants/cryptid-theme';
+import { HexShimmer } from '@/components/hex-shimmer';
 import { Spacing } from '@/constants/theme';
 
 /** The two things the bottom island can be about. */
@@ -19,6 +20,8 @@ interface IslandTabsProps {
    */
   readonly signal: string;
   readonly theme: CryptidTheme;
+  /** Friends' newest positions are on their way: the one sign of it while ME is the open tab. */
+  readonly friendsUpdating?: boolean;
   onSelect(tab: IslandTab): void;
 }
 
@@ -34,7 +37,13 @@ interface IslandTabsProps {
  * "N NEARBY" in words, and to the live dots on the map itself — a pip here would
  * be a third place saying the same thing.
  */
-export function IslandTabs({ active, signal, theme, onSelect }: IslandTabsProps) {
+export function IslandTabs({
+  active,
+  friendsUpdating = false,
+  signal,
+  theme,
+  onSelect,
+}: IslandTabsProps) {
   const { chrome } = theme;
 
   return (
@@ -49,6 +58,7 @@ export function IslandTabs({ active, signal, theme, onSelect }: IslandTabsProps)
       />
       <IslandTabButton
         active={active === 'friends'}
+        busy={friendsUpdating}
         icon={{ ios: 'person.2.fill', android: 'group', web: 'group' }}
         label="FRIENDS"
         onPress={() => onSelect('friends')}
@@ -60,6 +70,7 @@ export function IslandTabs({ active, signal, theme, onSelect }: IslandTabsProps)
 
 function IslandTabButton({
   active,
+  busy = false,
   icon,
   label,
   signal,
@@ -67,6 +78,8 @@ function IslandTabButton({
   onPress,
 }: {
   readonly active: boolean;
+  /** Shimmers a hex where the glyph goes. */
+  readonly busy?: boolean;
   readonly icon: SymbolName;
   readonly label: string;
   /** Identity color for the glyph, when this tab is about a person. */
@@ -86,7 +99,7 @@ function IslandTabButton({
     <Pressable
       accessibilityLabel={label}
       accessibilityRole="tab"
-      accessibilityState={{ selected: active }}
+      accessibilityState={busy ? { busy, selected: active } : { selected: active }}
       onPress={onPress}
       style={({ pressed }) => [
         styles.tab,
@@ -94,7 +107,11 @@ function IslandTabButton({
         { opacity: pressed ? 0.6 : 1 },
       ]}
     >
-      <SymbolView name={icon} size={16} tintColor={glyph} />
+      {busy ? (
+        <HexShimmer color={chrome.green} count={1} size={16} />
+      ) : (
+        <SymbolView name={icon} size={16} tintColor={glyph} />
+      )}
       <Text style={[styles.label, active && styles.labelActive, { color: tint }]}>{label}</Text>
     </Pressable>
   );
