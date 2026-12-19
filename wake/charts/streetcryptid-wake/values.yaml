@@ -1,0 +1,46 @@
+image:
+  repository: ghcr.io/crypt-o-graphic/streetcryptid-wake
+  # Empty means the chart's appVersion, which CI sets to the image it just pushed.
+  tag: ''
+  pullPolicy: IfNotPresent
+
+imagePullSecrets: []
+nameOverride: ''
+fullnameOverride: ''
+
+# REQUIRED: a Secret you create, with the keys WAKE_KEY, WAKE_PSK, APNS_TEAM_ID, APNS_KEY_ID and
+# APNS_KEY. The chart takes no secret as a value, so none ends up in Helm's history. See
+# wake/README.md for how to make each one.
+existingSecret: ''
+
+config:
+  # The app's bundle id.
+  apnsTopic: com.unrealjune.streetcryptid
+  # https://api.sandbox.push.apple.com reaches development builds instead, and only those.
+  apnsUrl: https://api.push.apple.com
+  # How often every phone is woken. Apple advises at most two or three an hour; the service
+  # refuses to go below 30.
+  periodMinutes: 120
+
+# The encrypted tokens. Losing this volume costs each phone its wakes until it next opens the app
+# or is woken some other way, when it registers again.
+persistence:
+  size: 1Gi
+  storageClass: ''
+  # Use a claim that already exists instead of creating one.
+  existingClaim: ''
+
+service:
+  type: ClusterIP
+  port: 8788
+
+resources:
+  requests:
+    cpu: 10m
+    memory: 32Mi
+  limits:
+    memory: 256Mi
+
+nodeSelector: {}
+tolerations: []
+affinity: {}

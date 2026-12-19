@@ -1,5 +1,12 @@
 # Bringing the repeater into this repo
 
+## Wake service addition (2026-12-15)
+
+`wake/` is a small Rust service (crate `streetcryptid-wake`, a workspace member) that sends registered
+iPhones a silent push on a timer. It is not part of the stash, so that no process holds both push
+tokens and trails. `just wake::*`, the repeater server's CI lane, and `release-wake.yml`, which
+publishes on every push to main like the website. See `wake/README.md`.
+
 ## macOS addition (2026-11-19)
 
 `repeater/macos` is the native SwiftUI/AppKit shell around `repeater/host`, with its own pinned

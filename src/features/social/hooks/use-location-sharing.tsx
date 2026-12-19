@@ -121,6 +121,8 @@ interface LocationSharingContextValue {
   retryLocation(): Promise<void>;
   /** Choose how the official repeater is used: carry our trail, only read friends, or neither. */
   setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void>;
+  /** Ask for, or stop, silent wake pushes. iPhone only. */
+  setPushWake(on: boolean): Promise<void>;
   /** Enable or disable one native endpoint transport. */
   setTransportEnabled(transport: keyof TransportPreferences, enabled: boolean): Promise<void>;
   /**
@@ -703,6 +705,11 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       throw error;
     }
   }, []);
+  const setPushWake = useCallback(async (on: boolean) => {
+    const service = serviceRef.current;
+    if (!service) throw new Error('Repeater settings are not ready. Try again.');
+    await service.setPushWake(on);
+  }, []);
   const setTransportEnabled = useCallback(
     (transport: keyof TransportPreferences, enabled: boolean) => {
       setServiceError(null);
@@ -1080,6 +1087,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       removeFriend,
       retryLocation,
       setOfficialRepeaterUse,
+      setPushWake,
       setTransportEnabled,
       locateNow,
       forceLocationPush,
@@ -1119,6 +1127,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       removeFriend,
       retryLocation,
       setOfficialRepeaterUse,
+      setPushWake,
       setTransportEnabled,
       locateNow,
       forceLocationPush,

@@ -23,9 +23,8 @@ import type { PersistentKV } from './persistent-kv';
  *
  * expo-location does not expose the significant-change service, so region monitoring is the only
  * mechanism available to us — and per the Expo docs it does work: on iOS "the system will restart the
- * terminated app when a new geofence event occurs." The other route, a silent push, was deliberately
- * given up when push-token upload was removed (a push token is the one identifier here that a third
- * party can resolve to a real person). Both require `Always` authorization, which the app already
+ * terminated app when a new geofence event occurs." The other route, a silent push, can be
+ * switched off and comes every couple of hours at best (`wake/`). Both require `Always` authorization, which the app already
  * requests.
  *
  * ## It earns its keep on Android too, for a completely different reason
