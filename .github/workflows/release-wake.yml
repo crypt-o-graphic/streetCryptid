@@ -11,6 +11,9 @@ on:
   push:
     branches:
       - main
+      # TEMPORARY, remove before this merges: lets pull request 264 be tested against a real
+      # deployment without landing on main. The owner asked for it on 2026-12-20.
+      - feat/wake-kit
     paths:
       - wake/**
       - .github/workflows/release-wake.yml
@@ -35,8 +38,9 @@ jobs:
   publish:
     name: Publish
     needs: ci
-    # A dispatch on another branch would put unreviewed code in front of the cluster.
-    if: github.ref == 'refs/heads/main'
+    # A dispatch on another branch would put unreviewed code in front of the cluster. The second
+    # branch is the temporary exception above.
+    if: github.ref == 'refs/heads/main' || github.ref == 'refs/heads/feat/wake-kit'
     runs-on: ubuntu-latest
     timeout-minutes: 45
     permissions:
