@@ -1,13 +1,16 @@
 'use no memo'; // react-compiler: the drawer's height is a Reanimated shared value
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { ScrollView, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
   runOnJS,
+  scrollTo,
+  useAnimatedRef,
   useAnimatedStyle,
   useDerivedValue,
+  useScrollViewOffset,
   useSharedValue,
   withSpring,
   withTiming,
@@ -20,7 +23,6 @@ import {
   allowedDetents,
   clampDetent,
   detentHeights,
-  drawerChrome,
   GRIP_HEIGHT,
   pickDetent,
   TAB_BAR_HEIGHT,
@@ -105,8 +107,8 @@ interface MapDrawerProps {
  * The list only scrolls at the drawer's top detent. Below that, a drag on the body is the
  * drawer's — which is what makes "scroll up on the roster" grow it to full screen instead of
  * scrolling three rows inside a letterbox. At the top detent it is the other way round: the body
- * is a list, and a drag is only the drawer's once the list has run out of anywhere to go. That is
- * what the grip is for.
+ * is a list, and a drag is the drawer's only while the list is at its top and the finger is
+ * pulling down — the same division a system sheet makes over a scroll view.
  */
 export function MapDrawer({
   children,
@@ -137,6 +139,11 @@ export function MapDrawer({
   const nativeScroll = useMemo(() => Gesture.Native(), []);
   const height = useSharedValue(0);
   const startHeight = useSharedValue(0);
+  // The list's offset, read on the UI thread: the pan below divides each frame of a drag between
+  // the list and the drawer by it, and a copy that crossed to JS and back was a frame or two late.
+  const listRef = useAnimatedRef<Animated.ScrollView>();
+  const scrollY = useScrollViewOffset(listRef);
+  const lastTranslation = useSharedValue(0);
   const gestureActive = useSharedValue(false);
 
   const detents = useMemo(() => allowedDetents(maxDetent, minDetent), [maxDetent, minDetent]);
@@ -156,7 +163,6 @@ export function MapDrawer({
   // The tab row is flush with the drawer's bottom edge at rest — the clearance is the margin
   // underneath it now, which is outside the drawer and so costs the body nothing.
   const tabChrome = tabBarHeight;
-  const bodyChrome = drawerChrome(gripSpace, tabChrome);
   const heights = useMemo(
     () =>
       detentHeights({
@@ -185,20 +191,21 @@ export function MapDrawer({
   const effective = clampDetent(detent, detents);
   const resolved = heights[effective];
   /**
-   * Whether the body is a list to be read rather than a summary to be glanced at, and whether that
-   * list has anywhere to scroll where the drawer is now.
+   * Whether the body is a list to be read rather than a summary to be glanced at: the drawer is
+   * resting at its top stop, so there is nowhere further for a drag to take it.
    *
-   * Both are asked of the RESTING geometry: `peekBody` is the body's own measured height and
-   * `resolved - bodyChrome` is the frame that detent gives it. Deliberately not the live layout —
-   * a height that is mid-spring is briefly shorter than its destination, and asking the ScrollView
-   * itself would hand a body with nothing to scroll a third of a point of slack on the way past.
-   * That is the whole of the ME panel's remaining bounce: content 118, frame 117.6666, iOS bounce
-   * turning a rounding error into a pull that springs back under your finger.
+   * This used to be paired with a second question, whether the list had anywhere to scroll, asked
+   * of `peekBody` against the frame the detent gives the body, and the ScrollView was switched off
+   * when the answer was no. The frame was wrong at `full`: a docked sheet gives the bottom inset
+   * back to the tab row as padding, so the body's real frame is that much shorter. On an iPhone
+   * that is 34pt, and a roster overflowing by less than that (nine friends on a 6.3" screen) was
+   * clipped under the tab bar with scrolling off: it could be dragged smaller and never read to the
+   * end. The ScrollView now decides for itself. It does not bounce, so a body that fits does not
+   * move, and nothing here depends on a measurement that can be a gesture out of date.
    */
   // `collapsed` is a one-line summary even when it is the only stop: a body pinned there is far
   // taller than the row it shows, and treating it as a list would let that clipped readout scroll.
   const bodyIsList = effective === topDetent && effective !== 'collapsed';
-  const listScrolls = peekBody > resolved - bodyChrome + 1;
 
   /**
    * Where the drawer stands between `collapsed` and `peek`, frame by frame, for the body to morph
@@ -253,18 +260,14 @@ export function MapDrawer({
     const lo = heights[detents[0]];
     const hi = heights[topDetent];
     // At the top detent the body is a list rather than a summary, so the two gestures overlap and
-    // have to be divided. A drag belongs to whichever thing can actually move in that direction:
-    // upward is always the list's, and downward is too whenever the list still has somewhere to
-    // scroll. Pulling a scrollable list down used to resize the drawer instead, which shrank the
-    // ScrollView out from under the finger reading it — the list overscrolled, its content reflowed
-    // at the new height, and a friend's pane swapped to its shorter summary mid-drag. The grip is
-    // the drawer's handle; a body with nothing left to scroll is the only one that doubles as one.
+    // have to be divided, frame by frame, the way a system sheet divides them. Upward is always the
+    // list's. Downward is the list's while it has somewhere to scroll back to, and the drawer's
+    // once it is at its top: pulling a list down past its first row shrinks the sheet. The list
+    // does not bounce, so it stands still while the drawer takes those frames.
     //
-    // This used to consult the live scroll offset instead, so that a list dragged back to its top
-    // handed the rest of the drag to the drawer. Two things were wrong with that: the drawer took
-    // over carrying the WHOLE translation since touch-down, so it jumped by however far the list
-    // had already been scrolled, and the offset arrived from the JS thread a frame or two late. It
-    // is no longer consulted at all, which is why the list's offset is no longer tracked.
+    // The drawer moves by each frame's DELTA, never by the translation since touch-down. An
+    // earlier version handed over the whole translation when the list reached its top, and the
+    // drawer jumped by however far the list had already been scrolled.
     const makePan = (fromGrip: boolean) =>
       Gesture.Pan()
         // A drawer with one detent, or one whose stops have collapsed onto each other, has nowhere
@@ -277,9 +280,22 @@ export function MapDrawer({
         .onStart(() => {
           gestureActive.value = true;
           startHeight.value = height.value;
+          lastTranslation.value = 0;
         })
         .onUpdate((event) => {
-          if (!fromGrip && bodyIsList && (listScrolls || event.translationY <= 0)) return;
+          if (!fromGrip && bodyIsList) {
+            const delta = event.translationY - lastTranslation.value;
+            lastTranslation.value = event.translationY;
+            const displaced = height.value < hi - 0.5;
+            // Resting at the top with the list scrolled, or with the finger going up: the list's.
+            if (!displaced && (delta <= 0 || scrollY.value > 1)) return;
+            // The drawer has this drag until it is back at the top. Hold the list at its first
+            // row meanwhile, or an upward frame would scroll it as well as raise the drawer.
+            if (scrollY.value > 0) scrollTo(listRef, 0, 0, false);
+            const next = Math.min(hi, height.value - delta);
+            height.value = next < lo ? lo - (lo - next) * 0.35 : next;
+            return;
+          }
           const next = startHeight.value - event.translationY;
           // Rubber-band past both ends rather than hard-stopping: a drawer that simply refuses to
           // move reads as a frozen app, and the resistance says "this is as far as it goes".
@@ -287,7 +303,8 @@ export function MapDrawer({
             next < lo ? lo - (lo - next) * 0.35 : next > hi ? hi + (next - hi) * 0.18 : next;
         })
         .onEnd((event) => {
-          if (!fromGrip && bodyIsList && (listScrolls || event.translationY <= 0)) return;
+          // A drag the list kept for itself never moved the drawer, and settles nothing.
+          if (!fromGrip && bodyIsList && height.value >= hi - 0.5) return;
           const next = pickDetent(
             height.value,
             event.velocityY,
@@ -301,11 +318,13 @@ export function MapDrawer({
         .onFinalize(() => {
           gestureActive.value = false;
         });
+    // `listRef` is an animated ref handed to `scrollTo` inside a worklet, never read in render.
+    // eslint-disable-next-line react-hooks/refs
     return { grip: makePan(true), body: makePan(false) };
     // Shared values (`height`, `startHeight`) are stable refs and are deliberately not listed: the
     // real inputs are the detents and the resolved heights.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [bodyIsList, commitDetent, detents, heights, listScrolls, nativeScroll, topDetent]);
+  }, [bodyIsList, commitDetent, detents, heights, nativeScroll, topDetent]);
 
   const dockStyle = useAnimatedStyle(() => {
     const dock =
@@ -419,18 +438,15 @@ export function MapDrawer({
         <GestureDetector gesture={pans.body}>
           <View style={styles.body}>
             <GestureDetector gesture={nativeScroll}>
-              <ScrollView
-                // iOS bounces a ScrollView vertically even when its content fits, which made the
-                // ME panel — a body that always fits its own detent — feel like a list that had
-                // somewhere to go and then sprang back. Bounce only when there is genuinely more
-                // body than drawer, which is the case this ScrollView actually exists for.
-                alwaysBounceVertical={false}
-                // A body that fits the detent it is in cannot scroll, rather than scrolling by
-                // whatever the pixel grid happens to leave over. The heights are derived from the
-                // body's own measurement, so at rest that slack is a rounding error — but a
-                // ScrollView will still let you pull on a third of a point and bounce it back,
-                // which is a panel twitching for a reason nobody can see.
-                scrollEnabled={bodyIsList && listScrolls}
+              <Animated.ScrollView
+                ref={listRef}
+                // No bounce at either end. A body that fits its detent (the ME panel always does)
+                // then cannot move at all, where iOS would let it be pulled and spring back; and a
+                // list pulled down at its first row stands still while the drawer shrinks, rather
+                // than overscrolling under the same finger.
+                bounces={false}
+                overScrollMode="never"
+                scrollEnabled={bodyIsList}
                 onScrollBeginDrag={onScrollBeginDrag}
                 onScrollEndDrag={onScrollEndDrag}
                 showsVerticalScrollIndicator={false}
@@ -443,7 +459,7 @@ export function MapDrawer({
                     {children}
                   </DrawerProgressContext.Provider>
                 </View>
-              </ScrollView>
+              </Animated.ScrollView>
             </GestureDetector>
           </View>
         </GestureDetector>
