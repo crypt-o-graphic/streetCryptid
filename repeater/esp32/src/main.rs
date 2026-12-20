@@ -61,6 +61,8 @@ type StartArgs = (SecretKey, Option<String>, Option<String>);
 const MOUNT: &str = "/data";
 const STATE_DIR: &str = "/data/repeater";
 const NVS_NAMESPACE: &str = "sc";
+/// The NVS partition, for [`factory_reset`] (it can be taken only once, in `main`).
+static NVS_PART: std::sync::OnceLock<EspDefaultNvsPartition> = std::sync::OnceLock::new();
 /// The runtime thread's stack, in PSRAM. iroh's handshake futures are deep and every one of them
 /// is polled on this thread: 125 KiB was measured in use under a phone's sync, with the top-level
 /// future already boxed (held inline by `block_on` it took 87 KiB before the node was even up).
@@ -77,6 +79,16 @@ const ADMIT_MIN_FREE: usize = 1536 * 1024;
 const ADMIT_MIN_BLOCK: usize = 128 * 1024;
 /// Connections held at once, both ways.
 const MAX_CONNECTIONS: usize = 48;
+/// Below this much free PSRAM, or past [`REAP_ABOVE`] connections, quiet connections are closed
+/// (`short_of_room`, `StashNode::set_reaper`) before admission has to start refusing new ones
+/// ([`ADMIT_MIN_FREE_INCOMING`] is below it). A connection costs ~80 KiB here: on 2026-12-15
+/// thirty-four peers held theirs open all night (iroh's pings keep a connection alive whether or
+/// not it is used), PSRAM sat near 1 MiB, and ~1000 connections were refused, the owner's phone's
+/// among them.
+const REAP_BELOW_FREE: usize = 3 * 1024 * 1024;
+const REAP_ABOVE: usize = 24;
+/// How long a connection must have carried no stream data to be closed for room.
+const REAP_IDLE: Duration = Duration::from_secs(45);
 /// New incoming handshakes per second, and the burst allowed above it. A handshake is ~100 ms of
 /// this core's crypto (X25519 31 ms twice, Ed25519 17 + 25 ms); past the rate the runtime
 /// fell seconds behind, peers abandoned handshakes half done and retried, and each abandoned
@@ -144,6 +156,7 @@ fn start() -> Result<()> {
     let peripherals = Peripherals::take()?;
     let sysloop = EspSystemEventLoop::take()?;
     let nvs_part = EspDefaultNvsPartition::take()?;
+    let _ = NVS_PART.set(nvs_part.clone());
     let mut nvs = EspNvs::new(nvs_part.clone(), NVS_NAMESPACE, true)?;
 
     let mut wifi = BlockingWifi::wrap(
@@ -169,6 +182,7 @@ fn start() -> Result<()> {
         nvs_get(&nvs, "button")
             .and_then(|pin| pin.parse().ok())
             .unwrap_or(setup::SETUP_BUTTON_GPIO),
+        factory_reset,
     )?;
     let board = Arc::new(BoardInfo {
         endpoint_id: *secret.public().as_bytes(),
@@ -338,6 +352,12 @@ impl setup::Board for BoardInfo {
         if repeater.is_claimed() {
             return ClaimState::Claimed;
         }
+        // Not before it has a home relay: the phone dials the moment it has the link, and a node
+        // only just up named no relay in its ticket and was not yet published to address
+        // lookup, so that dial could only time out, and the claim with it.
+        if node.endpoint().addr().relay_urls().next().is_none() {
+            return ClaimState::Starting;
+        }
         match repeater.claim_secret() {
             Some(secret) => ClaimState::Unclaimed {
                 url: streetcryptid_repeater::wire::claim_url(&node.node_ticket(), &secret),
@@ -437,6 +457,7 @@ async fn run(secret: SecretKey, name: Option<String>, collector: Option<String>)
     report_heap("before node");
     StashNode::set_dns_resolver(dns::resolver());
     StashNode::set_admission(admit);
+    StashNode::set_reaper(short_of_room, REAP_IDLE);
     StashNode::set_crypto_provider(hwcrypto::provider());
     StashNode::set_ca_tls_config(tls_cache::ca_tls_config());
     tokio::spawn(async {
@@ -641,7 +662,9 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                  name <name>    the name friends' apps show (40 characters at most)\n\
                  name           clear the name\n\
                  wifi           forget the Wi-Fi network and reboot into setup\n\
-                 setup          reboot into Bluetooth setup, keeping the network (as the button)\n\
+                 setup          reboot into Bluetooth setup, keeping the network and owner\n\
+                 reset          forget the owner, everyone carried, the name and the network, and\n\
+                                reboot into setup (as holding the button); keeps the identity\n\
                  update         firmware version and updates; `update on|off|now`\n\
                  button         which GPIO is the setup button; `button <gpio>|off|default` (reboots)\n\
                  release        forget the owner and everyone carried; prints a new claim link\n\
@@ -714,6 +737,7 @@ fn console_loop(nvs: EspNvs<NvsDefault>, lines: std::sync::mpsc::Receiver<String
                 std::thread::sleep(Duration::from_millis(200));
                 unsafe { sys::esp_restart() };
             }
+            "reset" => factory_reset(),
             "setup" => {
                 println!("Rebooting into Bluetooth setup.");
                 std::thread::sleep(Duration::from_millis(200));
@@ -944,6 +968,18 @@ fn status() {
                 repeater.name().unwrap_or_else(|| "(none)".into()),
                 repeater.is_claimed(),
             );
+            // Which protocols hold the open connections, and how long the quietest have been.
+            let quiet = StashNode::connection_quiet_times();
+            let mut by_alpn: std::collections::BTreeMap<String, (usize, u64)> = Default::default();
+            for (alpn, q) in &quiet {
+                let e = by_alpn.entry(alpn.clone()).or_default();
+                e.0 += 1;
+                e.1 = e.1.max(q.as_secs());
+            }
+            println!("conns    {} open", quiet.len());
+            for (alpn, (n, longest)) in by_alpn {
+                println!("         {n:>3} {alpn} (quiet up to {longest}s)");
+            }
         }
         None => println!("The repeater is still starting."),
     }
@@ -1194,6 +1230,54 @@ fn load_secret_key(dir: &Path) -> Result<SecretKey> {
     }
 }
 
+/// Reset the board, as holding its setup button does: forget its owner (the roster), everyone it
+/// carried, its name and its Wi-Fi network, then reboot into setup. It keeps its identity
+/// (`secret.key`), and that is how the reset reaches the owner: the next time their phone dials
+/// this machine it answers as belonging to nobody, and the phone takes it off the roster, which
+/// tells their friends and the roster's other machines (the app's `repeater::forget_reset`).
+///
+/// The roster goes from disk, not through the running node, so a node that is wedged or still
+/// starting cannot stop a reset; the node releases every namespace it carried at its next start,
+/// as an unclaimed repeater does.
+///
+/// The forgetting runs on a thread of its own with an internal-RAM stack: writing flash turns the
+/// cache off, and with it PSRAM, so a caller on a PSRAM stack (the button's thread) would trip
+/// `esp_task_stack_is_sane_cache_disabled` and crash with nothing forgotten.
+fn factory_reset() -> ! {
+    pthread_cfg(c"reset", false);
+    let forgot = std::thread::Builder::new()
+        .name("reset".into())
+        .stack_size(8 * 1024)
+        .spawn(forget_everything)
+        .map(|t| t.join().is_ok())
+        .unwrap_or(false);
+    if !forgot {
+        println!("Reset: could not run; restarting into setup without it.");
+    }
+    setup::reboot_into_setup()
+}
+
+/// [`factory_reset`]'s flash writes.
+fn forget_everything() {
+    match trail_stash::repeater::Repeater::release_offline(Path::new(STATE_DIR)) {
+        Ok(true) => println!("Reset: forgot the owner."),
+        Ok(false) => {}
+        Err(e) => println!("Reset: could not forget the owner ({e:#})."),
+    }
+    match NVS_PART
+        .get()
+        .and_then(|part| EspNvs::new(part.clone(), NVS_NAMESPACE, true).ok())
+    {
+        Some(nvs) => {
+            for key in ["ssid", "pass", "name"] {
+                let _ = nvs.remove(key);
+            }
+            println!("Reset: forgot the name and the Wi-Fi network.");
+        }
+        None => println!("Reset: could not open settings to forget the network."),
+    }
+}
+
 fn nvs_get(nvs: &EspNvs<NvsDefault>, key: &str) -> Option<String> {
     let mut buf = [0u8; 128];
     nvs.get_str(key, &mut buf)
@@ -1224,6 +1308,13 @@ fn admit(at: ConnAdmission, live: usize) -> bool {
         REFUSED.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
     }
     ok
+}
+
+/// Whether the node should close a quiet connection to make room: see [`REAP_BELOW_FREE`].
+fn short_of_room(live: usize) -> bool {
+    let free =
+        unsafe { sys::heap_caps_get_free_size(sys::MALLOC_CAP_SPIRAM | sys::MALLOC_CAP_8BIT) };
+    live > 0 && (free < REAP_BELOW_FREE || live > REAP_ABOVE)
 }
 
 /// The handshake token bucket (`HANDSHAKES_PER_SEC`, `HANDSHAKE_BURST`).

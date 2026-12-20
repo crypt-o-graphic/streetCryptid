@@ -64,7 +64,7 @@
       })
       .then(function (manifest) {
         var version = panel.querySelector('.flash-version');
-        version.textContent = 'Firmware ' + manifest.version + ', the newest release.';
+        version.textContent = 'firmware ' + manifest.version;
         version.hidden = false;
         loadInstaller();
         panel.querySelector('.flash-install').hidden = false;

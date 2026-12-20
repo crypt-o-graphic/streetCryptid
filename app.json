@@ -72,6 +72,11 @@
               "scheme": "https",
               "host": "streetcrypt.id",
               "path": "/repeater/claim"
+            },
+            {
+              "scheme": "https",
+              "host": "streetcrypt.id",
+              "path": "/repeater/setup"
             }
           ]
         }
