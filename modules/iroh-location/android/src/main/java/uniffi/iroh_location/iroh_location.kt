@@ -723,6 +723,8 @@ external fun uniffi_iroh_location_checksum_func_mesh_open_fix(
 ): Int
 external fun uniffi_iroh_location_checksum_func_mesh_seal_fix(
 ): Int
+external fun uniffi_iroh_location_checksum_func_set_wake_kit_dir(
+): Int
 external fun uniffi_iroh_location_checksum_func_record_friend_pull(
 ): Int
 external fun uniffi_iroh_location_checksum_func_node_host(
@@ -746,6 +748,10 @@ external fun uniffi_iroh_location_checksum_func_flush_telemetry(
 external fun uniffi_iroh_location_checksum_func_push_telemetry_now(
 ): Int
 external fun uniffi_iroh_location_checksum_func_set_telemetry_spool_dir(
+): Int
+external fun uniffi_iroh_location_checksum_func_record_wake_extension(
+): Int
+external fun uniffi_iroh_location_checksum_func_wake_publish(
 ): Int
 external fun uniffi_iroh_location_checksum_method_devicesecrets_identity_secret(
 ): Int
@@ -776,6 +782,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_current_seq(
 external fun uniffi_iroh_location_checksum_method_locationnode_data_mode(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_delivery_config(
+): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_discard_wake_kit(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_doc_ticket(
 ): Int
@@ -874,6 +882,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_recv_public(
 external fun uniffi_iroh_location_checksum_method_locationnode_recv_secret(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_refresh_repeater_names(
+): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_refresh_wake_kit(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_remove_repeater(
 ): Int
@@ -1055,6 +1065,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_data_mode(`ptr`: Long,u
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_method_locationnode_delivery_config(`ptr`: Long,
 ): Long
+external fun uniffi_iroh_location_fn_method_locationnode_discard_wake_kit(`ptr`: Long,
+): Long
 external fun uniffi_iroh_location_fn_method_locationnode_doc_ticket(`ptr`: Long,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_endpoint_id(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1152,6 +1164,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_recv_public(`ptr`: Long
 external fun uniffi_iroh_location_fn_method_locationnode_recv_secret(`ptr`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_method_locationnode_refresh_repeater_names(`ptr`: Long,
+): Long
+external fun uniffi_iroh_location_fn_method_locationnode_refresh_wake_kit(`ptr`: Long,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_remove_repeater(`ptr`: Long,`rosterId`: RustBuffer.ByValue,`repeaterId`: RustBuffer.ByValue,
 ): Long
@@ -1309,6 +1323,8 @@ external fun uniffi_iroh_location_fn_func_mesh_open_fix(`recvSecret`: RustBuffer
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_mesh_seal_fix(`identitySecret`: RustBuffer.ByValue,`recvSecret`: RustBuffer.ByValue,`authorEndpointId`: RustBuffer.ByValue,`seq`: Long,`meshEpoch`: Int,`fix`: RustBuffer.ByValue,`recipients`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_func_set_wake_kit_dir(`dir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 external fun uniffi_iroh_location_fn_func_record_friend_pull(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 external fun uniffi_iroh_location_fn_func_node_host(uniffi_out_err: UniffiRustCallStatus, 
@@ -1333,6 +1349,10 @@ external fun uniffi_iroh_location_fn_func_push_telemetry_now(
 ): Long
 external fun uniffi_iroh_location_fn_func_set_telemetry_spool_dir(`dir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+external fun uniffi_iroh_location_fn_func_record_wake_extension(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
+external fun uniffi_iroh_location_fn_func_wake_publish(`kitDir`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`fix`: RustBuffer.ByValue,`lowBattery`: Byte,`budgetMs`: Long,
+): Long
 external fun ffi_iroh_location_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 external fun ffi_iroh_location_rustbuffer_from_bytes(`bytes`: ForeignBytes.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1497,6 +1517,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_func_mesh_seal_fix() != 60001) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iroh_location_checksum_func_set_wake_kit_dir() != 45745) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iroh_location_checksum_func_record_friend_pull() != 38676) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1531,6 +1554,12 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_set_telemetry_spool_dir() != 28941) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_record_wake_extension() != 47605) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_devicesecrets_identity_secret() != 9294) {
@@ -1576,6 +1605,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_delivery_config() != 3587) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_discard_wake_kit() != 45087) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_doc_ticket() != 34643) {
@@ -1723,6 +1755,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_refresh_repeater_names() != 65088) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_refresh_wake_kit() != 44591) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_remove_repeater() != 54199) {
@@ -2967,6 +3002,11 @@ public interface LocationNodeInterface {
     suspend fun `deliveryConfig`(): DeliveryConfig
     
     /**
+     * Delete the wake kit: sharing was turned off, or the wake setting was.
+     */
+    suspend fun `discardWakeKit`()
+    
+    /**
      * A shareable docs **read-ticket** granting replication of our trail namespace (the
      * swarm-join half of a grant). Goes in the contact card.
      */
@@ -3319,6 +3359,15 @@ public interface LocationNodeInterface {
      * is looking at. Resolves how many were re-listed under a new name.
      */
     suspend fun `refreshRepeaterNames`(): kotlin.UInt
+    
+    /**
+     * Make sure a usable wake kit is on disk, minting one when there is none, when it is more
+     * than half spent, or when it is past half its life (`wake_kit.rs`).
+     *
+     * The platform calls this when a wake's work is done, every time: a publish deletes the
+     * kit, so "is there one" is the whole question, and asking costs two file reads.
+     */
+    suspend fun `refreshWakeKit`(): WakeKitStatus
     
     /**
      * Take a machine out of the roster this phone owns. It is told too, so it stops serving it.
@@ -4063,6 +4112,31 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
         { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeDeliveryConfig.lift(it) },
+        // Error FFI converter
+        LocationException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Delete the wake kit: sharing was turned off, or the wake setting was.
+     */
+    @Throws(LocationException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `discardWakeKit`() {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_discard_wake_kit(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_void(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_void(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_void(future) },
+        // lift function
+        { Unit },
+        
         // Error FFI converter
         LocationException.ErrorHandler,
     )
@@ -5307,6 +5381,34 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
         { future -> UniffiLib.ffi_iroh_location_rust_future_free_u32(future) },
         // lift function
         { FfiConverterUInt.lift(it) },
+        // Error FFI converter
+        LocationException.ErrorHandler,
+    )
+    }
+
+    
+    /**
+     * Make sure a usable wake kit is on disk, minting one when there is none, when it is more
+     * than half spent, or when it is past half its life (`wake_kit.rs`).
+     *
+     * The platform calls this when a wake's work is done, every time: a publish deletes the
+     * kit, so "is there one" is the whole question, and asking costs two file reads.
+     */
+    @Throws(LocationException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `refreshWakeKit`() : WakeKitStatus {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_refresh_wake_kit(
+                uniffiHandle,
+                
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWakeKitStatus.lift(it) },
         // Error FFI converter
         LocationException.ErrorHandler,
     )
@@ -11341,6 +11443,383 @@ public object FfiConverterTypeTransportDiagnostics: FfiConverterRustBuffer<Trans
 
 
 /**
+ * What the extension itself saw of one wake, start to finish: the half of the story the publish
+ * cannot know. One `wake.extension` span per wake, recorded last.
+ */
+data class WakeExtensionEvent (
+    /**
+     * How the wake ended: the publish's `outcome`, or `not_authorized`, `locked` (before the
+     * first unlock: the kit and the keys cannot be read), `no_identity`, `disabled`,
+     * `terminated` (iOS called `serviceExtensionWillTerminate` first).
+     */
+    var `outcome`: kotlin.String
+    , 
+    /**
+     * `fresh` | `timeout` | `error` | `denied` | `skipped`.
+     */
+    var `fix`: kotlin.String
+    , 
+    /**
+     * How long Core Location took to answer.
+     */
+    var `fixWaitMs`: kotlin.ULong
+    , 
+    var `fixAccuracyM`: kotlin.Double?
+    , 
+    /**
+     * How old the position was when it arrived.
+     */
+    var `fixAgeMs`: kotlin.ULong?
+    , 
+    /**
+     * `always` | `when_in_use` | `denied` | `restricted` | `not_determined`.
+     */
+    var `authorization`: kotlin.String
+    , 
+    var `precise`: kotlin.Boolean?
+    , 
+    /**
+     * What the publish was given to work with.
+     */
+    var `budgetMs`: kotlin.ULong
+    , 
+    /**
+     * The whole wake, from `didReceiveLocationPushPayload` to its completion handler.
+     */
+    var `wallMs`: kotlin.ULong
+    , 
+    /**
+     * CPU this process used during the wake.
+     */
+    var `cpuMs`: kotlin.ULong?
+    , 
+    /**
+     * `task_vm_info.phys_footprint` at the end: what the extension's memory limit is judged by.
+     */
+    var `footprintBytes`: kotlin.ULong?
+    , 
+    var `footprintPeakBytes`: kotlin.ULong?
+    , 
+    /**
+     * `os_proc_available_memory()` at the end: how far from the limit.
+     */
+    var `availableBytes`: kotlin.ULong?
+    , 
+    var `lowPower`: kotlin.Boolean?
+    , 
+    var `batteryPct`: kotlin.UInt?
+    , 
+    /**
+     * Wakes this process has served since it started: above 1 means iOS reused the process.
+     */
+    var `wakesInProcess`: kotlin.UInt
+    , 
+    /**
+     * Seconds since the wake before this one, across processes. `None` on the first.
+     */
+    var `sinceLastWakeS`: kotlin.ULong?
+    , 
+    /**
+     * Wakes that began and never recorded an ending, counted since the last one that did.
+     */
+    var `unfinishedBefore`: kotlin.UInt
+    , 
+    /**
+     * The extension's bundle version, which after an app update can lag the app's.
+     */
+    var `build`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWakeExtensionEvent: FfiConverterRustBuffer<WakeExtensionEvent> {
+    override fun read(buf: ByteBuffer): WakeExtensionEvent {
+        return WakeExtensionEvent(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterOptionalBoolean.read(buf),
+            FfiConverterOptionalUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WakeExtensionEvent) = (
+            FfiConverterString.allocationSize(value.`outcome`) +
+            FfiConverterString.allocationSize(value.`fix`) +
+            FfiConverterULong.allocationSize(value.`fixWaitMs`) +
+            FfiConverterOptionalDouble.allocationSize(value.`fixAccuracyM`) +
+            FfiConverterOptionalULong.allocationSize(value.`fixAgeMs`) +
+            FfiConverterString.allocationSize(value.`authorization`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`precise`) +
+            FfiConverterULong.allocationSize(value.`budgetMs`) +
+            FfiConverterULong.allocationSize(value.`wallMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`cpuMs`) +
+            FfiConverterOptionalULong.allocationSize(value.`footprintBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`footprintPeakBytes`) +
+            FfiConverterOptionalULong.allocationSize(value.`availableBytes`) +
+            FfiConverterOptionalBoolean.allocationSize(value.`lowPower`) +
+            FfiConverterOptionalUInt.allocationSize(value.`batteryPct`) +
+            FfiConverterUInt.allocationSize(value.`wakesInProcess`) +
+            FfiConverterOptionalULong.allocationSize(value.`sinceLastWakeS`) +
+            FfiConverterUInt.allocationSize(value.`unfinishedBefore`) +
+            FfiConverterOptionalString.allocationSize(value.`build`)
+    )
+
+    override fun write(value: WakeExtensionEvent, buf: ByteBuffer) {
+            FfiConverterString.write(value.`outcome`, buf)
+            FfiConverterString.write(value.`fix`, buf)
+            FfiConverterULong.write(value.`fixWaitMs`, buf)
+            FfiConverterOptionalDouble.write(value.`fixAccuracyM`, buf)
+            FfiConverterOptionalULong.write(value.`fixAgeMs`, buf)
+            FfiConverterString.write(value.`authorization`, buf)
+            FfiConverterOptionalBoolean.write(value.`precise`, buf)
+            FfiConverterULong.write(value.`budgetMs`, buf)
+            FfiConverterULong.write(value.`wallMs`, buf)
+            FfiConverterOptionalULong.write(value.`cpuMs`, buf)
+            FfiConverterOptionalULong.write(value.`footprintBytes`, buf)
+            FfiConverterOptionalULong.write(value.`footprintPeakBytes`, buf)
+            FfiConverterOptionalULong.write(value.`availableBytes`, buf)
+            FfiConverterOptionalBoolean.write(value.`lowPower`, buf)
+            FfiConverterOptionalUInt.write(value.`batteryPct`, buf)
+            FfiConverterUInt.write(value.`wakesInProcess`, buf)
+            FfiConverterOptionalULong.write(value.`sinceLastWakeS`, buf)
+            FfiConverterUInt.write(value.`unfinishedBefore`, buf)
+            FfiConverterOptionalString.write(value.`build`, buf)
+    }
+}
+
+
+
+/**
+ * What [`LocationNode::refresh_wake_kit`] left on disk.
+ */
+data class WakeKitStatus (
+    /**
+     * Whether this call minted a kit, or found one good enough to keep.
+     */
+    var `minted`: kotlin.Boolean
+    , 
+    /**
+     * Tickets available. Zero after a mint means nobody could be wrapped for.
+     */
+    var `tickets`: kotlin.UInt
+    , 
+    /**
+     * Friends in each ticket (only known for a kit this call minted).
+     */
+    var `recipients`: kotlin.UInt
+    , 
+    /**
+     * Friends left out of a kit this call minted.
+     */
+    var `dropped`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWakeKitStatus: FfiConverterRustBuffer<WakeKitStatus> {
+    override fun read(buf: ByteBuffer): WakeKitStatus {
+        return WakeKitStatus(
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WakeKitStatus) = (
+            FfiConverterBoolean.allocationSize(value.`minted`) +
+            FfiConverterUInt.allocationSize(value.`tickets`) +
+            FfiConverterUInt.allocationSize(value.`recipients`) +
+            FfiConverterUInt.allocationSize(value.`dropped`)
+    )
+
+    override fun write(value: WakeKitStatus, buf: ByteBuffer) {
+            FfiConverterBoolean.write(value.`minted`, buf)
+            FfiConverterUInt.write(value.`tickets`, buf)
+            FfiConverterUInt.write(value.`recipients`, buf)
+            FfiConverterUInt.write(value.`dropped`, buf)
+    }
+}
+
+
+
+/**
+ * What one wake did. Every field is meant to be read on a dashboard, by someone who cannot ask
+ * the phone.
+ */
+data class WakeReport (
+    /**
+     * `published` (a carrier holds the envelope and its bytes) | `unsent` (sealed, and nobody
+     * took it: see `iroh`) |
+     * `stale_kit` (the app published while this wake ran) | `no_kit` | `kit_expired` |
+     * `kit_used_up` | `all_lapsed` | `kit_unreadable` | `no_position` | `seal_failed`.
+     */
+    var `outcome`: kotlin.String
+    , 
+    /**
+     * The envelope's `seq`, once a ticket was taken.
+     */
+    var `seq`: kotlin.ULong?
+    , 
+    /**
+     * Friends the envelope was sealed for.
+     */
+    var `recipients`: kotlin.UInt
+    , 
+    /**
+     * Tickets left in the kit after this wake.
+     */
+    var `ticketsLeft`: kotlin.UInt
+    , 
+    /**
+     * How long ago the app minted the kit: how long the app has been silent.
+     */
+    var `kitAgeMs`: kotlin.ULong
+    , 
+    /**
+     * Whether the position was measured on this wake, or is the app's last one sent again.
+     */
+    var `freshFix`: kotlin.Boolean
+    , 
+    /**
+     * `FIX_STATE_*` as stamped on the envelope.
+     */
+    var `fixState`: kotlin.UByte?
+    , 
+    /**
+     * `pushed` | `none` (our trail has no carrier: no stash and no repeater) | `skipped` (no
+     * time left) | `bind_failed` | `failed`.
+     */
+    var `iroh`: kotlin.String
+    , 
+    var `irohPeers`: kotlin.UInt
+    , 
+    /**
+     * Peers that finished a reconciliation: they hold the entry's record.
+     */
+    var `irohFinished`: kotlin.UInt
+    , 
+    /**
+     * Of those, how many then fetched its bytes from us before the wake ended. Only these can
+     * serve it.
+     */
+    var `irohFetched`: kotlin.UInt
+    , 
+    var `irohMs`: kotlin.ULong
+    , 
+    /**
+     * The whole call, kit read to last byte.
+     */
+    var `totalMs`: kotlin.ULong
+    , 
+    /**
+     * The first error met, shortened. Never a key, a token or a position.
+     */
+    var `error`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWakeReport: FfiConverterRustBuffer<WakeReport> {
+    override fun read(buf: ByteBuffer): WakeReport {
+        return WakeReport(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalULong.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WakeReport) = (
+            FfiConverterString.allocationSize(value.`outcome`) +
+            FfiConverterOptionalULong.allocationSize(value.`seq`) +
+            FfiConverterUInt.allocationSize(value.`recipients`) +
+            FfiConverterUInt.allocationSize(value.`ticketsLeft`) +
+            FfiConverterULong.allocationSize(value.`kitAgeMs`) +
+            FfiConverterBoolean.allocationSize(value.`freshFix`) +
+            FfiConverterOptionalUByte.allocationSize(value.`fixState`) +
+            FfiConverterString.allocationSize(value.`iroh`) +
+            FfiConverterUInt.allocationSize(value.`irohPeers`) +
+            FfiConverterUInt.allocationSize(value.`irohFinished`) +
+            FfiConverterUInt.allocationSize(value.`irohFetched`) +
+            FfiConverterULong.allocationSize(value.`irohMs`) +
+            FfiConverterULong.allocationSize(value.`totalMs`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: WakeReport, buf: ByteBuffer) {
+            FfiConverterString.write(value.`outcome`, buf)
+            FfiConverterOptionalULong.write(value.`seq`, buf)
+            FfiConverterUInt.write(value.`recipients`, buf)
+            FfiConverterUInt.write(value.`ticketsLeft`, buf)
+            FfiConverterULong.write(value.`kitAgeMs`, buf)
+            FfiConverterBoolean.write(value.`freshFix`, buf)
+            FfiConverterOptionalUByte.write(value.`fixState`, buf)
+            FfiConverterString.write(value.`iroh`, buf)
+            FfiConverterUInt.write(value.`irohPeers`, buf)
+            FfiConverterUInt.write(value.`irohFinished`, buf)
+            FfiConverterUInt.write(value.`irohFetched`, buf)
+            FfiConverterULong.write(value.`irohMs`, buf)
+            FfiConverterULong.write(value.`totalMs`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
+/**
  * How much mobile data the node may spend reaching friends' phones directly. The stash and the
  * repeaters are always reachable and always allowed; this decides the rest.
  */
@@ -11675,13 +12154,7 @@ enum class LocationRuntimeKind {
      * `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
      * refresh that ran, one that never ran and one that was never accepted looked the same.
      */
-    REFRESH,
-    /**
-     * A silent push from the wake service (`PushWake`). One per push iOS delivered, at its end:
-     * `reason` is `completed`, `deadline` (our own 25 s bound) or `skipped`, and `detail` has
-     * `ran_ms`, the fetched position's `accuracy_m` (or `fix=none`), and `why` for a skip.
-     */
-    PUSH;
+    REFRESH;
 
     
 
@@ -13805,6 +14278,20 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
     
 
         /**
+         * Name the directory the wake kit is kept in, for every node in this process. iOS passes a
+         * directory in the App Group container, which is the only place the Location Push Service
+         * Extension can read; an empty string goes back to the node's own state directory.
+         */ fun `setWakeKitDir`(`dir`: kotlin.String)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_set_wake_kit_dir(
+    
+        FfiConverterString.lower(`dir`),_status)
+}
+    
+    
+
+        /**
          * Record one pull as a `friend.pull` span. Synchronous and cheap, like `record_location_runtime`;
          * safe to call from an expiration handler.
          */ fun `recordFriendPull`(`event`: FriendPullEvent)
@@ -13993,5 +14480,34 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
     )
     }
     
+
+        /**
+         * Record one wake as the extension saw it. See [`WakeExtensionEvent`].
+         */ fun `recordWakeExtension`(`event`: WakeExtensionEvent)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_record_wake_extension(
+    
+        FfiConverterTypeWakeExtensionEvent.lower(`event`),_status)
+}
+    
+    
+
+        /**
+         * [`publish_wake`] for the platform: the kit directory by path, the clock read here.
+         */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `wakePublish`(`kitDir`: kotlin.String, `identitySeed`: kotlin.ByteArray, `fix`: LocationFix?, `lowBattery`: kotlin.Boolean, `budgetMs`: kotlin.ULong) : WakeReport {
+        return uniffiRustCallAsync(
+        UniffiLib.uniffi_iroh_location_fn_func_wake_publish(FfiConverterString.lower(`kitDir`),FfiConverterByteArray.lower(`identitySeed`),FfiConverterOptionalTypeLocationFix.lower(`fix`),FfiConverterBoolean.lower(`lowBattery`),FfiConverterULong.lower(`budgetMs`),),
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWakeReport.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
 
 
