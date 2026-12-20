@@ -137,7 +137,8 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     if BackgroundLocationRuntime.wasArmed && (background || locationLaunch) {
       BackgroundLocationRuntime.shared.start()
     }
-    // Apple may have changed our push token since the last launch. Does nothing if switched off.
+    // Apple may have changed our location-push token since the last launch. Does nothing if
+    // wakes are switched off.
     PushWake.register()
   }
 
@@ -171,33 +172,13 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     return defer_
   }
 
-  // Silent pushes from the wake service. See `PushWake`.
-
-  public func application(
-    _ application: UIApplication,
-    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
-  ) {
-    PushWake.didRegister(deviceToken)
-  }
-
-  public func application(
-    _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error
-  ) {
-    PushWake.didFailToRegister(error)
-  }
-
-  public func application(
-    _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
-    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
-  ) {
-    PushWake.handle(completion: completionHandler)
-  }
-
   // Under the scene life cycle UIKit no longer calls these on the app delegate; ExpoAppSceneDelegate
   // forwards the scene's own transitions to every subscriber instead.
 
   public func applicationDidEnterBackground(_ application: UIApplication) {
     BackgroundWakeLedger.enterBackground()
+    // Whatever the app published while on screen deleted the wake kit; leave one behind.
+    WakeKitMinter.request()
     // Keep a wake requested whenever we leave the screen; iOS may have run and consumed the last.
     NativeRefreshTask.schedule()
   }

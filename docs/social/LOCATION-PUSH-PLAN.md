@@ -7,8 +7,8 @@ or spending it yet; the rest is a proposal. It replaces the timed silent push
 ## The goal
 
 A timed push starts a small extension. The extension takes one fresh position and publishes it the
-way the app does: sealed for each friend, written to our trail namespace, sent to the stash and
-synced over iroh to repeaters and friends.
+way the app does: sealed for each friend, written to our trail namespace, and pushed over iroh
+to the stash and to the repeaters carrying our trail, from where friends pull it.
 
 The app keeps its node exactly as it does today. Nothing about when the app holds, starts or stops
 its node changes.
@@ -83,8 +83,9 @@ the session store.
 ## One implementation
 
 - Sealing: `next_wraps` and `seal_v3`, unchanged. The extension calls `seal_v3`.
-- The entry and its delivery: the same iroh-docs code and the same stash batch call, run by a small
-  short-lived node in the extension with an in-memory copy of our own namespace.
+- The entry and its delivery: the same iroh-docs code (`TrailDocs::write` and `push`), run by a
+  small short-lived node in the extension with an in-memory copy of our own namespace. Every
+  wake goes over iroh: the stash's HTTP batch endpoint is being shut down.
 - The motion decision ("still at the declared stop, or left it"): the gate's existing function,
   called with the stop the kit carries.
 
@@ -111,6 +112,39 @@ the session store.
    pushes and uploads that token.
 5. **Switch over.** Wake service to `apns-push-type: location`; remove the silent push path; privacy
    policy, ARCHITECTURE, AGENTS.md and telemetry docs.
+
+## Status (2026-12-20)
+
+Phases 2 to 5 are written. Gate 0 was skipped: the entitlement was granted, and the first run on a
+real iPhone is the full feature rather than a throwaway. Nothing here has run on a physical iPhone
+yet, so the "to verify" table above is still open except for the entitlement.
+
+What is tested without a phone: the kit (`tests/wake_kit.rs`), a publish from a kit over
+iroh with a friend reading the result from the carrier (`tests/wake_publish.rs`), the wake service
+(`wake/`), the build plugin, and a simulator build of the app with the extension embedded. The
+simulator cannot deliver a location push.
+
+### First run on an iPhone: what to look at
+
+In order, each on the phone's `device.health` unless it says otherwise (`infra/otel/README.md`
+has the full list). Open the app once after installing, with a friend paired and sharing on.
+
+1. `wake.identity_share_status = 0` and `wake.ext_available = true`. Otherwise the build has no
+   App Group: check the provisioning profiles.
+2. `wake.push_registration_error` absent and `wake.push_token_age_ms` present. `not_always`
+   means location is not set to Always; any other value is iOS refusing a token, which is what a
+   missing `com.apple.developer.location.push` looks like.
+3. `wake.kit_on_disk = true`, `wake.kit_recipients` at least 1, after the app goes to the
+   background.
+4. Send a push (the wake service's round, or one by hand with the same headers). A
+   `wake.extension` span should arrive within a minute; `wake.ext_begun` moves on the next
+   `device.health` even if the span never ships.
+5. `wake.push` with `wake.outcome = published` and `wake.iroh_fetched` at least 1, and the friend's phone
+   showing the new time. `memory.available_bytes` and `wake.wall_ms` on `wake.extension` answer
+   the memory and time questions.
+6. Then the hard cases, one at a time: phone locked; app swiped away; after a reboot before
+   unlocking (`locked` is expected); Low Power Mode; a day without opening the app (the kit
+   expires: `kit_expired`).
 
 ## Not covered
 

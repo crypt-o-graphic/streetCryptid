@@ -60,10 +60,10 @@ Android. The web app opens Google Maps directions.
 
 On iPhone, **Allow phone to wake and sync** is **on by default** while you use our own stash server
 and share your location in the background. You can turn it off at any time in Settings → Repeaters.
-While it is on, the app sends your device's Apple push token to a wake service we run, which every
-couple of hours sends every registered phone the same empty, silent push. The app then checks your
-position, shares it with your friends as usual and picks up their updates. You see no notification
-and need not allow any.
+While it is on, the app sends a push token Apple issues for your device to a wake service we run,
+which every couple of hours sends every registered phone the same empty push. A small part of the
+app then checks your position once and shares it with your friends as usual. You see no
+notification and need not allow any. It needs location access set to Always.
 
 The wake service stores your token encrypted, with the date it was last renewed, and nothing else
 about you: not your location, your friends, your streetCryptid identifiers or your network address.
@@ -103,7 +103,7 @@ Data reaches the following parties only as described above:
   read your location. Because you choose these servers, their operators are
   responsible for any metadata they observe, under their own policies. If you run
   your own, no third party is involved at all.
-- **Apple (APNs)** — unless you turn off **Allow phone to wake and sync**, delivers the silent wake
+- **Apple (APNs)** — unless you turn off **Allow phone to wake and sync**, delivers the wake
   pushes, per its own privacy policy.
 - **The maps provider you open with Navigate** — receives the destination coordinates
   for that request, as described under "Opening directions."

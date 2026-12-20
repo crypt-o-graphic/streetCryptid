@@ -1,4 +1,4 @@
-//! The wake service: every registered iPhone gets an identical empty background push on a fixed
+//! The wake service: every registered iPhone gets an identical empty location push on a fixed
 //! timer, and that is all it can do.
 //!
 //! * No endpoint sends a push. [`Service::tick`] is called by a clock and by nothing else.
@@ -34,7 +34,7 @@ pub const MAX_AGE_DAYS: u32 = 30;
 const GRACE: u64 = 10 * 60;
 
 pub const DEFAULT_PERIOD: u64 = 2 * 60 * 60;
-/// Apple: no more than two or three background pushes an hour.
+/// A floor on how often a phone's location extension is started; each start costs it battery.
 pub const MIN_PERIOD: u64 = 30 * 60;
 pub const MAX_PERIOD: u64 = 24 * 60 * 60;
 
@@ -125,12 +125,21 @@ impl Service {
             accepted = report.accepted,
             failed = report.failed,
             unauthorized = report.unauthorized,
+            misconfigured = report.misconfigured,
             dropped = report.dead.len(),
             "wake"
         );
         if report.unauthorized > 0 {
             tracing::error!(
                 "Apple refused our credentials: check APNS_KEY_ID, APNS_TEAM_ID and the key"
+            );
+        }
+        if report.misconfigured > 0 {
+            tracing::error!(
+                refused = report.misconfigured,
+                "Apple refused the location push itself (topic or push type), so every wake \
+                 fails: check that APNS_TOPIC is the app's bundle id and that the app id has the \
+                 Location Push Service Extension entitlement. No token was dropped for it"
             );
         }
         Ok(true)
@@ -224,6 +233,13 @@ mod tests {
                         record.lock().unwrap().push((token.clone(), headers, body));
                         if token.starts_with("dd") {
                             (StatusCode::GONE, r#"{"reason":"Unregistered"}"#)
+                        } else if token.starts_with("ee") {
+                            (StatusCode::BAD_REQUEST, r#"{"reason":"TopicDisallowed"}"#)
+                        } else if token.starts_with("ff") {
+                            (
+                                StatusCode::BAD_REQUEST,
+                                r#"{"reason":"DeviceTokenNotForTopic"}"#,
+                            )
                         } else {
                             (StatusCode::OK, "")
                         }
@@ -286,12 +302,46 @@ mod tests {
             assert_eq!(body, apns::BODY);
             assert_eq!(headers, &seen[0].1, "nothing tells two pushes apart");
         }
+        let header = |name: &str| {
+            let found = seen[0].1.iter().find(|(k, _)| k == name);
+            found.map(|(_, v)| v.clone()).unwrap_or_default()
+        };
+        assert_eq!(header("apns-push-type"), "location");
+        assert_eq!(header("apns-priority"), "10");
+        assert_eq!(header("apns-topic"), "com.example.app.location-query");
+        assert_eq!(
+            header("apns-expiration"),
+            (due + DEFAULT_PERIOD).to_string()
+        );
+        assert!(header("authorization").starts_with("Bearer "));
+        assert_eq!(seen[0].2, r#"{"aps":{}}"#);
         assert_eq!(svc.registered(), 2);
         drop(svc);
         // And a restart inside the same tick stays quiet.
         let svc = service(&dir, &url, None);
         assert_eq!(svc.registered(), 2);
         assert!(!svc.tick(due + 60).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn a_refused_topic_drops_nobody_and_a_token_for_another_topic_goes() {
+        let dir = TempDir::new();
+        let (url, _seen) = fake_apple().await;
+        let svc = service(&dir, &url, None);
+        // Apple refuses the topic for every phone: the entitlement is missing. Nobody is dropped.
+        for byte in ["ee", "ff"] {
+            call(&svc, "PUT", "/v1/token", "", &body(byte)).await;
+        }
+        let due = now() / DEFAULT_PERIOD * DEFAULT_PERIOD;
+        assert!(svc.tick(due + 1).await.unwrap());
+        assert_eq!(svc.registered(), 2);
+        // Once Apple accepts a push, a token it says is for another topic is believed; one whose
+        // push was refused for the topic itself still is not.
+        call(&svc, "PUT", "/v1/token", "", &body("aa")).await;
+        assert!(svc.tick(due + DEFAULT_PERIOD + 1).await.unwrap());
+        assert_eq!(svc.registered(), 2);
+        let left = svc.store().group(0, 0);
+        assert!(left.iter().all(|t| t[0] != 0xff), "the mismatched one went");
     }
 
     #[tokio::test]

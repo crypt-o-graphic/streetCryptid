@@ -71,6 +71,14 @@ final class KeychainDeviceSecrets: DeviceSecrets {
     }
   }
 
+  /// Give the Location Push Service Extension its copy of the identity (`WakeShared`), or take
+  /// it away. Only while wakes are on: a secret nobody will use is not left in a shared group.
+  func shareWithExtension(_ share: Bool) {
+    guard share else { return WakeShared.removeIdentity() }
+    guard let identity = identitySecret() else { return }
+    BackgroundWakeLedger.noteIdentityShare(WakeShared.saveIdentity(identity))
+  }
+
   /// Whether this device has already been seeded. Lets JS skip the write on every launch.
   func isProvisioned() -> Bool {
     identitySecret() != nil && recvSecret() != nil

@@ -13,7 +13,10 @@ use iroh_location::ratchet::{DEFAULT_T_LAPSE_MS, KEY_LEN, SESSION_ID_LEN};
 use iroh_location::seq_store::SeqStore;
 use iroh_location::session_store::SessionStore;
 use iroh_location::sessions::{DropReason, Health, Role, SessionError, SessionManager};
-use iroh_location::wake_kit::{self, KitError, KitStore, Published, KIT_TICKETS, KIT_TTL_MS};
+use iroh_location::wake_kit::{
+    self, Empty, KitError, KitStore, Published, Spend, WakePlan, KIT_TICKETS, KIT_TTL_MS,
+};
+use iroh_location::StoredFix;
 use x25519_dalek::{PublicKey as XPublicKey, StaticSecret as XStaticSecret};
 
 const HOUR: u64 = 60 * 60 * 1000;
@@ -62,7 +65,16 @@ impl Party {
 
     fn mint(&self, to: &[[u8; 32]], now: u64) -> wake_kit::MintReport {
         let peers: Vec<Vec<u8>> = to.iter().map(|p| p.to_vec()).collect();
-        wake_kit::mint(&self.kit(), &self.manager, &self.seq, &self.id, &peers, now).unwrap()
+        wake_kit::mint(
+            &self.kit(),
+            &self.manager,
+            &self.seq,
+            &self.id,
+            &peers,
+            WakePlan::default(),
+            now,
+        )
+        .unwrap()
     }
 
     /// The app's own publish, in the order `LocationNode` does it: the `seq` first, then the kit
@@ -80,7 +92,7 @@ impl Party {
 
     /// One wake of the spender: take a ticket and seal a payload under it.
     fn wake(&self, now: u64) -> Option<Sealed> {
-        let ticket = self.kit().spend(now).unwrap()?;
+        let mut ticket = self.kit().spend(now).unwrap().ticket()?;
         let seq = ticket.seq;
         let bytes = ticket
             .seal(&self.seed, &self.id, now, &payload(seq))
@@ -190,7 +202,13 @@ fn unspent_tickets_cost_nothing_but_positions() {
     friend
         .open(&app, &sealed, T0 + HOUR)
         .expect("the friend steps past the burned positions");
-    assert!(app.wake(T0 + HOUR).is_none(), "a publish deletes the kit");
+    assert!(
+        matches!(
+            app.kit().spend(T0 + HOUR).unwrap(),
+            Spend::Empty(Empty::NoKit)
+        ),
+        "a publish deletes the kit"
+    );
     assert!(!app.kit().exists());
 }
 
@@ -199,7 +217,7 @@ fn a_ticket_is_handed_out_once_even_across_a_crash() {
     let (app, friend) = app_and_friend();
     app.mint(&[friend.id], T0);
 
-    let first = app.kit().spend(T0).unwrap().expect("first ticket");
+    let first = app.kit().spend(T0).unwrap().ticket().expect("first ticket");
     let first_seq = first.seq;
     // The process dies holding it: nothing was sealed, nothing was sent.
     drop(first);
@@ -240,7 +258,7 @@ fn a_stale_ticket_sent_after_the_app_published_is_refused_without_a_miss() {
 
     // The spender takes a ticket, and the app publishes before the spender sends.
     let store = app.kit();
-    let ticket = store.spend(T0 + HOUR).unwrap().expect("a ticket");
+    let mut ticket = store.spend(T0 + HOUR).unwrap().ticket().expect("a ticket");
     let newer = app.publish(&[friend.id], T0 + HOUR);
     assert!(
         !store.is_current(&ticket),
@@ -295,8 +313,16 @@ fn a_kit_expires() {
     // Keep the friend from lapsing, so expiry is the only thing that can refuse the spend.
     app.manager.set_t_lapse_ms(10 * KIT_TTL_MS);
     app.mint(&[friend.id], T0);
-    assert!(app.kit().spend(T0 + KIT_TTL_MS - 1).unwrap().is_some());
-    assert!(app.kit().spend(T0 + KIT_TTL_MS).unwrap().is_none());
+    assert!(app
+        .kit()
+        .spend(T0 + KIT_TTL_MS - 1)
+        .unwrap()
+        .ticket()
+        .is_some());
+    assert!(matches!(
+        app.kit().spend(T0 + KIT_TTL_MS).unwrap(),
+        Spend::Empty(Empty::Expired)
+    ));
 }
 
 #[test]
@@ -307,10 +333,17 @@ fn a_recipient_who_lapses_before_the_spend_is_left_out() {
     let minted = T0 + 12 * HOUR;
     app.mint(&[friend.id], minted);
 
-    let live = app.kit().spend(T0 + DEFAULT_T_LAPSE_MS - 1).unwrap();
+    let live = app
+        .kit()
+        .spend(T0 + DEFAULT_T_LAPSE_MS - 1)
+        .unwrap()
+        .ticket();
     assert_eq!(live.expect("not lapsed yet").recipients(), 1);
     assert!(
-        app.kit().spend(T0 + DEFAULT_T_LAPSE_MS).unwrap().is_none(),
+        matches!(
+            app.kit().spend(T0 + DEFAULT_T_LAPSE_MS).unwrap(),
+            Spend::Empty(Empty::AllLapsed)
+        ),
         "next_wraps would refuse this recipient now, so the ticket must too"
     );
 }
@@ -327,7 +360,12 @@ fn a_recipient_with_no_session_is_left_out_and_nobody_means_no_kit() {
         vec![(stranger.to_vec(), DropReason::NoSession)]
     );
     assert_eq!(
-        app.kit().spend(T0).unwrap().expect("a ticket").recipients(),
+        app.kit()
+            .spend(T0)
+            .unwrap()
+            .ticket()
+            .expect("a ticket")
+            .recipients(),
         1
     );
 
@@ -352,12 +390,19 @@ fn a_new_kit_starts_at_its_first_ticket_and_keeps_what_was_published() {
     let spender = app.kit();
     let first = app.wake(T0).expect("a ticket");
     friend.open(&app, &first, T0).unwrap();
-    spender
-        .record_published(Published {
-            seq: first.seq,
+    let published = Published {
+        seq: first.seq,
+        fix: StoredFix {
+            lat: 35.0,
+            lon: 135.7,
+            accuracy_m: 8.0,
+            heading_deg: 0.0,
             ts: T0,
-        })
-        .unwrap();
+        },
+        state: None,
+        fresh: true,
+    };
+    spender.record_published(published.clone()).unwrap();
     app.wake(T0 + HOUR).expect("a second ticket");
 
     // The app runs, publishes, and mints again.
@@ -370,10 +415,7 @@ fn a_new_kit_starts_at_its_first_ticket_and_keeps_what_was_published() {
     friend.open(&app, &next, T0 + 3 * HOUR).unwrap();
     assert_eq!(
         app.kit().published().unwrap(),
-        vec![Published {
-            seq: first.seq,
-            ts: T0
-        }],
+        vec![published],
         "the app can still read what went out from the old kit"
     );
 }

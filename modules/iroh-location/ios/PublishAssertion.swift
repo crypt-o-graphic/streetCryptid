@@ -59,8 +59,6 @@ final class PublishAssertion: @unchecked Sendable {
     case movingFence = "moving_fence"
     case departure
     case visit
-    /// A silent push (`PushWake`).
-    case push
     /// The earlier positions of a delivery batch, recorded as exploration hexes only.
     case batch
   }

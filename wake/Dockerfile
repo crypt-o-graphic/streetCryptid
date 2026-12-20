@@ -16,7 +16,7 @@ RUN mkdir -p /out/var/lib/wake
 
 FROM gcr.io/distroless/cc-debian12:nonroot
 LABEL org.opencontainers.image.title="streetcryptid-wake" \
-      org.opencontainers.image.description="Wakes registered streetCryptid iPhones with identical silent pushes on a timer" \
+      org.opencontainers.image.description="Wakes registered streetCryptid iPhones with identical empty location pushes on a timer" \
       org.opencontainers.image.licenses="AGPL-3.0-or-later" \
       org.opencontainers.image.source="https://github.com/crypt-o-graphic/streetCryptid"
 COPY --from=build /streetcryptid-wake /streetcryptid-wake

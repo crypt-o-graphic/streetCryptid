@@ -12,9 +12,29 @@ use rand::seq::SliceRandom;
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 
-/// The whole message. A background push may carry nothing else in `aps`, and we carry nothing else
-/// at all.
-pub const BODY: &str = r#"{"aps":{"content-available":1}}"#;
+/// The whole message: the smallest body Apple accepts. A location push must not carry
+/// `content-available`, and we carry nothing else at all.
+pub const BODY: &str = r#"{"aps":{}}"#;
+
+/// A location push starts the app's Location Push Service Extension. Apple accepts it only with
+/// token (`.p8`) authentication, which is the only kind this service has.
+pub const PUSH_TYPE: &str = "location";
+
+/// Deliver now. A location push has no budget to be polite about, unlike a background one.
+pub const PRIORITY: &str = "10";
+
+const TOPIC_SUFFIX: &str = ".location-query";
+
+/// The topic a location push is sent to: the app's bundle id with `.location-query` on the end.
+/// The operator configures the plain bundle id; one that already carries the suffix is left alone.
+pub fn location_topic(bundle_id: &str) -> String {
+    let bundle_id = bundle_id.trim();
+    if bundle_id.ends_with(TOPIC_SUFFIX) {
+        bundle_id.to_owned()
+    } else {
+        format!("{bundle_id}{TOPIC_SUFFIX}")
+    }
+}
 
 /// Apple refuses a provider token older than an hour, and refuses a new one more often than every
 /// twenty minutes.
@@ -25,6 +45,7 @@ const CONCURRENCY: usize = 100;
 pub struct ApnsConfig {
     /// `https://api.push.apple.com`, or the sandbox for a development build.
     pub base_url: String,
+    /// The app's bundle id (`APNS_TOPIC`). The push goes to [`location_topic`] of it.
     pub topic: String,
     pub team_id: String,
     pub key_id: String,
@@ -35,6 +56,8 @@ pub struct ApnsConfig {
 pub struct Apns {
     client: reqwest::Client,
     config: ApnsConfig,
+    /// `apns-topic`, derived once from the configured bundle id.
+    topic: String,
     key: SigningKey,
     jwt: Mutex<Option<(String, u64)>>,
 }
@@ -45,9 +68,14 @@ pub enum Verdict {
     Accepted,
     /// The token is dead: the app was removed, or the token was replaced.
     Gone,
-    /// The token does not belong to this topic or environment. It may be junk — or we may be
-    /// pointed at the wrong environment, in which case EVERY token reads this way.
+    /// The token does not belong to this topic or environment. It may be junk, or a token of
+    /// another kind (an ordinary push token is not a location push token) — or we may be pointed
+    /// at the wrong environment or bundle id, in which case EVERY token reads this way.
     Mismatched,
+    /// Apple refused the push itself: the topic or the push type. That is the account or our
+    /// configuration (the location push entitlement is missing, `APNS_TOPIC` is wrong), so every
+    /// push fails the same way. Nothing about the token, which is never dropped for it.
+    Misconfigured,
     /// Our credentials were refused. Nothing about the token.
     Unauthorized,
     /// Throttled, an outage, or no answer. Nothing about the token; the next tick tries again.
@@ -59,6 +87,9 @@ pub fn classify(status: u16, reason: &str) -> Verdict {
         (200, _) => Verdict::Accepted,
         (410, _) => Verdict::Gone,
         (400, "BadDeviceToken" | "DeviceTokenNotForTopic") => Verdict::Mismatched,
+        (400, "TopicDisallowed" | "BadTopic" | "MissingTopic" | "InvalidPushType") => {
+            Verdict::Misconfigured
+        }
         (403, _) => Verdict::Unauthorized,
         _ => Verdict::Failed,
     }
@@ -69,6 +100,8 @@ pub struct Report {
     pub accepted: usize,
     pub failed: usize,
     pub unauthorized: usize,
+    /// Pushes Apple refused for their topic or push type. Above zero means all of them fail.
+    pub misconfigured: usize,
     /// Tokens to forget.
     pub dead: Vec<Vec<u8>>,
 }
@@ -87,6 +120,7 @@ impl Report {
                 Verdict::Mismatched if any_accepted => report.dead.push(token),
                 Verdict::Mismatched | Verdict::Failed => report.failed += 1,
                 Verdict::Unauthorized => report.unauthorized += 1,
+                Verdict::Misconfigured => report.misconfigured += 1,
             }
         }
         report
@@ -101,9 +135,11 @@ impl Apns {
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .context("building the HTTP client")?;
+        let topic = location_topic(&config.topic);
         Ok(Self {
             client,
             config,
+            topic,
             key,
             jwt: Mutex::new(None),
         })
@@ -171,10 +207,9 @@ impl Apns {
             .client
             .post(url)
             .bearer_auth(bearer)
-            .header("apns-push-type", "background")
-            // Mandatory for a background push; 10 is refused.
-            .header("apns-priority", "5")
-            .header("apns-topic", &self.config.topic)
+            .header("apns-push-type", PUSH_TYPE)
+            .header("apns-priority", PRIORITY)
+            .header("apns-topic", &self.topic)
             .header("apns-expiration", expires.to_string())
             .body(BODY)
             .send()
@@ -217,7 +252,50 @@ pub(crate) mod tests {
     #[test]
     fn the_body_is_an_empty_wake() {
         let body: serde_json::Value = serde_json::from_str(BODY).unwrap();
-        assert_eq!(body, serde_json::json!({"aps": {"content-available": 1}}));
+        assert_eq!(body, serde_json::json!({"aps": {}}));
+        assert!(!BODY.contains("content-available"));
+    }
+
+    #[test]
+    fn the_topic_is_the_bundle_id_with_the_location_suffix() {
+        assert_eq!(
+            location_topic("com.example.app"),
+            "com.example.app.location-query"
+        );
+        assert_eq!(
+            location_topic("com.example.app.location-query"),
+            "com.example.app.location-query"
+        );
+        assert_eq!(
+            location_topic(" com.example.app\n"),
+            "com.example.app.location-query"
+        );
+        let apns = Apns::new(config("http://unused")).unwrap();
+        assert_eq!(apns.topic, "com.example.app.location-query");
+    }
+
+    #[test]
+    fn a_refused_topic_is_ours_to_fix_and_drops_nobody() {
+        for reason in [
+            "TopicDisallowed",
+            "BadTopic",
+            "MissingTopic",
+            "InvalidPushType",
+        ] {
+            assert_eq!(classify(400, reason), Verdict::Misconfigured, "{reason}");
+        }
+        assert_eq!(classify(400, "DeviceTokenNotForTopic"), Verdict::Mismatched);
+        assert_eq!(classify(400, "BadDeviceToken"), Verdict::Mismatched);
+        assert_eq!(classify(400, "PayloadEmpty"), Verdict::Failed);
+        // Even beside an accepted push, which is what lets a mismatched token go.
+        let report = Report::from_verdicts(vec![
+            (vec![1], Verdict::Accepted),
+            (vec![2], Verdict::Misconfigured),
+            (vec![3], Verdict::Mismatched),
+        ]);
+        assert_eq!(report.dead, vec![vec![3]]);
+        assert_eq!((report.accepted, report.misconfigured), (1, 1));
+        assert_eq!(report.failed, 0);
     }
 
     #[test]

@@ -52,6 +52,9 @@ enum TelemetryConfigurator {
       let defaults = UserDefaults.standard
       defaults.set(endpoint, forKey: endpointKey)
       defaults.set(instanceId, forKey: instanceKey)
+      // For the Location Push Service Extension, which is another process and has no JS to ask.
+      WakeShared.defaults?.set(endpoint, forKey: WakeShared.otelEndpointKey)
+      WakeShared.defaults?.set(instanceId, forKey: WakeShared.otelInstanceKey)
     }
 
     if let applied, applied.endpoint == endpoint, applied.instanceId == instanceId {

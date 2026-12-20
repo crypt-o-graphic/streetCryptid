@@ -1,6 +1,6 @@
 apiVersion: v2
 name: streetcryptid-wake
-description: Wakes registered streetCryptid iPhones with identical silent pushes on a timer.
+description: Wakes registered streetCryptid iPhones with identical empty location pushes on a timer.
 type: application
 # CI stamps both on every publish (.github/workflows/release-wake.yml).
 version: 0.1.0

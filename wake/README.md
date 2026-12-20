@@ -1,20 +1,35 @@
 # The wake service
 
-A timer that wakes iPhones. The app registers by default and its owner can switch it off. Every two hours it sends each of them the same empty silent
-push, through Apple. The app then takes a fresh position, publishes it and pulls friends' updates
-(`modules/iroh-location/ios/PushWake.swift`).
+A timer that wakes iPhones. The app registers by default and its owner can switch it off. Every two
+hours it sends each of them the same empty **location push**, through Apple. iOS starts the app's
+Location Push Service Extension for it, which takes a fresh position and publishes it.
+
+Every push is the same request: `apns-push-type: location`, `apns-priority: 10`, `apns-topic:
+<bundle id>.location-query`, an expiry at the group's next round, and the body `{"aps":{}}`. It is
+not a silent (background) push: there is no `content-available`, and it starts the extension
+rather than the app. Apple's documentation gives each app a budget of location pushes per day
+(about 360 at the time of writing); twelve a day is far inside it.
 
 It exists because iOS can leave a parked app stopped for days. It is separate from the trail stash on
 purpose: the stash knows which trails changed, this knows push tokens, and no process knows both.
 
 ## What it knows
 
-One encrypted file, `tokens.bin`: each phone's push token and the day it was last renewed, plus when
+One encrypted file, `tokens.bin`: each phone's location push token (the one
+`CLLocationManager.startMonitoringLocationPushes` hands the app, not its ordinary push token) and the day it was last renewed, plus when
 each wake group was last sent to. It is never sent a trail, a friend, an endpoint id or an account,
 and it does not log tokens or addresses.
 
 - A token leaves the file when its owner switches the setting off, when Apple says it is dead, or
   after 30 days without a renewal. The app renews weekly.
+- Apple's answers are read as follows. `410` (`Unregistered`): the token is dropped. `400`
+  `BadDeviceToken` / `DeviceTokenNotForTopic`: dropped, but only in a round where Apple accepted
+  some other push, because pointed at the wrong environment or bundle id it says this about every
+  token. `400` `TopicDisallowed` / `BadTopic` / `MissingTopic` / `InvalidPushType`: the account or
+  the configuration is wrong (the usual cause is an app id without the location push entitlement),
+  every push fails, no token is dropped and the service logs an error each round
+  (`misconfigured` in the `wake` line). `403`: the key was refused; same treatment
+  (`unauthorized`). Anything else is retried next round.
 - The file is encrypted with `WAKE_KEY`, which lives in the cluster secret and not on the volume. A
   wrong key stops the service; it never starts over with an empty list.
 - Tokens cannot be stored only as hashes: Apple needs the real one to deliver to.
@@ -36,7 +51,8 @@ Limits worth being honest about:
 - Apple knows which phones it delivers to, and when.
 - Grouping protects against someone reading logs or watching from outside. Whoever runs this service
   **and** the stash could change the code to push one phone and see who then connects.
-- Wakes are not guaranteed. iOS drops some, and delivers none to an app its owner force-quit.
+- Wakes are not guaranteed. iOS delivers a location push only to an app with Always location
+  authorization, and Apple may still drop some.
 
 ## Running it
 
@@ -44,10 +60,10 @@ Limits worth being honest about:
 | --------------------- | ---------------------------- | --------------------------------------------------------------------- |
 | `WAKE_KEY`            | required                     | 64 hex characters: encrypts the file and places tokens in groups.     |
 | `WAKE_PSK`            | none                         | Bearer key the app sends. It ships in the app, so it only stops junk. |
-| `APNS_KEY`            | required                     | Contents of the `.p8` key from Apple.                                 |
+| `APNS_KEY`            | required                     | Contents of the `.p8` key from Apple. Location pushes need this kind. |
 | `APNS_KEY_ID`         | required                     | That key's id.                                                        |
 | `APNS_TEAM_ID`        | required                     | The Apple team id.                                                    |
-| `APNS_TOPIC`          | required                     | The app's bundle id.                                                  |
+| `APNS_TOPIC`          | required                     | The app's bundle id. The service adds `.location-query` itself.       |
 | `APNS_URL`            | `https://api.push.apple.com` | Development builds need `https://api.sandbox.push.apple.com`.         |
 | `WAKE_PERIOD_MINUTES` | `120`                        | Clamped to 30 minutes – 24 hours.                                     |
 | `WAKE_DATA_DIR`       | `/var/lib/wake`              | Where `tokens.bin` lives.                                             |
@@ -59,9 +75,14 @@ Limits worth being honest about:
 
 1. Apple developer portal → Keys: create a key with **Apple Push Notifications service**, for
    production. Download the `.p8`; Apple offers it once.
-2. Apple developer portal → Identifiers → the app: enable **Push Notifications**, then regenerate the
-   provisioning profiles (`bunx eas-cli credentials -p ios`). The app declares the push
-   entitlement, so **no iOS build signs until this is done**.
+2. Apple developer portal → Identifiers → the app: enable **Push Notifications** and **Location
+   Push Service Extension** (Apple grants the second on request), and **App Groups** with
+   `group.<bundle id>`. Register a second identifier, `<bundle id>.LocationPush`, for the
+   extension, with the same App Group. Then regenerate the provisioning profiles
+   (`bunx eas-cli credentials -p ios`). The app declares all of these
+   (`plugins/withLocationPushExtension.js`), so **no iOS build signs until this is done**.
+   Which answer Apple gives for a push to an app without the location push entitlement has not
+   been observed; the service treats every topic refusal as a configuration error.
 3. Create the secret:
 
    ```bash

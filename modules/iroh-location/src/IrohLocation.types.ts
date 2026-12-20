@@ -686,7 +686,7 @@ export interface IrohLocationApi {
    */
   setSharingLimits?(bits: number): Promise<void>;
   /**
-   * Whether this iPhone asks the wake service for silent pushes, and which service (`PushWake.swift`).
+   * Whether this iPhone asks the wake service for location pushes, and which service (`PushWake.swift`).
    * Remembered natively, so a launch with no JS keeps the token fresh. Off also withdraws the token.
    * OPTIONAL: iOS only, and absent on binaries before 2026-12-15.
    */

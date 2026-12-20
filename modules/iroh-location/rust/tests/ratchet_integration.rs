@@ -402,6 +402,18 @@ async fn a_publish_and_a_forgotten_session_each_delete_the_wake_kit() {
         .await
         .expect("recipients");
 
+    // A kit copies its relays from what the app stored, which every launch does.
+    author
+        .set_transport_config(iroh_location::transport::TransportConfig {
+            relay_urls: vec!["https://127.0.0.1:1".into()],
+            relay_auth_token: "test-token".into(),
+            relay_enabled: true,
+            ip_enabled: true,
+            ble_enabled: false,
+        })
+        .await
+        .expect("store transport config");
+
     let report = author.mint_wake_kit().await.expect("mint");
     assert_eq!(report.recipients, 1);
     assert!(kit.exists(), "a kit was written");

@@ -372,15 +372,49 @@ it ended; the durable side is `wake.refresh_*` on `device.health`:
 { name = "device.health" && span.wake.refresh_overdue_ms > 21600000 }
 ```
 
-**Push wakes** (iPhone, on by default) are `location.runtime{event=push}`, one per push iOS delivered:
-`reason = completed`, `deadline` (the work outran 25 s; it may still finish) or `skipped`, with
-`why = off` / `unarmed` / `active` (the app was on screen) / `busy`. `location.detail` has `ran_ms`
-and the fresh position's `accuracy_m`, or `fix=none` when none came within 10 s. The durable side is
-`wake.push_*`:
+**Push wakes** (iPhone, on by default) run in the Location Push Service Extension, a separate
+process, and are recorded three ways because that process can be ended at any line:
+
+- `wake.extension`, one per push iOS delivered, from the extension: `wake.outcome` (the
+  publish's, or `disabled`, `locked` = before the first unlock, `no_identity`, `no_container`,
+  `low_battery`, `deadline`, `terminated`), `wake.fix` (`fresh` / `stale` / `timeout` / `error` /
+  `denied` / `skipped`) with `wake.fix_wait_ms` and `wake.fix_accuracy_m`,
+  `wake.authorization`, `wake.wall_ms`, `wake.cpu_ms`, `memory.footprint_bytes` /
+  `_peak_bytes` / `available_bytes` (the extension's limit is small and undocumented: watch
+  `available_bytes`), `wake.low_power`, `wake.wakes_in_process`, `wake.since_last_wake_s`,
+  `wake.unfinished_before`, `wake.build`.
+- `wake.push`, from the core (`wake_publish.rs`), with `sc.author` / `sc.seq` /
+  `sc.entry_hash` so it joins the stash's `stash.entry.received` and a friend's read:
+  `wake.outcome` (`published` / `unsent` / `stale_kit` / `no_kit` / `kit_expired` /
+  `kit_used_up` / `all_lapsed` / `kit_unreadable` / `no_position` / `seal_failed`),
+  `wake.tickets_left`, `wake.kit_age_ms` (how long the app has been silent),
+  `wake.fresh_fix`, `wake.fix_state`, `wake.iroh` (`pushed` / `none` = the trail has no carrier /
+  `skipped` = no time left / `bind_failed` / `failed`) with `wake.iroh_peers`, `_finished`
+  (reconciled) and `_fetched` (collected the bytes; `published` needs at least one),
+  `wake.iroh_ms`, `wake.budget_ms`, `wake.total_ms`. Children: `wake.bind`, `trail.push` (with
+  its `trail.push.peer` per carrier, which says who answered), `wake.fetch_wait`. Every wake
+  goes over iroh; there is no HTTP call to the stash.
+- `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
+  Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter
+  per outcome, `ext_fix_fresh`, `ext_iroh_finished`, `ext_iroh_fetched`, `ext_wall_ms_total` /
+  `_max`, `ext_footprint_peak_max`, and the last wake's `ext_last_outcome` / `_iroh` /
+  `_error` / `_tickets_left` / `_kit_age_ms` / `ext_last_age_ms`.
+
+Whether a phone can be woken at all is the app's to say, on `device.health`: `wake.push_enabled`,
+`wake.push_token_age_ms`, `wake.push_registration_error` (`not_always`, or the error iOS gave: a
+missing entitlement shows here), `wake.push_upload_failed`, `wake.kit_on_disk`, `wake.kit_minted`,
+`wake.kit_minted_age_ms`, `wake.kit_recipients`, `wake.kit_mint_error`,
+`wake.identity_share_status` (0, or the Keychain's error; -34018 is a build without the App
+Group), `wake.ext_available`. The app also emits `wake_kit.mint` per kit.
+
+The extension's spans go to its own spool in the App Group and are sent at the end of the wake
+(2.5 s at most) or by a later wake. They carry the app's telemetry id.
 
 ```traceql
-{ name = "location.runtime" && span.location.event = "push" }
-{ name = "device.health" && span.wake.push_enabled = true && span.wake.push_last_age_ms > 21600000 }
+{ name = "wake.extension" }
+{ name = "wake.push" && span.wake.outcome != "published" }
+{ name = "device.health" && span.wake.push_enabled = true && span.wake.ext_last_age_ms > 21600000 }
+{ name = "device.health" && span.wake.ext_died > 0 }
 ```
 
 The service itself sends no telemetry about phones, on purpose; its logs count sends per round.
@@ -457,16 +491,20 @@ on a foreground launch (`syncStashGrants`), so a phone driven by the native runt
 after a stash restart. `reason` says what triggered it: `start` (every node start, app or
 background), `delivery-config` (the stash opt-in changed, or a floored re-grant on the app's
 launch-time write), `import` (one new friend), `untracked` (the upload saw a stash that has
-forgotten us; floored at 10 min), `batch` (a batch was refused as an unknown namespace: waited for,
-at most 5 s, and the batch sent again), `app` (JS asked). `registered`/`failed` count namespaces.
-A stash restart met by a publish reads `stash.batch{batch.outcome="forgotten"}`, then
-`stash.grant{reason="batch"}`, then `stash.batch{batch.outcome="ok"}`. A `forgotten` with no `ok`
-after it is an envelope that stayed on the phone (2026-12-13: the iroh push raced the grant).
+forgotten us; floored at 10 min), `push_refused` (the stash refused a publish's iroh push: waited
+for, at most 5 s, and the stash pushed to again), `app` (JS asked). `registered`/`failed` count namespaces.
+A publish goes to the stash over iroh only. A stash restart met by a publish reads
+`trail.push.peer{peer.role="stash", peer.outcome="failed"}`, then `stash.regrant_push` with
+`stash.grant{reason="push_refused"}` and a second `trail.push` under it. Its `regrant.outcome`
+is `pushed`, or why not: `grant_failed` (the stash was unreachable, not forgetful), `grant_slow`,
+`no_time`, `refused_again`, `push_failed`. Anything but `pushed` is an envelope the stash does not
+have yet (2026-12-13: the iroh push raced the grant). The phone emits no `stash.batch` any more: it
+never calls the stash's batch endpoint.
 
 ```traceql
 { name = "stash.grant" && span.failed > 0 }
 { name = "stash.grant" && span.reason = "untracked" }
-{ name = "stash.batch" && span.batch.outcome = "forgotten" }
+{ name = "stash.regrant_push" && span.regrant.outcome != "pushed" }
 ```
 
 A stash restart is visible from the stash's own log (`stash up`), and should be followed within a
@@ -878,7 +916,9 @@ Every outcome is also a durable counter on the next `device.health` (`wake.pull_
 that matter most — `expired` and `stranded` — are exactly the ones that may never ship as spans. A
 mounted app is told after a pull that brought something (`onFriendsPulled`) and re-reads the
 replica, recorded as `trail.refresh.native_pull` with `recovered`. A pull the app makes itself says
-when the stash has answered, long before it ends; that read is `trail.refresh.stash`.
+when the stash has answered, long before it ends; that read is `trail.refresh.stash`. The stash is
+synced over iroh, first and alone, as `trail.sync.stash` under `trail.sync`, which carries
+`sync.stash_first_ms` and `sync.stash_answered`.
 
 ```traceql
 # One phone's pulls.
@@ -1356,9 +1396,11 @@ foreground resume. Its value is in the _mismatches_:
 | `wake.refresh_fired` small against `wake.refresh_submitted`                                         | iOS is accepting refresh requests and not running them. On 2026-12-03 eleven iPhones asking every 15 min got ~60 runs in a week, 44 on the charging field-soak SE. `wake.refresh_overdue_ms` (ours) and `wake.refresh_os_overdue_ms` (from `getPendingTaskRequests`, probed at foreground) climbing past hours is a request iOS holds and will not start |
 | `wake.refresh_submit_failed` > 0                                                                    | `BGTaskScheduler.submit` threw; `wake.refresh_last_submit_error` is the code (1 unavailable, 2 too many pending, 3 not permitted). Each one is also `location.runtime{event=refresh, reason=submit_failed}`                                                                                                                                              |
 | `wake.refresh_fired` above `_completed` + `_expired` + `_skipped`                                   | runs the process did not survive. `wake.refresh_delay_ms_max` is the latest a run came against its earliest date; `wake.refresh_registered=false` means the handler never registered and no run can fire                                                                                                                                                 |
-| `wake.push_enabled` true, `wake.push_received` at 0 for a day                                       | no push is arriving: the token never reached the service (`wake.push_upload_failed`, `wake.push_registration_error`), the app was force-quit, Low Power Mode or Background App Refresh is off, or the service is down                                                                                                                                    |
-| `wake.push_received` above `_completed` + `_deadline` + `_skipped`                                  | wakes the process did not survive                                                                                                                                                                                                                                                                                                                        |
-| `wake.push_fix` small against `wake.push_completed`                                                 | wakes are publishing the last known position: no fresh fix came within 10 s, or location is not `Always`                                                                                                                                                                                                                                                 |
+| `wake.push_enabled` true, `wake.kit_on_disk` true, `wake.ext_begun` at 0 for a day                  | no push is reaching the extension: no token (`wake.push_registration_error`, `wake.push_upload_failed`), location is not `Always`, Low Power Mode, the app was force-quit, the build lacks the entitlement, or the service is down                                                                                                                       |
+| `wake.ext_died` above 0, or `ext_begun` above `ext_ended`                                           | wakes the extension did not survive: read `ext_footprint_peak_max` and `wake.extension`'s `memory.available_bytes` for memory, `ext_wall_ms_max` for time                                                                                                                                                                                                |
+| `wake.ext_no_kit` / `ext_kit_expired` / `ext_kit_used_up` climbing                                  | the app is not leaving a kit: `wake.kit_mint_error`, `wake.kit_recipients` at 0 (no friend to seal for), or the app has not run for a day                                                                                                                                                                                                                |
+| `wake.ext_unsent` climbing                                                                          | nobody took the envelope: `ext_last_iroh` says why (`none` = no stash or repeater carries the trail, `bind_failed`, `skipped`), and `trail.push.peer` under `wake.push` names each carrier's answer. A stash that restarted and forgot the trail refuses the sync; only the app can grant again, on its next run                                         |
+| `wake.ext_fix_fresh` small against `wake.ext_published`                                             | wakes are resending the last known position: no fresh fix came within 8 s (`wake.extension`'s `wake.fix`)                                                                                                                                                                                                                                                |
 | `bg.refresh.expired` present at all                                                                 | iOS is cutting the periodic refresh short. Invisible before this span existed: a terminated refresh and one that was never scheduled both leave a span that never ends                                                                                                                                                                                   |
 
 `location.*` comes from the native runtime's `nativeBackgroundState()` (`BackgroundLocationRuntime`

@@ -7,7 +7,7 @@
  * **Device push tokens are deliberately never sent** (ARCHITECTURE.md §10). Registering a token
  * against namespaces let the operator identify which namespace was ours — under bilateral pairing
  * your token appeared against every friend's namespace and never your own, so the gap named you.
- * Registration is a read-ticket and nothing else. Silent pushes come from a service that knows no
+ * Registration is a read-ticket and nothing else. Wake pushes come from a service that knows no
  * namespaces (`wake/`, `PushWake.swift`).
  *
  * All calls are best-effort — a failure only means offline delivery is degraded, never that live

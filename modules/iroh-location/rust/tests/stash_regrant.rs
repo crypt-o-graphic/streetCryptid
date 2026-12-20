@@ -1,34 +1,31 @@
 //! A stash that restarts between two publishes, seen from the phone.
 //!
 //! The hosted stash keeps its namespace list in memory. On 2026-12-13 it restarted half an hour
-//! after an iPhone registered; the phone's next batch came back `UnknownNamespace`, and the phone
-//! granted again on one task while pushing over iroh on another. The push was refused 45 ms before
-//! the grant landed, nothing sent again, and iOS suspended the phone with a session restart its
-//! friend never received. So: one publish has to be enough, whatever the stash forgot.
+//! after an iPhone registered; the phone's next publish was refused, and the phone granted again
+//! on one task while pushing over iroh on another. The push was refused 45 ms before the grant
+//! landed, nothing sent again, and iOS suspended the phone with a session restart its friend never
+//! received. So: one publish has to be enough, whatever the stash forgot.
+//!
+//! A publish goes to the stash over iroh and nowhere else. The stash's HTTP API is only where a
+//! namespace is granted.
 
-use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use iroh_location::delivery::DeliveryConfig;
 use iroh_location::gate::BatteryState;
 use iroh_location::{LocationFix, LocationNode, RecipientKey, ReplicaListener};
-use streetcryptid_repeater::stash_batch::{
-    decode_request, encode_response, BatchResponse, PublishStatus, BATCH_PATH,
-};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::{TcpListener, TcpStream};
 
 /// Long enough that a push which does not wait for the grant is always refused first.
 const GRANT_TAKES: Duration = Duration::from_millis(600);
 
-/// What the stash knows. `registered` stands for "our namespace is granted": one phone, one trail.
+/// The stash: an iroh node that carries whatever it was granted, and how many grants it took.
 #[derive(Default)]
 struct Stash {
-    registered: bool,
-    /// Hashes of the sealed content held, which is what a friend would be able to fetch.
-    stored: BTreeSet<Vec<u8>>,
-    batches: Vec<PublishStatus>,
+    node: Option<Arc<LocationNode>>,
+    grants: usize,
 }
 
 async fn serve(state: Arc<Mutex<Stash>>) -> String {
@@ -66,30 +63,18 @@ async fn answer(mut socket: TcpStream, state: Arc<Mutex<Stash>>) {
     };
     let (status, reply) = if head.starts_with("post /v1/namespaces ") {
         tokio::time::sleep(GRANT_TAKES).await;
-        state.lock().unwrap().registered = true;
+        let ticket = serde_json::from_slice::<serde_json::Value>(&body)
+            .ok()
+            .and_then(|v| v["read_ticket"].as_str().map(str::to_owned));
+        let node = state.lock().unwrap().node.clone();
+        if let (Some(node), Some(ticket)) = (node, ticket) {
+            // A profile ticket is not a trail; the stash here carries trails only.
+            let _ = node.import_doc_ticket(ticket).await;
+        }
+        state.lock().unwrap().grants += 1;
         (201, Vec::new())
-    } else if head.starts_with(&format!("post {BATCH_PATH} ")) {
-        let request = decode_request(&body).expect("a batch request");
-        let mut stash = state.lock().unwrap();
-        let status = if stash.registered {
-            PublishStatus::Stored
-        } else {
-            PublishStatus::UnknownNamespace
-        };
-        if stash.registered {
-            stash
-                .stored
-                .extend(request.publish.iter().map(|e| e.content.clone()));
-        }
-        if !request.publish.is_empty() {
-            stash.batches.push(status);
-        }
-        let response = BatchResponse {
-            published: vec![status; request.publish.len()],
-            ..Default::default()
-        };
-        (200, encode_response(&response))
     } else {
+        // A content upload for a slot this stash does not track.
         (409, Vec::new())
     };
     let head = format!(
@@ -169,14 +154,16 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
         .await
         .unwrap();
 
-    // The stash's iroh half: a live node that was never granted our trail, so a push to it ends in
-    // `NotFound`, as it did on the night.
-    let stash_endpoint = start_node().await;
-    let state = Arc::new(Mutex::new(Stash::default()));
+    // The stash: an iroh node, and the HTTP API that grants it a namespace.
+    let stash_node = start_node().await;
+    let state = Arc::new(Mutex::new(Stash {
+        node: Some(stash_node.clone()),
+        grants: 0,
+    }));
     let url = serve(state.clone()).await;
     phone
         .set_delivery_config(DeliveryConfig {
-            peer_tickets: vec![stash_endpoint.ticket().await.unwrap()],
+            peer_tickets: vec![stash_node.ticket().await.unwrap()],
             stash_base_url: Some(url),
             stash_psk: None,
             stash_receive_only: false,
@@ -185,41 +172,71 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
         .unwrap();
     // The opt-in's own grant, which the restart below wipes out.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while !state.lock().unwrap().registered {
+        while state.lock().unwrap().grants == 0 {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
     .await
     .expect("opting in grants our namespace");
     // Let every registration of that grant answer, so none lands after the restart.
-    tokio::time::sleep(GRANT_TAKES).await;
+    tokio::time::sleep(GRANT_TAKES * 2).await;
 
     let now = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .unwrap()
         .as_millis() as u64;
     publish(&phone, now, 0.0).await;
-    let before = state.lock().unwrap().stored.len();
-    assert!(
-        before > 1,
-        "the fix and the control record beside it: {before}"
+    assert_eq!(
+        read_via(&phone, &stash_node, &friend).await,
+        Some(now),
+        "a granted stash carries the publish"
     );
 
-    // The restart: grants and entries are gone, minutes after the last grant.
-    *state.lock().unwrap() = Stash::default();
+    // The restart: the stash no longer knows our trail, minutes after the last grant.
+    let trail = phone.doc_ticket().await.unwrap();
+    assert!(stash_node.forget_doc_ticket(trail).await.unwrap());
+    let granted = state.lock().unwrap().grants;
     publish(&phone, now + 60_000, 0.01).await;
 
-    let stash = state.lock().unwrap();
-    assert_eq!(
-        stash.batches,
-        [PublishStatus::UnknownNamespace, PublishStatus::Stored],
-        "refused once, granted, then stored within the same publish"
-    );
     assert!(
-        stash.stored.len() >= before,
-        "slots earlier batches stored are sent again too: {} < {before}",
-        stash.stored.len()
+        state.lock().unwrap().grants > granted,
+        "the refused push asked for a grant"
     );
+    assert_eq!(
+        read_via(&phone, &stash_node, &friend).await,
+        Some(now + 60_000),
+        "refused, granted and pushed again within the one publish"
+    );
+}
+
+/// The newest position `friend` can open from `phone`'s trail, pulled from the stash alone.
+async fn read_via(
+    phone: &Arc<LocationNode>,
+    stash: &Arc<LocationNode>,
+    friend: &Arc<LocationNode>,
+) -> Option<u64> {
+    friend
+        .import_doc_ticket(phone.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    let via = vec![stash.ticket().await.unwrap()];
+    // The stash collects an entry's bytes from the phone just after it takes the record.
+    for _ in 0..20 {
+        let _ = friend.sync_latest(via.clone(), None).await;
+        let newest = friend
+            .read_latest_ratcheted()
+            .await
+            .unwrap()
+            .iter()
+            .filter(|e| e.author == phone.endpoint_id())
+            .map(|e| e.fix.ts)
+            .max();
+        if newest.is_some() {
+            return newest;
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+    None
 }
 
 /// Counts the announcements that name nobody: "the stash has answered the pull in flight".

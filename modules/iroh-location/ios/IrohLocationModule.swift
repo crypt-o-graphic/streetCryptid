@@ -114,6 +114,9 @@ private func dataToHex(_ data: Data) -> String {
 /// two roots, and duplicating the rule is how the two halves of it drift apart.
 func nodeStorageRoots() -> (data: URL, state: URL) {
   let fm = FileManager.default
+  // Every node is built from these roots, by the app or by the background runtime, so this is
+  // the one place that runs before either: the wake kit goes where the extension can read it.
+  if let kit = WakeShared.kitDirectory { setWakeKitDir(dir: kit.path) }
   let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
   // Application Support is not guaranteed to exist; createDirectory below makes it.
   let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -1132,7 +1135,7 @@ public final class IrohLocationModule: Module {
       TelemetryConfigurator.apply(endpoint: endpoint, instanceId: instanceId, remember: true)
     }
 
-    /// Silent wake pushes (`PushWake`): whether this phone asks for them, and from which service.
+    /// Location-push wakes (`PushWake`): whether this phone asks for them, and from which service.
     Function("configurePushWake") { (enabled: Bool, url: String, psk: String) in
       PushWake.configure(enabled: enabled, url: url, psk: psk)
     }

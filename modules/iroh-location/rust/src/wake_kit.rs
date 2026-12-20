@@ -54,6 +54,8 @@ use crate::durable::{sync_dir, write_atomic};
 use crate::ratchet::{BootHeader, MessageKey, RatchetHeader, KEY_LEN, KID_LEN, SESSION_ID_LEN};
 use crate::seq_store::{SeqError, SeqStore};
 use crate::sessions::{DropReason, SessionError, SessionManager};
+use crate::StoredFix;
+use iroh::EndpointAddr;
 
 /// Tickets in a full kit: a day of two-hourly wakes.
 pub const KIT_TICKETS: usize = 12;
@@ -112,6 +114,46 @@ struct StoredTicket {
     wraps: Vec<StoredWrap>,
 }
 
+/// Everything a publish needs besides the ticket, copied from the app's stores when the kit is
+/// minted, because the spender can open none of them (`wake_publish.rs`).
+#[derive(Clone, Default, Serialize, Deserialize)]
+pub struct WakePlan {
+    /// Our trail namespace's secret: what makes an entry in it ours to write.
+    pub namespace_secret: [u8; 32],
+    /// The iroh-docs author the app signs entries with. The spender signs with the same one, so
+    /// its entry replaces the app's in the one slot instead of sitting beside it.
+    pub docs_author: [u8; 32],
+    /// Who to reconcile with over iroh: the stash and every repeater carrying our trail.
+    pub peers: Vec<EndpointAddr>,
+    pub relay_urls: Vec<String>,
+    pub relay_auth_token: String,
+    pub relay_enabled: bool,
+    /// The last position the app published, for a wake that gets no fresh fix.
+    pub last_fix: Option<StoredFix>,
+    /// `FIX_STATE_*` as the app last declared it.
+    pub last_state: Option<u8>,
+    /// Where a standing `parked` was declared, when `last_state` is parked.
+    pub parked_at: Option<StoredFix>,
+    /// The app's `LIMIT_*` bits, stamped on every envelope as the drain does.
+    pub limits: u8,
+}
+
+impl Drop for WakePlan {
+    fn drop(&mut self) {
+        self.namespace_secret.zeroize();
+        self.docs_author.zeroize();
+    }
+}
+
+impl std::fmt::Debug for WakePlan {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("WakePlan")
+            .field("peers", &self.peers.len())
+            .field("last_state", &self.last_state)
+            .finish()
+    }
+}
+
 #[derive(Serialize, Deserialize)]
 struct KitFile {
     id: [u8; KIT_ID_LEN],
@@ -119,14 +161,19 @@ struct KitFile {
     minted_ms: u64,
     expires_ms: u64,
     tickets: Vec<StoredTicket>,
+    plan: WakePlan,
 }
 
 /// One envelope the spender published from a ticket.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Published {
     pub seq: u64,
-    /// The envelope's signed timestamp.
-    pub ts: u64,
+    /// The position sealed, with the envelope's signed timestamp.
+    pub fix: StoredFix,
+    /// `FIX_STATE_*` as stamped.
+    pub state: Option<u8>,
+    /// Whether `fix` was measured on this wake, or is the app's last one sent again.
+    pub fresh: bool,
 }
 
 #[derive(Default, Serialize, Deserialize)]
@@ -142,6 +189,51 @@ pub struct Ticket {
     /// The envelope's `seq`, reserved from the app's counter when the kit was minted.
     pub seq: u64,
     wraps: Vec<SealWrap>,
+    /// The envelope author: this device's endpoint id.
+    pub author: Vec<u8>,
+    pub plan: WakePlan,
+    /// Tickets still in the kit after this one.
+    pub left: usize,
+    /// How long ago the kit was minted, which is how long ago the app last finished a wake.
+    pub kit_age_ms: u64,
+}
+
+/// Why [`KitStore::spend`] had nothing to give.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Empty {
+    /// The app has published since it last minted, or has never minted.
+    NoKit,
+    Expired,
+    UsedUp,
+    /// The ticket was taken, and every recipient in it has lapsed.
+    AllLapsed,
+}
+
+impl Empty {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            Empty::NoKit => "no_kit",
+            Empty::Expired => "kit_expired",
+            Empty::UsedUp => "kit_used_up",
+            Empty::AllLapsed => "all_lapsed",
+        }
+    }
+}
+
+/// What [`KitStore::spend`] did.
+#[derive(Debug)]
+pub enum Spend {
+    Ticket(Box<Ticket>),
+    Empty(Empty),
+}
+
+impl Spend {
+    pub fn ticket(self) -> Option<Ticket> {
+        match self {
+            Spend::Ticket(ticket) => Some(*ticket),
+            Spend::Empty(_) => None,
+        }
+    }
 }
 
 impl std::fmt::Debug for Ticket {
@@ -160,9 +252,10 @@ impl Ticket {
     }
 
     /// Seal `payload` under this ticket: the same [`crypto::seal_v3`] the app's own publish
-    /// calls, with the ticket's reserved `seq` and its minted wraps.
+    /// calls, with the ticket's reserved `seq` and its minted wraps. Once: the wraps are consumed,
+    /// and a second call seals for nobody.
     pub fn seal(
-        self,
+        &mut self,
         signing_seed: &[u8],
         author: &[u8],
         ts: u64,
@@ -175,7 +268,7 @@ impl Ticket {
             ts,
             crate::DOCS_MESH_EPOCH,
             payload,
-            self.wraps,
+            std::mem::take(&mut self.wraps),
         )
     }
 }
@@ -300,6 +393,23 @@ impl KitStore {
         }
     }
 
+    /// What is left of the kit on disk: `(tickets not yet taken, age)`, or `None` with no usable
+    /// kit (absent, unreadable or expired). Read-only, so the app may ask.
+    pub fn remaining(&self, now_ms: u64) -> Option<(usize, u64)> {
+        let kit = self.read::<KitFile>(&self.kit_path(), KIT_AAD).ok()??;
+        if now_ms >= kit.expires_ms {
+            return None;
+        }
+        let taken = match self.read::<SpentFile>(&self.spent_path(), SPENT_AAD) {
+            Ok(Some(spent)) if spent.kit == kit.id => spent.taken as usize,
+            _ => 0,
+        };
+        Some((
+            kit.tickets.len().saturating_sub(taken),
+            now_ms.saturating_sub(kit.minted_ms),
+        ))
+    }
+
     /// Whether a kit is on disk (readable or not).
     pub fn exists(&self) -> bool {
         self.kit_path().exists()
@@ -315,16 +425,15 @@ impl KitStore {
 
     // ── the spender's side ──────────────────────────────────────────────────────────────────
 
-    /// Take the next ticket, or `None` when there is nothing to spend: no kit, an expired one, a
-    /// used-up one, or a ticket whose every recipient has lapsed.
+    /// Take the next ticket, or say why there is none.
     ///
     /// The ticket is marked taken on disk before this returns (rule 1), whatever becomes of it.
-    pub fn spend(&self, now_ms: u64) -> Result<Option<Ticket>, KitError> {
-        let Some(kit) = self.read::<KitFile>(&self.kit_path(), KIT_AAD)? else {
-            return Ok(None);
+    pub fn spend(&self, now_ms: u64) -> Result<Spend, KitError> {
+        let Some(mut kit) = self.read::<KitFile>(&self.kit_path(), KIT_AAD)? else {
+            return Ok(Spend::Empty(Empty::NoKit));
         };
         if now_ms >= kit.expires_ms {
-            return Ok(None);
+            return Ok(Spend::Empty(Empty::Expired));
         }
         let mut spent = self
             .read::<SpentFile>(&self.spent_path(), SPENT_AAD)?
@@ -336,10 +445,11 @@ impl KitStore {
             spent.taken = 0;
         }
         let index = spent.taken as usize;
-        let mut tickets = kit.tickets;
+        let mut tickets = std::mem::take(&mut kit.tickets);
         if index >= tickets.len() {
-            return Ok(None);
+            return Ok(Spend::Empty(Empty::UsedUp));
         }
+        let left = tickets.len() - index - 1;
         spent.taken += 1;
         self.write(&self.spent_path(), SPENT_AAD, &spent)?;
 
@@ -357,13 +467,17 @@ impl KitStore {
             })
             .collect();
         if wraps.is_empty() {
-            return Ok(None);
+            return Ok(Spend::Empty(Empty::AllLapsed));
         }
-        Ok(Some(Ticket {
+        Ok(Spend::Ticket(Box::new(Ticket {
             kit: kit.id,
             seq: stored.seq,
             wraps,
-        }))
+            author: std::mem::take(&mut kit.author),
+            plan: std::mem::take(&mut kit.plan),
+            left,
+            kit_age_ms: now_ms.saturating_sub(kit.minted_ms),
+        })))
     }
 
     /// Whether the kit `ticket` came from is still the one on disk. Checked just before sending:
@@ -401,6 +515,7 @@ pub fn mint(
     seq: &SeqStore,
     author: &[u8],
     peers: &[Vec<u8>],
+    plan: WakePlan,
     now_ms: u64,
 ) -> Result<MintReport, KitError> {
     store.clear()?;
@@ -443,6 +558,7 @@ pub fn mint(
         minted_ms: now_ms,
         expires_ms: now_ms.saturating_add(KIT_TTL_MS),
         tickets,
+        plan,
     };
     store.write(&store.kit_path(), KIT_AAD, &kit)?;
     Ok(MintReport {

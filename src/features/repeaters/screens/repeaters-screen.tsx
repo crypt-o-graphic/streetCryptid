@@ -30,7 +30,7 @@ import { useRepeaters } from '../hooks/use-repeaters';
  *   sending and receiving are separate there: carry your trail on it, and read friends from it.
  *   Carrying implies reading. Turning carrying off leaves reading on — most friends are reachable
  *   only there — and a phone that carries itself on its own repeater can stop at that. An iPhone
- *   that uses it is also woken by a silent push (`wake/`) unless that is switched off.
+ *   that uses it is also woken by a location push (`wake/`) unless that is switched off.
  * - WHO CARRIES YOUR LOCATION: your own roster (opening Your repeaters, where its machines, policy
  *   and people live), and every other roster that carries you. Off is a Withdraw.
  * - OFFERED: rosters on friends' cards (§4.2) or offered at pairing. On asks first, in a sheet that

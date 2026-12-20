@@ -20,7 +20,7 @@ One repository, four products, their website and a wake service, one Cargo works
   Its own notes: `website/README.md`. A new repeater platform or install step changes
   `website/site/repeater/` in the same pull request.
 - **The wake service** — `wake/` (crate `streetcryptid-wake`): sends registered iPhones an identical
-  silent push on a timer. Every push to main that touches it publishes an image and chart
+  location push on a timer. Every push to main that touches it publishes an image and chart
   (`release-wake.yml`); no tags. CI tests it in the repeater server's lane. `wake/README.md`.
 - **Shared** — `repeater/host` (the desktop repeater both Windows and Linux run: node, identity,
   settings, the line protocol), `repeater/protocol` (the roster and wire the phone and every
@@ -269,16 +269,41 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   badges (`refreshSessionHealth`); they were written only by the JS publish path. (4)
   `engine.ingest` / `engine.heartbeat` are emitted by `DrainEngine` itself, with the JS
   `sc.drop_reason` spellings (`publish::drop_reason`), so JS-free wakes are observable.
-- **A silent push wakes a parked iPhone, and nothing may trigger one but the clock** (`wake/`,
-  `PushWake.swift`, 2026-12-15). iOS left parked friends' phones dead for days with no fence, visit
-  or refresh to bring them back. The service wakes whole groups with one identical empty push every
-  two hours. Never send one because an entry arrived or a friend asked: that tells Apple who talks
-  to whom. Never give the stash a push token or the wake service an endpoint id, since holding both
-  joins a real person to a trail (ARCHITECTURE §10). Groups come from a keyed hash of the token and
-  nothing else. On the phone a wake takes a fresh fix first (10 s), then `servicePush` publishes and
-  pulls; the completion handler runs exactly once, by 25 s. `wake.push_*` counts it. The setting is
-  on by default (opt-out, decided 2026-12-16), no token is sent before the phone shares in the
-  background, and it exists only on iOS, with `EXPO_PUBLIC_WAKE_URL` set and the official stash in use.
+- **A location push wakes a parked iPhone's extension, never the app, and nothing may trigger one
+  but the clock** (`wake/`, `PushWake.swift`, `ios/extension/LocationPushService.swift`,
+  `rust/src/wake_kit.rs`, `rust/src/wake_publish.rs`; `docs/social/LOCATION-PUSH-PLAN.md`). In the
+  week to 2026-12-19 every one of twelve iPhones had gaps of over two hours, the longest 14 to
+  89 h. The service sends whole groups one identical empty push every two hours. Never send one
+  because an entry arrived or a friend asked: that tells Apple who talks to whom. Never give the
+  stash a push token or the wake service an endpoint id (ARCHITECTURE §10). Rules on the phone:
+  - **The extension opens none of the app's stores and builds no node on the app's identity.**
+    The suspended app still holds them. The app sets keys aside instead: a wake kit of 12 tickets
+    (reserved `seq` + one ratchet wrap per friend, already stepped past), valid 24 h. Only the app
+    writes `kit.bin`, only the extension writes `spent.bin`. Every publish DELETES the kit before
+    deriving its own wraps, and `WakeKitMinter` mints again 1.5 s after the last publish of a
+    burst. Do not mint per publish without the debounce: each mint steps every friend's chain 12
+    positions.
+  - **One wake is one fix, one seal and one iroh push**, to the stash and the repeaters carrying
+    the trail: a throwaway endpoint identity, an in-memory replica of our own namespace, and the
+    app's own `TrailDocs::push`. There is no HTTP road (the stash's batch endpoint is being shut
+    down); do not add one back to save the endpoint. The wake waits for a peer to fetch the bytes
+    (`iroh_fetched`), because a peer holding only the record cannot serve it, and only then
+    counts as `published`.
+  - **The extension target is not a pod** (`plugins/withLocationPushExtension.js`). It compiles
+    `LocationPushService.swift`, `WakeShared.swift` and the generated bindings against the same
+    XCFramework. Keep Expo, React and `UIApplication` out of it. The App Group
+    (`group.<bundle id>`) carries the kit, the shared defaults and the Keychain copy of the
+    identity; `push-wake-config.test.ts` holds the plugin and the Swift to one group id.
+  - **Read it from `device.health`**: `wake.push_*` / `wake.kit_*` say whether the phone CAN be
+    woken (token age, registration error, kit on disk), `wake.ext_*` what the extension did
+    (`ext_begun`, `ext_published`, `ext_died`, `ext_last_outcome`), and `wake.extension` /
+    `wake.push` spans carry each wake's fix, stash and iroh results, memory and CPU. See
+    `infra/otel/README.md`.
+
+  The setting is on by default (opt-out, decided 2026-12-16), needs Always authorization, and
+  exists only on iOS with `EXPO_PUBLIC_WAKE_URL` set and the official stash in use. Not yet run
+  on a physical iPhone as of 2026-12-20.
+
 - **Never hold a `CLBackgroundActivitySession`.** Apple documents it as "an object that manages a
   visual indicator", and on our `Always`-authorized iPhones it still put a persistent location
   indicator on screen: v2.16.0/v2.17.0 held one for as long as sharing ran and brought back what
@@ -483,9 +508,13 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   unregistered. The node grants on every start, on a stash opt-in change, per imported friend, and
   (floored, 10 min) when an upload reports `untracked` slots — what a stash that forgot us looks
   like. JS's `syncStashGrants` calls `grantStash()` and keeps its HTTP only for older binaries.
-  **A publish the stash refuses as an unknown namespace waits for its re-grant and sends again, from
-  the beginning** (`stash_batch`, `REGRANT_WAIT`): on 2026-12-13 the grant ran beside the iroh push,
-  the push lost by 45 ms, and an iPhone was suspended with a session restart its friend never got.
+  **A publish goes to the stash over iroh only, and one the stash refuses waits for its re-grant
+  and pushes again** (`regrant_and_push_stash`, `REGRANT_WAIT`, span `stash.regrant_push`): on
+  2026-12-13 the grant ran beside the iroh push, the push lost by 45 ms, and an iPhone was
+  suspended with a session restart its friend never got. The phone no longer calls the stash's
+  HTTP batch endpoint at all (it is being shut down). A pull syncs with the stash over iroh, and
+  an open app's pull takes the stash first and alone (`trail.sync.stash`, at most 8 s) so the app
+  can be told the stash has answered before friends' phones are waited for. Granting (`POST /v1/namespaces`) and the content upload after a push are still HTTP.
 - **`IrohBackgroundBootstrap.swift` runs before React, and must return `true`.**
   `ExpoAppDelegateSubscriberManager` reduces `willFinishLaunchingWithOptions` with
   `?? false || result` and short-circuits to `true` only when NO subscriber implements it; once ours

@@ -66,10 +66,6 @@ pub enum LocationRuntimeKind {
     /// `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
     /// refresh that ran, one that never ran and one that was never accepted looked the same.
     Refresh,
-    /// A silent push from the wake service (`PushWake`). One per push iOS delivered, at its end:
-    /// `reason` is `completed`, `deadline` (our own 25 s bound) or `skipped`, and `detail` has
-    /// `ran_ms`, the fetched position's `accuracy_m` (or `fix=none`), and `why` for a skip.
-    Push,
 }
 
 impl LocationRuntimeKind {
@@ -89,7 +85,6 @@ impl LocationRuntimeKind {
             Self::PublishAssertion => "publish_assertion",
             Self::FenceRearm => "fence_rearm",
             Self::Refresh => "refresh",
-            Self::Push => "push",
         }
     }
 }
@@ -270,7 +265,6 @@ mod tests {
             LocationRuntimeKind::PublishAssertion,
             LocationRuntimeKind::FenceRearm,
             LocationRuntimeKind::Refresh,
-            LocationRuntimeKind::Push,
         ] {
             record_location_runtime(event(kind));
         }
@@ -293,7 +287,6 @@ mod tests {
             LocationRuntimeKind::PublishAssertion,
             LocationRuntimeKind::FenceRearm,
             LocationRuntimeKind::Refresh,
-            LocationRuntimeKind::Push,
         ];
         let spellings: std::collections::HashSet<_> = all.iter().map(|k| k.as_str()).collect();
         assert_eq!(spellings.len(), all.len());

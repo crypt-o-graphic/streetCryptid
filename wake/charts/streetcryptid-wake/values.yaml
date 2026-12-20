@@ -14,12 +14,11 @@ fullnameOverride: ''
 existingSecret: ''
 
 config:
-  # The app's bundle id.
+  # The app's bundle id. The service sends to `<this>.location-query`.
   apnsTopic: com.unrealjune.streetcryptid
   # https://api.sandbox.push.apple.com reaches development builds instead, and only those.
   apnsUrl: https://api.push.apple.com
-  # How often every phone is woken. Apple advises at most two or three an hour; the service
-  # refuses to go below 30.
+  # How often every phone is woken. The service refuses to go below 30.
   periodMinutes: 120
 
 # The encrypted tokens. Losing this volume costs each phone its wakes until it next opens the app

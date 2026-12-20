@@ -1,7 +1,7 @@
 import type { PersistentKV } from './background/persistent-kv';
 
 /**
- * Whether this phone asks to be woken by silent pushes (Settings → Repeaters, iPhone only). See
+ * Whether this phone asks to be woken by location pushes (Settings → Repeaters, iPhone only). See
  * `PushWake.swift` for what a wake does and what the service is told.
  */
 const PUSH_WAKE_KEY = 'sc.social.pushWake';

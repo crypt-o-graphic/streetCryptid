@@ -1,15 +1,54 @@
 /**
- * A silent push reaches the app only if the build declares both of these, and a build missing one
- * says nothing: iOS just never delivers. `PushWake.swift` is the other half.
+ * A location push starts the extension only if the build has every one of these, and a build
+ * missing one says nothing: iOS just never delivers, or never gives a token. The plugin is the
+ * build's half; `PushWake.swift`, `WakeShared.swift` and the extension are the other.
  */
 import { readFileSync } from 'fs';
 import path from 'path';
 
-const { expo } = JSON.parse(
-  readFileSync(path.resolve(__dirname, '../../../../app.json'), 'utf8')
-) as { expo: { ios: { infoPlist: Record<string, unknown>; entitlements: object } } };
+const root = path.resolve(__dirname, '../../../..');
+const read = (file: string) => readFileSync(path.join(root, file), 'utf8');
 
-it('declares the background mode and the push entitlement', () => {
-  expect(expo.ios.infoPlist.UIBackgroundModes).toContain('remote-notification');
+const { expo } = JSON.parse(read('app.json')) as {
+  expo: {
+    plugins: unknown[];
+    ios: { bundleIdentifier: string; infoPlist: Record<string, unknown>; entitlements: object };
+  };
+};
+
+it('keeps the push entitlement and adds the extension through its plugin', () => {
   expect(expo.ios.entitlements).toHaveProperty('aps-environment');
+  expect(expo.plugins).toContain('./plugins/withLocationPushExtension');
+  // The app is not woken by pushes any more: the extension is.
+  expect(expo.ios.infoPlist.UIBackgroundModes).not.toContain('remote-notification');
+});
+
+it('shares one App Group between the plugin and the Swift on both sides', () => {
+  const group = `group.${expo.ios.bundleIdentifier}`;
+  expect(read('modules/iroh-location/ios/WakeShared.swift')).toContain(
+    `static let appGroup = "${group}"`
+  );
+  expect(read('plugins/withLocationPushExtension.js')).toContain(
+    'return `group.${config.ios.bundleIdentifier}`'
+  );
+});
+
+it('keeps the extension out of the pod and its shared file in it', () => {
+  // The pod globs `*.swift` at the top level only. The extension's file must stay in a
+  // subdirectory, or it is compiled into the app, where `CLLocationPushServiceExtension`
+  // has no business; and `WakeShared.swift` must stay at the top, or the app cannot mint for it.
+  const podspec = read('modules/iroh-location/ios/IrohLocation.podspec');
+  expect(podspec).toContain("s.source_files = '*.swift', 'generated/**/*.swift'");
+  expect(() => read('modules/iroh-location/ios/extension/LocationPushService.swift')).not.toThrow();
+});
+
+it('never lets the extension open the app\u2019s stores or start a node', () => {
+  const swift = read('modules/iroh-location/ios/extension/LocationPushService.swift')
+    .split('\n')
+    .filter((line) => !line.trim().startsWith('//'))
+    .join('\n');
+  for (const forbidden of ['nodeHost(', 'acquireBackground', 'LocationNode', 'UIApplication']) {
+    expect(swift).not.toContain(forbidden);
+  }
+  expect(swift).toContain('wakePublish(');
 });

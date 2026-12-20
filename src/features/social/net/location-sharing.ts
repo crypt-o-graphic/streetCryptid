@@ -362,7 +362,7 @@ export interface SharingSnapshot {
   stash: { available: boolean; optedIn: boolean; endpointId?: string | null };
   /** Which route sealed envelopes take, what was asked for, and what this build can offer. */
   officialRepeater: OfficialRepeaterSnapshot;
-  /** Waking this iPhone with silent pushes from the official service. */
+  /** Waking this iPhone with location pushes from the official service. */
   pushWake: PushWakeSnapshot;
   /** Live iroh endpoint addresses and known peer path usage for the diagnostics screen. */
   transportDiagnostics: {
@@ -1137,7 +1137,7 @@ export class LocationSharingService {
     };
   }
 
-  /** Ask for, or stop, silent wake pushes (Settings → Repeaters). */
+  /** Ask for, or stop, location wake pushes (Settings → Repeaters). */
   async setPushWake(on: boolean): Promise<void> {
     this.pushWakeOn = on;
     await savePushWake(this.kv, on);

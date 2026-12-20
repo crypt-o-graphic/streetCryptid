@@ -134,17 +134,18 @@ enum BackgroundWakeLedger {
   private static let refreshOsDueAt = "sc.bg.refresh_os_due_at_ms"
   private static let refreshOsProbedAt = "sc.bg.refresh_os_probed_at_ms"
 
-  /// Silent pushes from the wake service (`PushWake`). `received` against the two-hourly schedule
-  /// says how many Apple and iOS let through; `fix` how many found a fresh position.
-  private static let pushReceived = "sc.bg.push_received"
-  private static let pushCompleted = "sc.bg.push_completed"
-  private static let pushDeadline = "sc.bg.push_deadline"
-  private static let pushSkipped = "sc.bg.push_skipped"
-  private static let pushFix = "sc.bg.push_fix"
+  /// Location-push wakes (`PushWake`): what THIS process did to make them possible. What the
+  /// extension did with each push is `WakeExtensionLedger`'s, in the App Group.
   private static let pushUploadFailed = "sc.bg.push_upload_failed"
+  private static let kitMinted = "sc.bg.kit_minted"
+  private static let kitMintFailed = "sc.bg.kit_mint_failed"
   /// State, not counts: not reset.
-  private static let pushLastAt = "sc.bg.push_last_at_ms"
   private static let pushRegistrationError = "sc.bg.push_registration_error"
+  private static let pushTokenAt = "sc.wake.token_at_ms"
+  private static let kitMintedAt = "sc.bg.kit_minted_at_ms"
+  private static let kitRecipients = "sc.bg.kit_recipients"
+  private static let kitMintError = "sc.bg.kit_mint_error"
+  private static let identityShareStatus = "sc.bg.identity_share_status"
 
   /// Marks of an open window. Absent means nothing is being timed, which is the ordinary state of a
   /// foregrounded app.
@@ -528,27 +529,14 @@ enum BackgroundWakeLedger {
     defaults.set(nowMs(), forKey: refreshOsProbedAt)
   }
 
-  // MARK: - Silent pushes
-
-  static func notePushReceived() {
-    bump(pushReceived)
-    defaults.set(nowMs(), forKey: pushLastAt)
-  }
-
-  /// `reason` is `PushWake`'s: `completed`, `deadline` or `skipped`.
-  static func notePushEnded(_ reason: String, hadFix: Bool) {
-    switch reason {
-    case "completed": bump(pushCompleted)
-    case "deadline": bump(pushDeadline)
-    default: bump(pushSkipped)
-    }
-    if hadFix { bump(pushFix) }
-  }
+  // MARK: - Location-push wakes
 
   static func notePushUpload(ok: Bool) {
     if !ok { bump(pushUploadFailed) }
   }
 
+  /// Why iOS gave no location-push token (`not_always`, or the error's domain and code), or `nil`
+  /// once it has.
   static func notePushRegistration(error: String?) {
     if let error {
       defaults.set(error, forKey: pushRegistrationError)
@@ -557,21 +545,50 @@ enum BackgroundWakeLedger {
     }
   }
 
-  private static func pushSnapshot(into out: inout [String: Any]) {
-    for (key, name) in [
-      (pushReceived, "push_received"), (pushCompleted, "push_completed"),
-      (pushDeadline, "push_deadline"), (pushSkipped, "push_skipped"), (pushFix, "push_fix"),
-      (pushUploadFailed, "push_upload_failed"),
-    ] {
-      out[name] = defaults.integer(forKey: key)
+  /// A wake kit was minted (`recipients` friends in each ticket), or minting failed.
+  static func noteKitMint(recipients: Int?, error: String?) {
+    if let recipients {
+      bump(kitMinted)
+      defaults.set(nowMs(), forKey: kitMintedAt)
+      defaults.set(recipients, forKey: kitRecipients)
+      defaults.removeObject(forKey: kitMintError)
+    } else {
+      bump(kitMintFailed)
+      defaults.set(String((error ?? "unknown").prefix(160)), forKey: kitMintError)
     }
+  }
+
+  /// The Keychain's answer when the identity was last shared with the extension (0 is success;
+  /// -34018 is a build without the App Group).
+  static func noteIdentityShare(_ status: Int32) {
+    defaults.set(Int(status), forKey: identityShareStatus)
+  }
+
+  /// `push_*` and `kit_*`: whether this phone can be woken at all. `ext_*`: what happened when it
+  /// was. A phone with `push_enabled`, a fresh `push_token_age_ms` and a kit on disk that shows no
+  /// `ext_begun` is one Apple or iOS is not delivering to.
+  private static func pushSnapshot(into out: inout [String: Any]) {
+    out["push_upload_failed"] = defaults.integer(forKey: pushUploadFailed)
+    out["kit_minted"] = defaults.integer(forKey: kitMinted)
+    out["kit_mint_failed"] = defaults.integer(forKey: kitMintFailed)
     out["push_enabled"] = PushWake.isEnabled
-    if let last = defaults.object(forKey: pushLastAt) as? Double {
-      out["push_last_age_ms"] = Int(nowMs() - last)
+    if let at = defaults.object(forKey: pushTokenAt) as? Double, at > 0 {
+      out["push_token_age_ms"] = Int(max(0, nowMs() - at))
     }
     if let error = defaults.string(forKey: pushRegistrationError) {
       out["push_registration_error"] = error
     }
+    if let at = defaults.object(forKey: kitMintedAt) as? Double {
+      out["kit_minted_age_ms"] = Int(max(0, nowMs() - at))
+      out["kit_recipients"] = defaults.integer(forKey: kitRecipients)
+    }
+    if let error = defaults.string(forKey: kitMintError) { out["kit_mint_error"] = error }
+    if let status = defaults.object(forKey: identityShareStatus) as? Int {
+      out["identity_share_status"] = status
+    }
+    out["kit_on_disk"] =
+      WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    WakeExtensionLedger.snapshot(into: &out)
   }
 
   /// The `refresh_*` attributes. `refresh_overdue_ms` is how far past its earliest date the pending
@@ -743,9 +760,8 @@ enum BackgroundWakeLedger {
       refreshSubmitted, refreshSubmitFailed, refreshFired, refreshCompleted, refreshExpired,
       refreshSkipped, refreshDelayMsTotal, refreshDelayMsMax,
     ]
-    let pushes = [
-      pushReceived, pushCompleted, pushDeadline, pushSkipped, pushFix, pushUploadFailed,
-    ]
+    let pushes = [pushUploadFailed, kitMinted, kitMintFailed]
+    WakeExtensionLedger.reset()
     for key in [
       wakes, bgLaunches, jsBoots, cpuTotal, cpuMax, wallTotal, wallAtCpuMax, syncs, dropped,
       windowsOrphaned,
