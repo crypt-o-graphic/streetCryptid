@@ -12154,7 +12154,14 @@ enum class LocationRuntimeKind {
      * `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
      * refresh that ran, one that never ran and one that was never accepted looked the same.
      */
-    REFRESH;
+    REFRESH,
+    /**
+     * A silent push from the wake service (`SilentWake`), which runs the app itself; a location
+     * push runs the extension and is `wake.extension`. One per push iOS delivered, at its end:
+     * `reason` is `completed`, `deadline` (our own 25 s bound) or `skipped`, and `detail` has
+     * `ran_ms`, the fetched position's `accuracy_m` (or `fix=none`), and `why` for a skip.
+     */
+    PUSH;
 
     
 
