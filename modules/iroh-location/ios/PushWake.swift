@@ -15,7 +15,7 @@ import UIKit
 ///
 /// ## What a push runs
 ///
-/// Not this app. A location push starts the Location Push Service Extension
+/// Not this app (the silent pushes that do run it are `SilentWake`'s, on a slower clock). A location push starts the Location Push Service Extension
 /// (`extension/LocationPushService.swift`), a separate small process that takes one position and
 /// publishes it from the wake kit this app left behind (`rust/src/wake_kit.rs`,
 /// `WakeKitMinter` below). The app stays suspended. This file is the app's half: asking iOS for
@@ -43,7 +43,7 @@ enum PushWake {
   private static let tokenAtKey = "sc.wake.token_at_ms"
 
   /// The service forgets a token nobody has refreshed for 30 days.
-  private static let renewAfter: TimeInterval = 7 * 24 * 60 * 60
+  static let renewAfter: TimeInterval = 7 * 24 * 60 * 60
 
   private static let defaults = UserDefaults.standard
   private static var uploading = false
@@ -51,6 +51,8 @@ enum PushWake {
   private static let manager = CLLocationManager()
 
   static var isEnabled: Bool { defaults.bool(forKey: enabledKey) }
+  /// Where tokens of either kind are sent.
+  static var serviceUrl: String { defaults.string(forKey: urlKey) ?? "" }
 
   // MARK: - Opting in and out
 
@@ -79,22 +81,27 @@ enum PushWake {
           manager.stopMonitoringLocationPushes()
           removeToken()
         }
+        SilentWake.unregister()
       }
     }
   }
 
-  /// Ask iOS for the current location-push token and make sure the extension has what it needs.
-  /// Asked on every launch and foreground, because a token can change. Shows no prompt.
+  /// Ask iOS for the current tokens (the location-push one here, the ordinary one through
+  /// `SilentWake`) and make sure the extension has what it needs. Asked on every launch and
+  /// foreground, because a token can change. Shows no prompt.
   static func register() {
     dispatchPrecondition(condition: .onQueue(.main))
     guard ProtectedDataGate.isAvailable else { return }
     WakeShared.defaults?.set(isEnabled, forKey: WakeShared.enabledKey)
     guard isEnabled else {
       if defaults.string(forKey: tokenKey) != nil { removeToken() }  // an opt-out that did not get through
+      SilentWake.retryRemoval()
       return
     }
     // Not sharing yet, or no longer: no new token, and one already there is left to expire.
     guard BackgroundLocationRuntime.wasArmed else { return }
+    // Before the Always check below: a silent push needs no location authorization to arrive.
+    SilentWake.register()
     KeychainDeviceSecrets.shared.shareWithExtension(true)
     // iOS delivers location pushes only to an app allowed to use location at any time.
     guard manager.authorizationStatus == .authorizedAlways else {
@@ -116,14 +123,14 @@ enum PushWake {
     guard isEnabled, BackgroundLocationRuntime.wasArmed else { return }
     BackgroundWakeLedger.notePushRegistration(error: nil)
     let token = deviceToken.map { String(format: "%02x", $0) }.joined()
-    let url = defaults.string(forKey: urlKey) ?? ""
+    let url = serviceUrl
     let age = Date().timeIntervalSince1970 - defaults.double(forKey: tokenAtKey) / 1000
     let current =
       defaults.string(forKey: tokenKey) == token && defaults.string(forKey: tokenUrlKey) == url
       && age >= 0 && age < renewAfter
     guard !current, !uploading else { return }
     uploading = true
-    send("PUT", "/v1/token", token: token, to: url) { ok in
+    send("PUT", "/v1/token", token: token, kind: "location", to: url) { ok in
       uploading = false
       BackgroundWakeLedger.notePushUpload(ok: ok)
       guard ok else { return }  // the next launch, foreground or wake tries again
@@ -154,9 +161,11 @@ enum PushWake {
     }
   }
 
-  /// One request, with no cookies, cache or identifier of ours. `done` runs on main.
-  private static func send(
-    _ method: String, _ path: String, token: String, to base: String,
+  /// One request, with no cookies, cache or identifier of ours. `done` runs on main. `kind` says
+  /// which push a token being registered is for (`location` or `background`); a removal names
+  /// the token alone.
+  static func send(
+    _ method: String, _ path: String, token: String, kind: String? = nil, to base: String,
     done: @escaping (Bool) -> Void
   ) {
     guard let url = URL(string: base + path) else { return done(false) }
@@ -166,7 +175,9 @@ enum PushWake {
     if let psk = defaults.string(forKey: pskKey), !psk.isEmpty {
       request.setValue("Bearer \(psk)", forHTTPHeaderField: "Authorization")
     }
-    request.httpBody = try? JSONSerialization.data(withJSONObject: ["token": token])
+    var body = ["token": token]
+    if let kind { body["kind"] = kind }
+    request.httpBody = try? JSONSerialization.data(withJSONObject: body)
 
     // A token often arrives on a background launch, which iOS may suspend at any moment.
     var assertion = UIBackgroundTaskIdentifier.invalid

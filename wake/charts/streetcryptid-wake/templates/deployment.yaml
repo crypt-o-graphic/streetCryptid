@@ -43,6 +43,8 @@ spec:
               value: {{ .Values.config.apnsUrl | quote }}
             - name: WAKE_PERIOD_MINUTES
               value: {{ .Values.config.periodMinutes | quote }}
+            - name: WAKE_BACKGROUND_EVERY
+              value: {{ .Values.config.backgroundEvery | quote }}
             {{- range list "WAKE_KEY" "WAKE_PSK" "APNS_TEAM_ID" "APNS_KEY_ID" "APNS_KEY" }}
             - name: {{ . }}
               valueFrom:

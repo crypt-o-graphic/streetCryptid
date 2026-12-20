@@ -7,7 +7,7 @@ use std::time::Duration;
 use anyhow::{Context, Result};
 use streetcryptid_wake::apns::{Apns, ApnsConfig};
 use streetcryptid_wake::store::Store;
-use streetcryptid_wake::{now, router, unhex, Service, DEFAULT_PERIOD};
+use streetcryptid_wake::{now, router, unhex, Service, DEFAULT_BACKGROUND_EVERY, DEFAULT_PERIOD};
 
 fn var(name: &str) -> Option<String> {
     std::env::var(name)
@@ -43,6 +43,10 @@ async fn main() -> Result<()> {
         Some(v) => 60 * v.parse::<u64>().context("WAKE_PERIOD_MINUTES")?,
         None => DEFAULT_PERIOD,
     };
+    let background_every = match var("WAKE_BACKGROUND_EVERY") {
+        Some(v) => v.parse::<u64>().context("WAKE_BACKGROUND_EVERY")?,
+        None => DEFAULT_BACKGROUND_EVERY,
+    };
     let psk = var("WAKE_PSK");
     if psk.is_none() {
         tracing::warn!("WAKE_PSK is not set: anyone can register tokens");
@@ -51,7 +55,13 @@ async fn main() -> Result<()> {
         .map_or(Ok(8788), |p| p.parse())
         .context("PORT")?;
 
-    let service = Service::new(Store::open(&dir, &key)?, apns, period, psk);
+    let service = Service::new(
+        Store::open(&dir, &key)?,
+        apns,
+        period,
+        background_every,
+        psk,
+    );
     tracing::info!(registered = service.registered(), port, "wake service up");
 
     let clock = service.clone();

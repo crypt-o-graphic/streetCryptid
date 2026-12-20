@@ -20,7 +20,7 @@ One repository, four products, their website and a wake service, one Cargo works
   Its own notes: `website/README.md`. A new repeater platform or install step changes
   `website/site/repeater/` in the same pull request.
 - **The wake service** — `wake/` (crate `streetcryptid-wake`): sends registered iPhones an identical
-  location push on a timer. Every push to main that touches it publishes an image and chart
+  location push on a timer, and less often an identical silent one. Every push to main that touches it publishes an image and chart
   (`release-wake.yml`); no tags. CI tests it in the repeater server's lane. `wake/README.md`.
 - **Shared** — `repeater/host` (the desktop repeater both Windows and Linux run: node, identity,
   settings, the line protocol), `repeater/protocol` (the roster and wire the phone and every
@@ -300,9 +300,22 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     `wake.push` spans carry each wake's fix, stash and iroh results, memory and CPU. See
     `infra/otel/README.md`.
 
-  The setting is on by default (opt-out, decided 2026-12-16), needs Always authorization, and
-  exists only on iOS with `EXPO_PUBLIC_WAKE_URL` set and the official stash in use. Not yet run
-  on a physical iPhone as of 2026-12-20.
+  - **A silent push runs the app itself, on a slower clock, and is the same switch**
+    (`SilentWake.swift`, `apns::Kind::Background`). The extension cannot pull friends, renew a
+    token, mint the next kit or unstick anything, and a kit is a day of tickets that only the app
+    can replace. So in one location cycle out of three (every six hours, `WAKE_BACKGROUND_EVERY`)
+    the service sends each ordinary push token `content-available`, half a period after the
+    location push, and the app takes one fresh position and runs `servicePush`: a heartbeat under
+    `publish(.push)`, a pull, and so a new kit. The two tokens are separate rows on the service,
+    each registered under its `kind`, and nothing there joins them. Keep it the slower clock: iOS
+    rations silent pushes and delivers fewer to an app sent many, and never to one force-quit.
+    `SilentWake.handle` calls its completion handler exactly once, within 25 s; an unanswered
+    push is how an app stops being sent them. `wake.silent_*` on `device.health` and
+    `location.runtime{event=push}` report it.
+
+  The setting is on by default (opt-out, decided 2026-12-16) and exists only on iOS with
+  `EXPO_PUBLIC_WAKE_URL` set and the official stash in use. The location push needs Always
+  authorization; the silent push does not. Neither has run on a physical iPhone as of 2026-12-20.
 
 - **Never hold a `CLBackgroundActivitySession`.** Apple documents it as "an object that manages a
   visual indicator", and on our `Always`-authorized iPhones it still put a persistent location

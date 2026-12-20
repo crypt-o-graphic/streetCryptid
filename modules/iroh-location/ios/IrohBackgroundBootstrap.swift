@@ -137,8 +137,8 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     if BackgroundLocationRuntime.wasArmed && (background || locationLaunch) {
       BackgroundLocationRuntime.shared.start()
     }
-    // Apple may have changed our location-push token since the last launch. Does nothing if
-    // wakes are switched off.
+    // Apple may have changed either push token since the last launch. Does nothing if wakes are
+    // switched off.
     PushWake.register()
   }
 
@@ -170,6 +170,29 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
 #endif
     defaults.set(defer_, forKey: "sc.bg.rn_deferred")
     return defer_
+  }
+
+  // Silent pushes from the wake service, which run this process. See `SilentWake`. (A location
+  // push never arrives here: iOS hands it to the extension.)
+
+  public func application(
+    _ application: UIApplication,
+    didRegisterForRemoteNotificationsWithDeviceToken deviceToken: Data
+  ) {
+    SilentWake.didRegister(deviceToken)
+  }
+
+  public func application(
+    _ application: UIApplication, didFailToRegisterForRemoteNotificationsWithError error: Error
+  ) {
+    SilentWake.didFailToRegister(error)
+  }
+
+  public func application(
+    _ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+    fetchCompletionHandler completionHandler: @escaping (UIBackgroundFetchResult) -> Void
+  ) {
+    SilentWake.handle(completion: completionHandler)
   }
 
   // Under the scene life cycle UIKit no longer calls these on the app delegate; ExpoAppSceneDelegate

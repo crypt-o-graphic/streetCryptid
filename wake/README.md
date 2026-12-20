@@ -2,22 +2,32 @@
 
 A timer that wakes iPhones. The app registers by default and its owner can switch it off. Every two
 hours it sends each of them the same empty **location push**, through Apple. iOS starts the app's
-Location Push Service Extension for it, which takes a fresh position and publishes it.
+Location Push Service Extension for it, which takes a fresh position and publishes it. Every six
+hours it also sends each of them the same empty **silent push**, which runs the app itself for a
+few seconds: the extension can publish and nothing else, and the app is what pulls friends, renews
+tokens and gets itself unstuck.
 
-Every push is the same request: `apns-push-type: location`, `apns-priority: 10`, `apns-topic:
+Every location push is the same request: `apns-push-type: location`, `apns-priority: 10`, `apns-topic:
 <bundle id>.location-query`, an expiry at the group's next round, and the body `{"aps":{}}`. It is
 not a silent (background) push: there is no `content-available`, and it starts the extension
 rather than the app. Apple's documentation gives each app a budget of location pushes per day
 (about 360 at the time of writing); twelve a day is far inside it.
+
+Every silent push is the same request too: `apns-push-type: background`, `apns-priority: 5`,
+`apns-topic: <bundle id>`, the same expiry and the body `{"aps":{"content-available":1}}`. It
+goes out half a period after the location push, in one period out of `WAKE_BACKGROUND_EVERY`.
+Keep it rare: iOS rations silent pushes, delivers fewer to an app that is sent many, and never
+delivers one to an app its owner force-quit.
 
 It exists because iOS can leave a parked app stopped for days. It is separate from the trail stash on
 purpose: the stash knows which trails changed, this knows push tokens, and no process knows both.
 
 ## What it knows
 
-One encrypted file, `tokens.bin`: each phone's location push token (the one
-`CLLocationManager.startMonitoringLocationPushes` hands the app, not its ordinary push token) and the day it was last renewed, plus when
-each wake group was last sent to. It is never sent a trail, a friend, an endpoint id or an account,
+One encrypted file, `tokens.bin`: push tokens, each with which of the two pushes it is for and the
+day it was last renewed, plus when each kind was last sent. A phone has two: the location push
+token `CLLocationManager.startMonitoringLocationPushes` hands the app, and its ordinary push
+token. They are separate rows and nothing records that two belong to one phone. It is never sent a trail, a friend, an endpoint id or an account,
 and it does not log tokens or addresses.
 
 - A token leaves the file when its owner switches the setting off, when Apple says it is dead, or
@@ -52,24 +62,28 @@ Limits worth being honest about:
 - Grouping protects against someone reading logs or watching from outside. Whoever runs this service
   **and** the stash could change the code to push one phone and see who then connects.
 - Wakes are not guaranteed. iOS delivers a location push only to an app with Always location
-  authorization, and Apple may still drop some.
+  authorization, and Apple may still drop some. Silent pushes are dropped more readily still.
+- Above about 2,000 phones a phone's two tokens fall in different groups, so its two pushes are
+  no longer half a period apart. Its two wakes are still unrelated rows here.
 
 ## Running it
 
-| Variable              | Default                      | Purpose                                                               |
-| --------------------- | ---------------------------- | --------------------------------------------------------------------- |
-| `WAKE_KEY`            | required                     | 64 hex characters: encrypts the file and places tokens in groups.     |
-| `WAKE_PSK`            | none                         | Bearer key the app sends. It ships in the app, so it only stops junk. |
-| `APNS_KEY`            | required                     | Contents of the `.p8` key from Apple. Location pushes need this kind. |
-| `APNS_KEY_ID`         | required                     | That key's id.                                                        |
-| `APNS_TEAM_ID`        | required                     | The Apple team id.                                                    |
-| `APNS_TOPIC`          | required                     | The app's bundle id. The service adds `.location-query` itself.       |
-| `APNS_URL`            | `https://api.push.apple.com` | Development builds need `https://api.sandbox.push.apple.com`.         |
-| `WAKE_PERIOD_MINUTES` | `120`                        | Clamped to 30 minutes – 24 hours.                                     |
-| `WAKE_DATA_DIR`       | `/var/lib/wake`              | Where `tokens.bin` lives.                                             |
-| `PORT`                | `8788`                       | HTTP, behind your TLS proxy. Turn off access logs there.              |
+| Variable                | Default                      | Purpose                                                               |
+| ----------------------- | ---------------------------- | --------------------------------------------------------------------- |
+| `WAKE_KEY`              | required                     | 64 hex characters: encrypts the file and places tokens in groups.     |
+| `WAKE_PSK`              | none                         | Bearer key the app sends. It ships in the app, so it only stops junk. |
+| `APNS_KEY`              | required                     | Contents of the `.p8` key from Apple. Location pushes need this kind. |
+| `APNS_KEY_ID`           | required                     | That key's id.                                                        |
+| `APNS_TEAM_ID`          | required                     | The Apple team id.                                                    |
+| `APNS_TOPIC`            | required                     | The app's bundle id. The service adds `.location-query` itself.       |
+| `APNS_URL`              | `https://api.push.apple.com` | Development builds need `https://api.sandbox.push.apple.com`.         |
+| `WAKE_PERIOD_MINUTES`   | `120`                        | Clamped to 30 minutes – 24 hours.                                     |
+| `WAKE_BACKGROUND_EVERY` | `3`                          | A silent push in one period out of this many. `0` sends none.         |
+| `WAKE_DATA_DIR`         | `/var/lib/wake`              | Where `tokens.bin` lives.                                             |
+| `PORT`                  | `8788`                       | HTTP, behind your TLS proxy. Turn off access logs there.              |
 
-`PUT /v1/token` and `POST /v1/token/remove` both take `{"token":"<hex>"}`. `GET /healthz` is open.
+`PUT /v1/token` takes `{"token":"<hex>","kind":"location"}` or `"kind":"background"` (`location`
+if left out); `POST /v1/token/remove` takes `{"token":"<hex>"}`. `GET /healthz` is open.
 
 ### First deployment
 

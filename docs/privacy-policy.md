@@ -60,18 +60,22 @@ Android. The web app opens Google Maps directions.
 
 On iPhone, **Allow phone to wake and sync** is **on by default** while you use our own stash server
 and share your location in the background. You can turn it off at any time in Settings → Repeaters.
-While it is on, the app sends a push token Apple issues for your device to a wake service we run,
-which every couple of hours sends every registered phone the same empty push. A small part of the
-app then checks your position once and shares it with your friends as usual. You see no
-notification and need not allow any. It needs location access set to Always.
+While it is on, the app sends two push tokens Apple issues for your device to a wake service we run.
+With one, the service sends every registered phone the same empty push every couple of hours; a
+small part of the app then checks your position once and shares it with your friends as usual. That
+one needs location access set to Always. With the other, a few times a day, it sends every
+registered phone the same empty silent push, which lets the app itself run briefly to check your
+position, fetch your friends' positions and prepare for the next wakes. You see no notification
+and need not allow any.
 
-The wake service stores your token encrypted, with the date it was last renewed, and nothing else
+The wake service stores your tokens encrypted, each with the date it was last renewed, and nothing else
 about you: not your location, your friends, your streetCryptid identifiers or your network address.
-It is separate from the stash server, which never receives the token. Pushes go out on a timer to
+It does not record that the two tokens belong to the same phone. It is separate from the stash
+server, which never receives a token. Pushes go out on a timer to
 whole groups of phones at once, never because of something you or a friend did.
 
-A push token is a device-specific identifier. We use it only to wake your phone and never log it, but
-our service has to be able to read it to send a push. Bad actors could get data about you in
+A push token is a device-specific identifier. We use them only to wake your phone and never log them, but
+our service has to be able to read them to send a push. Bad actors could get data about you in
 adversarial network conditions: someone able to watch network traffic, or who broke into our
 servers, could try to match the times phones are woken with the times they connect. They still could
 not read your location, which stays end-to-end encrypted.
@@ -113,9 +117,9 @@ Data reaches the following parties only as described above:
 - Location and trails stored on your device remain until you delete them or
   uninstall the app.
 - Unpairing a friend stops sharing with them.
-- Turning off **Allow phone to wake and sync** deletes your push token from the wake service. It is
-  also deleted when Apple reports it no longer works, or after 30 days without a renewal from the
-  app.
+- Turning off **Allow phone to wake and sync** deletes your push tokens from the wake service. Each
+  is also deleted when Apple reports it no longer works, or after 30 days without a renewal from
+  the app.
 - Uninstalling the app removes all locally stored data from your device.
 - You can export the hexes you have explored to a file from Settings, and
   restore that file on another device. The file contains only the identifiers of

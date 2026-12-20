@@ -102,6 +102,9 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     case visit
     /// The phone walked out of the fence `moving` keeps around its last fix. See `armMovingFence`.
     case movingFence = "moving_fence"
+    /// A silent push from the wake service (`SilentWake`). As a `transition` reason it means the
+    /// push found the phone away from a stop nothing else had noticed it leave.
+    case push
   }
 
   /// Which mechanism confirmed a stop.
@@ -677,9 +680,65 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   /// and no evidence the phone has left it, takes the stop — and the heartbeat that follows then
   /// seals `parked`, which is what the friend's map was waiting to be told.
   func serviceRefresh() async {
-    let proceed = await MainActor.run { () -> (run: Bool, parked: Bool?) in
+    let proceed = await settleStop(.refresh)
+    guard proceed.run else { return }
+    // No `PublishAssertion`: the `BGProcessingTask` that called us is this work's assertion, and
+    // its expiration handler is `NativeRefreshTask`'s.
+    let battery = Self.battery()
+    await heartbeat(battery: battery, parked: proceed.parked, under: nil)
+  }
+
+  /// Service a silent push (`SilentWake`): take in the position it fetched, then do what a refresh
+  /// does. `fix` is `nil` when Core Location had nothing fresh to give in time.
+  func servicePush(fix: CLLocation?) async {
+    let proceed = await settleStop(.push, with: fix)
+    guard proceed.run else { return }
+    let battery = Self.battery()
+    await withCheckedContinuation { (done: CheckedContinuation<Void, Never>) in
+      publish(.push) {
+        await self.heartbeat(battery: battery, parked: proceed.parked, under: $0)
+        done.resume()
+      }
+    }
+  }
+
+  func reportPush(_ reason: String, _ detail: String) {
+    reporter.event(.push, reason: reason, detail: detail)
+  }
+
+  /// Feed a push wake's position to the state machine. Main only.
+  ///
+  /// The ordinary delivery path, with one difference. A parked phone found away from its stop by the
+  /// coarse stream waits for a precise fix before it says so (`unverifiedDeparture`), and keeps
+  /// publishing `parked` at the old place meanwhile. This fix was asked for, is fresh, and is held
+  /// to the same accuracy, so it is that answer; and the wake may not last until another comes.
+  private func takePushFix(_ fix: CLLocation) {
+    if state == .stopped, let anchor = stopAnchor {
+      let reach = fix.horizontalAccuracy + Self.stopAnchorRadiusM
+      // Still there. The heartbeat that follows says `parked`.
+      guard fix.distance(from: anchor) > reach else { return }
+      if fix.horizontalAccuracy <= Self.movingFenceMaxAccuracyM {
+        lastSeenLocation = fix
+        lastDeliveredAt = fix.timestamp
+        enterMoving(reason: .push, at: fix)
+        owesRetraction = true
+        armMovingFence(around: fix)
+        settleClaims(ingesting: Self.fix(from: fix), battery: Self.battery(), lane: .push)
+        return
+      }
+    }
+    locationManager(manager, didUpdateLocations: [fix])
+  }
+
+  /// What a wake that is only a clock may say about motion, after confirming or resuming a stop it
+  /// has the evidence for.
+  private func settleStop(
+    _ reason: WakeReason, with fix: CLLocation? = nil
+  ) async -> (run: Bool, parked: Bool?) {
+    await MainActor.run { () -> (run: Bool, parked: Bool?) in
       guard self.running else { return (false, nil) }
-      self.note(.refresh)
+      if let fix { self.takePushFix(fix) }
+      self.note(reason)
       // A departure still waiting on a precise fix may have one by now in the cache. Only a
       // stop resumed here is a claim; a departure confirmed leaves the retraction to the heartbeat
       // below, since it is not `stopped`.
@@ -701,11 +760,6 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
       }
       return (true, nil)
     }
-    guard proceed.run else { return }
-    // No `PublishAssertion`: the `BGProcessingTask` that called us is this work's assertion, and
-    // its expiration handler is `NativeRefreshTask`'s.
-    let battery = Self.battery()
-    await heartbeat(battery: battery, parked: proceed.parked, under: nil)
   }
 
   /// Take a stop whose dwell has elapsed without a delivery to confirm it. Returns whether we
@@ -2443,7 +2497,7 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
     let trigger = lastWakeReason
     let floorMs: Double
     switch trigger {
-    case .movement, .geofenceExit, .movingFence, .relaunch, .refresh, .visit:
+    case .movement, .geofenceExit, .movingFence, .relaunch, .refresh, .visit, .push:
       floorMs = Self.syncFloorMs
     case .periodic: floorMs = Self.parkedSyncFloorMs
     case .coarseDeparture, .stateChange, .seed: return

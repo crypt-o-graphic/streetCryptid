@@ -1,6 +1,8 @@
 //! The wake service: every registered iPhone gets an identical empty location push on a fixed
-//! timer, and that is all it can do.
+//! timer, and less often an identical silent one, and that is all it can do.
 //!
+//! * The location push starts the app's extension, which publishes one position. The silent push
+//!   runs the app itself, which is what gets a stuck one moving again ([`apns::Kind`]).
 //! * No endpoint sends a push. [`Service::tick`] is called by a clock and by nothing else.
 //! * It knows tokens, and nothing to join them to. The stash knows trails, and no tokens. They are
 //!   separate processes with separate storage so that neither can leak the pair.
@@ -24,7 +26,7 @@ use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 
-use apns::Apns;
+use apns::{Apns, Kind};
 use store::{Refused, Store};
 
 /// A token not registered again for this long is dropped. The app renews weekly.
@@ -38,10 +40,16 @@ pub const DEFAULT_PERIOD: u64 = 2 * 60 * 60;
 pub const MIN_PERIOD: u64 = 30 * 60;
 pub const MAX_PERIOD: u64 = 24 * 60 * 60;
 
+/// A silent push goes out in one location cycle out of this many: every six hours by default.
+/// Apple asks for no more than a few an hour and iOS delivers fewer to an app it is sent often.
+pub const DEFAULT_BACKGROUND_EVERY: u64 = 3;
+
 pub struct Service {
     store: Mutex<Store>,
     apns: Arc<Apns>,
     period: u64,
+    /// Zero sends no silent pushes.
+    background_every: u64,
     psk: Option<String>,
 }
 
@@ -75,11 +83,18 @@ pub fn unhex(text: &str) -> Option<Vec<u8>> {
 }
 
 impl Service {
-    pub fn new(store: Store, apns: Apns, period: u64, psk: Option<String>) -> Arc<Self> {
+    pub fn new(
+        store: Store,
+        apns: Apns,
+        period: u64,
+        background_every: u64,
+        psk: Option<String>,
+    ) -> Arc<Self> {
         Arc::new(Self {
             store: Mutex::new(store),
             apns: Arc::new(apns),
             period: period.clamp(MIN_PERIOD, MAX_PERIOD),
+            background_every,
             psk,
         })
     }
@@ -98,26 +113,50 @@ impl Service {
         self.store().save()
     }
 
-    /// Send the tick that is due, if one is. Returns whether one was.
+    /// Send the ticks that are due, if any are. Returns whether one was.
     pub async fn tick(&self, now: u64) -> Result<bool> {
+        let mut sent = false;
+        for kind in Kind::ALL {
+            sent |= self.tick_kind(kind, now).await?;
+        }
+        Ok(sent)
+    }
+
+    async fn tick_kind(&self, kind: Kind, now: u64) -> Result<bool> {
         let (tick, tokens, total) = {
             let mut store = self.store();
-            let tick = groups::latest_tick(now, self.period, groups::bits_for(store.len()));
-            if !groups::should_send(tick, now, store.last_sent(), GRACE) {
+            let bits = groups::bits_for(store.count(kind));
+            let tick = match kind {
+                Kind::Location => groups::latest_tick(now, self.period, bits),
+                Kind::Background => {
+                    match groups::background_tick(now, self.period, self.background_every, bits) {
+                        Some(tick) => tick,
+                        None => return Ok(false),
+                    }
+                }
+            };
+            if !groups::should_send(tick, now, store.last_sent(kind), GRACE) {
                 return Ok(false);
             }
             store.expire(day(now), MAX_AGE_DAYS);
-            store.begin_tick(tick.due)?;
-            (tick, store.group(tick.group, tick.bits), store.len())
+            store.begin_tick(kind, tick.due)?;
+            (
+                tick,
+                store.group(kind, tick.group, tick.bits),
+                store.count(kind),
+            )
         };
         let woken = tokens.len();
-        let report = self.apns.wake(tokens, now, tick.due + self.period).await;
+        // A push for a phone that is off is not worth delivering once the next location push is.
+        let expires = tick.due + self.period;
+        let report = self.apns.wake(kind, tokens, now, expires).await;
         let mut store = self.store();
         for token in &report.dead {
             store.remove(token);
         }
         store.save()?;
         tracing::info!(
+            kind = kind.name(),
             group = tick.group,
             groups = 1u32 << tick.bits,
             registered = total,
@@ -135,11 +174,18 @@ impl Service {
             );
         }
         if report.misconfigured > 0 {
+            let cause = match kind {
+                Kind::Location => {
+                    "that the app id has the Location Push Service Extension entitlement"
+                }
+                Kind::Background => "that the app id has Push Notifications enabled",
+            };
             tracing::error!(
+                kind = kind.name(),
                 refused = report.misconfigured,
-                "Apple refused the location push itself (topic or push type), so every wake \
-                 fails: check that APNS_TOPIC is the app's bundle id and that the app id has the \
-                 Location Push Service Extension entitlement. No token was dropped for it"
+                "Apple refused the push itself (topic or push type), so every wake of this kind \
+                 fails: check that APNS_TOPIC is the app's bundle id and {cause}. No token was \
+                 dropped for it"
             );
         }
         Ok(true)
@@ -150,6 +196,9 @@ impl Service {
 #[serde(deny_unknown_fields)]
 struct TokenBody {
     token: String,
+    /// `location` (the default) or `background`: which push the token is for.
+    #[serde(default)]
+    kind: Option<String>,
 }
 
 /// `PUT /v1/token` registers or renews, `POST /v1/token/remove` forgets, `GET /healthz`. There is
@@ -188,7 +237,10 @@ async fn register(State(service): State<Arc<Service>>, Json(body): Json<TokenBod
     let Some(token) = unhex(&body.token) else {
         return StatusCode::BAD_REQUEST;
     };
-    match service.store().register(token, day(now())) {
+    let Some(kind) = Kind::from_name(body.kind.as_deref().unwrap_or(Kind::Location.name())) else {
+        return StatusCode::BAD_REQUEST;
+    };
+    match service.store().register(token, kind, day(now())) {
         Ok(()) => StatusCode::NO_CONTENT,
         Err(Refused::Malformed) => StatusCode::BAD_REQUEST,
         Err(Refused::Full) => StatusCode::INSUFFICIENT_STORAGE,
@@ -258,6 +310,7 @@ mod tests {
             Store::open(&dir.0, &[5; 32]).unwrap(),
             Apns::new(apns::tests::config(url)).unwrap(),
             DEFAULT_PERIOD,
+            DEFAULT_BACKGROUND_EVERY,
             psk.map(str::to_owned),
         )
     }
@@ -299,7 +352,7 @@ mod tests {
         let seen = seen.lock().unwrap().clone();
         assert_eq!(seen.len(), 3);
         for (_, headers, body) in seen.iter() {
-            assert_eq!(body, apns::BODY);
+            assert_eq!(body, Kind::Location.body());
             assert_eq!(headers, &seen[0].1, "nothing tells two pushes apart");
         }
         let header = |name: &str| {
@@ -340,7 +393,7 @@ mod tests {
         call(&svc, "PUT", "/v1/token", "", &body("aa")).await;
         assert!(svc.tick(due + DEFAULT_PERIOD + 1).await.unwrap());
         assert_eq!(svc.registered(), 2);
-        let left = svc.store().group(0, 0);
+        let left = svc.store().group(Kind::Location, 0, 0);
         assert!(left.iter().all(|t| t[0] != 0xff), "the mismatched one went");
     }
 
@@ -369,10 +422,88 @@ mod tests {
             r#"{"token":"zz"}"#.to_owned(),
             r#"{"token":"aabb"}"#.to_owned(),
             format!(r#"{{"token":"{}","namespace":"x"}}"#, "aa".repeat(32)),
+            format!(r#"{{"token":"{}","kind":"alert"}}"#, "aa".repeat(32)),
         ] {
             let status = call(&svc, "PUT", "/v1/token", "", &bad).await;
             assert!(status.is_client_error(), "{bad}: {status}");
         }
         assert_eq!(svc.registered(), 0);
+    }
+
+    #[tokio::test]
+    async fn a_silent_push_goes_to_the_app_tokens_alone_on_the_slower_clock() {
+        let dir = TempDir::new();
+        let (url, seen) = fake_apple().await;
+        let svc = service(&dir, &url, None);
+        let background =
+            |byte: &str| format!(r#"{{"token":"{}","kind":"background"}}"#, byte.repeat(32));
+        call(&svc, "PUT", "/v1/token", "", &body("aa")).await;
+        for byte in ["bb", "dd"] {
+            let status = call(&svc, "PUT", "/v1/token", "", &background(byte)).await;
+            assert_eq!(status, StatusCode::NO_CONTENT);
+        }
+        // The first cycle of a background round: nothing at its start but the location push.
+        let cycles = now() / DEFAULT_PERIOD / DEFAULT_BACKGROUND_EVERY * DEFAULT_BACKGROUND_EVERY;
+        let start = cycles * DEFAULT_PERIOD;
+        assert!(svc.tick(start + 1).await.unwrap());
+        assert_eq!(seen.lock().unwrap().len(), 1, "the location token alone");
+        seen.lock().unwrap().clear();
+
+        // Half a period later, the silent one, to the two app tokens.
+        let due = start + DEFAULT_PERIOD / 2;
+        assert!(svc.tick(due + 1).await.unwrap());
+        assert!(!svc.tick(due + 6).await.unwrap(), "one tick, one wake");
+        let sent = seen.lock().unwrap().clone();
+        assert_eq!(sent.len(), 2);
+        for (token, headers, body) in &sent {
+            assert!(!token.starts_with("aa"), "never the location token");
+            assert_eq!(body, r#"{"aps":{"content-available":1}}"#);
+            assert_eq!(headers, &sent[0].1, "nothing tells two pushes apart");
+        }
+        let header = |name: &str| {
+            let found = sent[0].1.iter().find(|(k, _)| k == name);
+            found.map(|(_, v)| v.clone()).unwrap_or_default()
+        };
+        assert_eq!(header("apns-push-type"), "background");
+        assert_eq!(header("apns-priority"), "5");
+        assert_eq!(header("apns-topic"), "com.example.app");
+        assert_eq!(
+            header("apns-expiration"),
+            (due + DEFAULT_PERIOD).to_string()
+        );
+        assert_eq!(svc.registered(), 2, "the dead app token went");
+        seen.lock().unwrap().clear();
+
+        // The next two cycles carry location pushes and no silent one.
+        for cycle in 1..DEFAULT_BACKGROUND_EVERY {
+            let at = start + cycle * DEFAULT_PERIOD;
+            assert!(svc.tick(at + 1).await.unwrap());
+            assert!(!svc.tick(at + DEFAULT_PERIOD / 2 + 1).await.unwrap());
+        }
+        let sent = seen.lock().unwrap().clone();
+        assert!(sent.iter().all(|(token, _, _)| token.starts_with("aa")));
+    }
+
+    #[tokio::test]
+    async fn silent_pushes_can_be_switched_off() {
+        let dir = TempDir::new();
+        let (url, seen) = fake_apple().await;
+        let svc = Service::new(
+            Store::open(&dir.0, &[5; 32]).unwrap(),
+            Apns::new(apns::tests::config(&url)).unwrap(),
+            DEFAULT_PERIOD,
+            0,
+            None,
+        );
+        let app = format!(r#"{{"token":"{}","kind":"background"}}"#, "bb".repeat(32));
+        call(&svc, "PUT", "/v1/token", "", &app).await;
+        let start = now() / DEFAULT_PERIOD * DEFAULT_PERIOD;
+        for step in 0..12 {
+            svc.tick(start + step * DEFAULT_PERIOD / 2 + 1)
+                .await
+                .unwrap();
+        }
+        assert!(seen.lock().unwrap().is_empty());
+        assert_eq!(svc.registered(), 1, "kept, for when they are switched on");
     }
 }

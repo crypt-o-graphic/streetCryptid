@@ -20,6 +20,9 @@ config:
   apnsUrl: https://api.push.apple.com
   # How often every phone is woken. The service refuses to go below 30.
   periodMinutes: 120
+  # A silent push, which runs the app itself, goes out in one period out of this many (3 with
+  # the default period is every six hours). 0 sends none.
+  backgroundEvery: 3
 
 # The encrypted tokens. Losing this volume costs each phone its wakes until it next opens the app
 # or is woken some other way, when it registers again.

@@ -19,8 +19,25 @@ const { expo } = JSON.parse(read('app.json')) as {
 it('keeps the push entitlement and adds the extension through its plugin', () => {
   expect(expo.ios.entitlements).toHaveProperty('aps-environment');
   expect(expo.plugins).toContain('./plugins/withLocationPushExtension');
-  // The app is not woken by pushes any more: the extension is.
-  expect(expo.ios.infoPlist.UIBackgroundModes).not.toContain('remote-notification');
+  // The silent push that runs the app itself (`SilentWake.swift`) needs the background mode, or
+  // iOS delivers it only while the app is already running.
+  expect(expo.ios.infoPlist.UIBackgroundModes).toContain('remote-notification');
+});
+
+it('registers each token under its own kind and answers every silent push', () => {
+  const silent = read('modules/iroh-location/ios/SilentWake.swift');
+  expect(silent).toContain('kind: "background"');
+  expect(read('modules/iroh-location/ios/PushWake.swift')).toContain('kind: "location"');
+  // iOS stops delivering to an app that leaves a push unanswered: one completion per ending.
+  expect(silent).toContain('completion(why == nil ? .newData : .noData)');
+  const bootstrap = read('modules/iroh-location/ios/IrohBackgroundBootstrap.swift');
+  for (const hook of [
+    'SilentWake.didRegister(deviceToken)',
+    'SilentWake.didFailToRegister(error)',
+    'SilentWake.handle(completion: completionHandler)',
+  ]) {
+    expect(bootstrap).toContain(hook);
+  }
 });
 
 it('shares one App Group between the plugin and the Swift on both sides', () => {

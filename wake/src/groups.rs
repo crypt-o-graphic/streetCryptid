@@ -67,6 +67,28 @@ pub fn latest_tick(now: u64, period: u64, bits: u32) -> Tick {
     }
 }
 
+/// The background (silent) tick due at or before `now`, if this is a cycle that has one.
+///
+/// Background pushes ride the same clock as location pushes, half a `period` later, in one cycle
+/// out of every `every`: a slower clock, because iOS rations silent pushes and stops delivering to
+/// an app that is sent too many. While there is one group, half a period apart is as far from a
+/// phone's location push as a wake can be put, so the app is not started while its extension is
+/// publishing. Past that a phone's two tokens are placed in groups independently and the two can
+/// land together, which costs a duplicate publish and nothing else. `every` of zero means none
+/// are sent.
+pub fn background_tick(now: u64, period: u64, every: u64, bits: u32) -> Option<Tick> {
+    let shift = period / 2;
+    let shifted = now.checked_sub(shift)?;
+    if every == 0 || (shifted / period) % every != 0 {
+        return None;
+    }
+    let tick = latest_tick(shifted, period, bits);
+    Some(Tick {
+        due: tick.due + shift,
+        ..tick
+    })
+}
+
 /// Whether `tick` should be sent: not already sent (`last_sent` is the `due` of the last tick
 /// started), and not so late that it would land as an extra wake off the schedule.
 pub fn should_send(tick: Tick, now: u64, last_sent: u64, grace: u64) -> bool {
@@ -141,5 +163,56 @@ mod tests {
         assert!(should_send(tick, 72_030, 64_800, 600));
         assert!(!should_send(tick, 72_030, 72_000, 600), "already sent");
         assert!(!should_send(tick, 73_000, 64_800, 600), "too late");
+    }
+
+    #[test]
+    fn a_background_tick_sits_half_a_period_from_the_location_one_every_nth_cycle() {
+        let period = 7_200;
+        let every = 3;
+        // Over three days: each cycle with a background tick has exactly one per group.
+        let mut last = 0;
+        let mut sent = Vec::new();
+        for now in (period * 36..period * 72).step_by(5) {
+            let Some(tick) = background_tick(now, period, every, 0) else {
+                continue;
+            };
+            if should_send(tick, now, last, 600) {
+                last = tick.due;
+                sent.push(tick.due);
+            }
+        }
+        assert_eq!(sent.len(), 12, "{sent:?}");
+        for due in &sent {
+            assert_eq!(
+                due % period,
+                period / 2,
+                "half a period after a location tick"
+            );
+        }
+        for pair in sent.windows(2) {
+            assert_eq!(pair[1] - pair[0], period * every);
+        }
+        assert_eq!(background_tick(period * 40, period, 0, 0), None, "off");
+        assert_eq!(
+            background_tick(10, period, 1, 0),
+            None,
+            "before the first one"
+        );
+    }
+
+    #[test]
+    fn a_background_tick_keeps_each_group_half_a_period_from_its_location_tick() {
+        let period = 7_200;
+        for bits in 1..=MAX_BITS {
+            for now in (period * 30..period * 31).step_by(7) {
+                let Some(tick) = background_tick(now, period, 1, bits) else {
+                    continue;
+                };
+                // The same group's location tick, half a period earlier.
+                let location = latest_tick(tick.due - period / 2, period, bits);
+                assert_eq!(location.group, tick.group);
+                assert_eq!(tick.due - location.due, period / 2);
+            }
+        }
     }
 }

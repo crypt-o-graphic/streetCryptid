@@ -9,19 +9,62 @@ use base64::Engine;
 use p256::ecdsa::{signature::Signer, Signature, SigningKey};
 use p256::pkcs8::DecodePrivateKey;
 use rand::seq::SliceRandom;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{Mutex, Semaphore};
 use tokio::task::JoinSet;
 
-/// The whole message: the smallest body Apple accepts. A location push must not carry
-/// `content-available`, and we carry nothing else at all.
-pub const BODY: &str = r#"{"aps":{}}"#;
+/// The two pushes this service sends, and so the two kinds of token it keeps. A phone has one
+/// token of each kind and they are not interchangeable: Apple refuses either for the other's topic.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+pub enum Kind {
+    /// Starts the app's Location Push Service Extension, which takes a position and publishes it.
+    /// The app itself stays suspended. Apple accepts it only with token (`.p8`) authentication,
+    /// which is the only kind this service has.
+    Location,
+    /// A silent push: runs the app itself in the background for about thirty seconds, so it can
+    /// do what the extension cannot (pull friends, renew its tokens, mint a wake kit, notice it is
+    /// stuck). iOS throttles these and may drop them, which is why they are the slower clock.
+    Background,
+}
 
-/// A location push starts the app's Location Push Service Extension. Apple accepts it only with
-/// token (`.p8`) authentication, which is the only kind this service has.
-pub const PUSH_TYPE: &str = "location";
+impl Kind {
+    pub const ALL: [Kind; 2] = [Kind::Location, Kind::Background];
 
-/// Deliver now. A location push has no budget to be polite about, unlike a background one.
-pub const PRIORITY: &str = "10";
+    /// The whole message: the smallest body Apple accepts for the kind. A location push must not
+    /// carry `content-available`; a background push is nothing without it. Neither carries
+    /// anything else.
+    pub fn body(self) -> &'static str {
+        match self {
+            Kind::Location => r#"{"aps":{}}"#,
+            Kind::Background => r#"{"aps":{"content-available":1}}"#,
+        }
+    }
+
+    pub fn push_type(self) -> &'static str {
+        match self {
+            Kind::Location => "location",
+            Kind::Background => "background",
+        }
+    }
+
+    /// A location push is delivered now: it has no budget to be polite about. Apple refuses a
+    /// background push at any priority but 5.
+    pub fn priority(self) -> &'static str {
+        match self {
+            Kind::Location => "10",
+            Kind::Background => "5",
+        }
+    }
+
+    /// The word for it in a registration and in the log.
+    pub fn name(self) -> &'static str {
+        self.push_type()
+    }
+
+    pub fn from_name(name: &str) -> Option<Self> {
+        Kind::ALL.into_iter().find(|k| k.name() == name)
+    }
+}
 
 const TOPIC_SUFFIX: &str = ".location-query";
 
@@ -45,7 +88,8 @@ const CONCURRENCY: usize = 100;
 pub struct ApnsConfig {
     /// `https://api.push.apple.com`, or the sandbox for a development build.
     pub base_url: String,
-    /// The app's bundle id (`APNS_TOPIC`). The push goes to [`location_topic`] of it.
+    /// The app's bundle id (`APNS_TOPIC`). A background push goes to it, a location push to
+    /// [`location_topic`] of it.
     pub topic: String,
     pub team_id: String,
     pub key_id: String,
@@ -56,8 +100,9 @@ pub struct ApnsConfig {
 pub struct Apns {
     client: reqwest::Client,
     config: ApnsConfig,
-    /// `apns-topic`, derived once from the configured bundle id.
-    topic: String,
+    /// `apns-topic` for each kind, derived once from the configured bundle id.
+    location_topic: String,
+    background_topic: String,
     key: SigningKey,
     jwt: Mutex<Option<(String, u64)>>,
 }
@@ -69,12 +114,12 @@ pub enum Verdict {
     /// The token is dead: the app was removed, or the token was replaced.
     Gone,
     /// The token does not belong to this topic or environment. It may be junk, or a token of
-    /// another kind (an ordinary push token is not a location push token) — or we may be pointed
+    /// the other kind (an ordinary push token is not a location push token) — or we may be pointed
     /// at the wrong environment or bundle id, in which case EVERY token reads this way.
     Mismatched,
     /// Apple refused the push itself: the topic or the push type. That is the account or our
     /// configuration (the location push entitlement is missing, `APNS_TOPIC` is wrong), so every
-    /// push fails the same way. Nothing about the token, which is never dropped for it.
+    /// push of that kind fails the same way. Nothing about the token, which is never dropped for it.
     Misconfigured,
     /// Our credentials were refused. Nothing about the token.
     Unauthorized,
@@ -135,11 +180,16 @@ impl Apns {
             .timeout(std::time::Duration::from_secs(20))
             .build()
             .context("building the HTTP client")?;
-        let topic = location_topic(&config.topic);
+        let location_topic = location_topic(&config.topic);
+        let background_topic = location_topic
+            .strip_suffix(TOPIC_SUFFIX)
+            .unwrap_or(&location_topic)
+            .to_owned();
         Ok(Self {
             client,
             config,
-            topic,
+            location_topic,
+            background_topic,
             key,
             jwt: Mutex::new(None),
         })
@@ -169,10 +219,18 @@ impl Apns {
         }
     }
 
+    fn topic(&self, kind: Kind) -> &str {
+        match kind {
+            Kind::Location => &self.location_topic,
+            Kind::Background => &self.background_topic,
+        }
+    }
+
     /// Push to every token, in an order that says nothing. `expires` is when Apple should stop
     /// trying a phone that is off: the group's next tick, which replaces this one anyway.
     pub async fn wake(
         self: &Arc<Self>,
+        kind: Kind,
         mut tokens: Vec<Vec<u8>>,
         now: u64,
         expires: u64,
@@ -187,7 +245,7 @@ impl Apns {
             let apns = self.clone();
             let bearer = bearer.clone();
             sends.spawn(async move {
-                let verdict = apns.send(&token, &bearer, expires).await;
+                let verdict = apns.send(kind, &token, &bearer, expires).await;
                 drop(permit);
                 (token, verdict)
             });
@@ -201,17 +259,17 @@ impl Apns {
         Report::from_verdicts(verdicts)
     }
 
-    async fn send(&self, token: &[u8], bearer: &str, expires: u64) -> Verdict {
+    async fn send(&self, kind: Kind, token: &[u8], bearer: &str, expires: u64) -> Verdict {
         let url = format!("{}/3/device/{}", self.config.base_url, crate::hex(token));
         let sent = self
             .client
             .post(url)
             .bearer_auth(bearer)
-            .header("apns-push-type", PUSH_TYPE)
-            .header("apns-priority", PRIORITY)
-            .header("apns-topic", &self.topic)
+            .header("apns-push-type", kind.push_type())
+            .header("apns-priority", kind.priority())
+            .header("apns-topic", self.topic(kind))
             .header("apns-expiration", expires.to_string())
-            .body(BODY)
+            .body(kind.body())
             .send()
             .await;
         // The error is dropped, not logged: reqwest prints the URL, and the URL holds the token.
@@ -250,10 +308,19 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn the_body_is_an_empty_wake() {
-        let body: serde_json::Value = serde_json::from_str(BODY).unwrap();
-        assert_eq!(body, serde_json::json!({"aps": {}}));
-        assert!(!BODY.contains("content-available"));
+    fn each_body_is_the_smallest_apple_accepts() {
+        let body = |kind: Kind| serde_json::from_str::<serde_json::Value>(kind.body()).unwrap();
+        assert_eq!(body(Kind::Location), serde_json::json!({"aps": {}}));
+        assert_eq!(
+            body(Kind::Background),
+            serde_json::json!({"aps": {"content-available": 1}})
+        );
+        // Apple refuses a background push sent at any other priority.
+        assert_eq!(Kind::Background.priority(), "5");
+        for kind in Kind::ALL {
+            assert_eq!(Kind::from_name(kind.name()), Some(kind));
+        }
+        assert_eq!(Kind::from_name("alert"), None);
     }
 
     #[test]
@@ -271,7 +338,13 @@ pub(crate) mod tests {
             "com.example.app.location-query"
         );
         let apns = Apns::new(config("http://unused")).unwrap();
-        assert_eq!(apns.topic, "com.example.app.location-query");
+        assert_eq!(apns.topic(Kind::Location), "com.example.app.location-query");
+        assert_eq!(apns.topic(Kind::Background), "com.example.app");
+        // An operator who configured the suffixed topic still gets the plain one for the app.
+        let mut suffixed = config("http://unused");
+        suffixed.topic = "com.example.app.location-query".into();
+        let apns = Apns::new(suffixed).unwrap();
+        assert_eq!(apns.topic(Kind::Background), "com.example.app");
     }
 
     #[test]

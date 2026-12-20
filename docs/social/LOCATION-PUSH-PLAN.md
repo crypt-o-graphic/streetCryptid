@@ -110,7 +110,8 @@ the session store.
    sequence. Ships alone; nothing spends it yet.
 4. **The extension.** The target, the short-lived node, one wake. The app registers for location
    pushes and uploads that token.
-5. **Switch over.** Wake service to `apns-push-type: location`; remove the silent push path; privacy
+5. **Switch over.** Wake service to `apns-push-type: location`; remove the silent push path (it
+   came back on 2026-12-20 as a second, slower clock that runs the app itself: `SilentWake.swift`); privacy
    policy, ARCHITECTURE, AGENTS.md and telemetry docs.
 
 ## Status (2026-12-20)
