@@ -87,6 +87,9 @@ export function allowedDetents(
  * `peek` is the body's own measured height, capped so a long roster does not open at full length;
  * `full` is everything below the top inset. `mid` collapses onto `full` when the gap is too small
  * to be worth a stop.
+ *
+ * `peek` and `mid` are 0 until the body has measured, which means "not known yet": the drawer
+ * holds where it is rather than settling on a guess.
  */
 export function detentHeights(input: {
   peekBody: number;
@@ -114,16 +117,18 @@ export function detentHeights(input: {
   // drawer's own `marginBottom` at peek — counting them here too added a band of empty island
   // under the body that no amount of minimizing could close, because it was never the body's.
   const chrome = drawerChrome(gripHeight, tabBarHeight);
-  // Before the body has measured, peek and full coincide: opening at zero height would flash an
-  // empty island on the first frame.
-  const peek =
-    peekBody > 0 ? Math.min(peekBody + chrome, screenHeight * PEEK_FRACTION, full) : full;
+  const collapsed = Math.min(chrome + COLLAPSED_BODY_HEIGHT, full);
+  // Unknown, not full. Standing in `full` for a body that had not measured yet meant that whenever
+  // the screen's layout event reached React before the body's, the drawer opened at the top of the
+  // screen and then sprang down to its real height, with nobody touching it.
+  if (peekBody <= 0) return { collapsed, peek: 0, mid: 0, full };
+  const peek = Math.min(peekBody + chrome, screenHeight * PEEK_FRACTION, full);
   const midCandidate = (screenHeight - insetBottom) * MID_FRACTION;
   const mid =
     midCandidate > peek + MIN_DETENT_GAP && midCandidate < full - MIN_DETENT_GAP
       ? midCandidate
       : full;
-  return { collapsed: Math.min(chrome + COLLAPSED_BODY_HEIGHT, full), peek, mid, full };
+  return { collapsed, peek, mid, full };
 }
 
 /**

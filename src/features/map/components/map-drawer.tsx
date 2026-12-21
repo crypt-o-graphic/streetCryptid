@@ -230,6 +230,9 @@ export function MapDrawer({
   // row, or the first real measurement. An effect rather than a render-time write, because
   // touching a shared value during render is exactly the thing Reanimated warns about.
   const animated = useRef(false);
+  //
+  // 0 is a height that is not known yet (no screen, or no body measurement): wait for it. The first
+  // known height is placed, not sprung to, so the island never moves on its own as the app opens.
   useEffect(() => {
     if (resolved <= 0) return;
     if (!animated.current) {
@@ -363,9 +366,15 @@ export function MapDrawer({
 
   const measureBody = useCallback(
     (event: LayoutChangeEvent) => {
-      if (effective === 'collapsed' || gestureActive.value) return;
+      if (gestureActive.value) return;
       const measured = Math.ceil(event.nativeEvent.layout.height);
-      setPeekBody((current) => (Math.abs(current - measured) > 1 ? measured : current));
+      setPeekBody((current) => {
+        // A collapsed body may be the one-line summary, so it never replaces a real measurement.
+        // It is taken when there is none: a body whose height does not change on leaving
+        // `collapsed` (ME's never does) fires no second layout event, and `peek` would stay unknown.
+        if (effective === 'collapsed' && current > 0) return current;
+        return Math.abs(current - measured) > 1 ? measured : current;
+      });
     },
     [effective, gestureActive]
   );
