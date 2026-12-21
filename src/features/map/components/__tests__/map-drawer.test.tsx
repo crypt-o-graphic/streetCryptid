@@ -16,6 +16,7 @@ const mockPans: TestGesture[] = [];
 /** The list's scroll offset, as the UI thread would report it to the pan. */
 const mockScrollY = { value: 0 };
 const mockScrollTo = jest.fn();
+const mockWithSpring = jest.fn((value: number) => value);
 
 jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
@@ -69,7 +70,7 @@ jest.mock('react-native-reanimated', () => {
     useDerivedValue: (factory: () => number) => ({ value: factory() }),
     interpolate: () => 0,
     runOnJS: (fn: () => void) => fn,
-    withSpring: (value: number) => value,
+    withSpring: (value: number) => mockWithSpring(value),
     withTiming: (value: number) => value,
   };
 });
@@ -345,8 +346,7 @@ describe('MapDrawer — the allowed range moving under a resting drawer', () => 
     act(() => {
       measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 60 } } });
     });
-    // Peek is the measured body plus the tab bar (one stop, so no grip strip); unmeasured, it is
-    // the screen.
+    // Peek is the measured body plus the tab bar (one stop, so no grip strip).
     const heights = renderer.root
       .findAllByType(View)
       .map((node) => StyleSheet.flatten(node.props.style)?.height);
@@ -404,6 +404,72 @@ describe('MapDrawer — pinned at collapsed', () => {
       measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 92 } } });
     });
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
+  });
+});
+
+describe('MapDrawer — opening', () => {
+  let renderer: ReactTestRenderer;
+  beforeEach(() => mockWithSpring.mockClear());
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    mockPans.length = 0;
+  });
+
+  function drawer(screenHeight: number, maxDetent: 'collapsed' | 'peek' = 'peek') {
+    return (
+      <MapDrawer
+        activeTab="me"
+        detent="peek"
+        minDetent="collapsed"
+        maxDetent={maxDetent}
+        insetBottom={34}
+        insetTop={59}
+        screenHeight={screenHeight}
+        signal="#2f9e6a"
+        theme={CryptidThemes.daybreak}
+        onDetentChange={jest.fn()}
+        onSelectTab={jest.fn()}
+      >
+        <Text>Seattle</Text>
+      </MapDrawer>
+    );
+  }
+  const measure = (height: number) =>
+    act(() => {
+      measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height } } });
+    });
+  /** The drawer's own height, as of a fresh render (the mocked style is read at render). */
+  function drawerHeight(element: React.ReactElement) {
+    act(() => renderer.update(element));
+    return StyleSheet.flatten(renderer.root.findAllByType(View)[0].props.style).height;
+  }
+  const PEEK = 92 + 52 + 16;
+
+  // The two layout events race on a phone. Screen first used to open the island at full height and
+  // spring it back down.
+  it.each(['screen', 'body'])('goes straight to its resting height, %s measured first', (first) => {
+    act(() => {
+      renderer = create(drawer(0));
+    });
+    if (first === 'body') measure(92);
+    const early = drawerHeight(drawer(844));
+    if (first === 'screen') {
+      expect(early).toBe(0);
+      measure(92);
+    }
+    expect(drawerHeight(drawer(844))).toBe(PEEK);
+    expect(mockWithSpring).not.toHaveBeenCalled();
+  });
+
+  // ME lays out the same at both stops, so leaving `collapsed` brings no second layout event.
+  it('knows its summary height after opening collapsed', () => {
+    act(() => {
+      renderer = create(drawer(844, 'collapsed'));
+    });
+    measure(92);
+    drawerHeight(drawer(844));
+    expect(drawerHeight(drawer(844))).toBe(PEEK);
+    expect(mockWithSpring.mock.calls).toEqual([[PEEK]]);
   });
 });
 
