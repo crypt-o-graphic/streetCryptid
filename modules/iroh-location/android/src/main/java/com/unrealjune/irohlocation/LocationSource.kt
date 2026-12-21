@@ -5,13 +5,16 @@ import android.location.Location
 import android.location.LocationListener
 import android.location.LocationManager
 import android.os.Build
+import android.os.Handler
 import android.os.Looper
 import android.util.Log
 import com.google.android.gms.common.ConnectionResult
 import com.google.android.gms.common.GoogleApiAvailability
 import com.google.android.gms.location.CurrentLocationRequest
 import com.google.android.gms.location.FusedLocationProviderClient
+import com.google.android.gms.location.LocationCallback
 import com.google.android.gms.location.LocationRequest
+import com.google.android.gms.location.LocationResult
 import com.google.android.gms.location.LocationServices
 import com.google.android.gms.location.Priority
 
@@ -29,7 +32,11 @@ internal interface LocationSource {
   /** `fused` or `platform`, for `location.runtime`. */
   val name: String
 
-  /** Moving: a precise position at least every [intervalMs], once the phone has gone [distanceM]. */
+  /**
+   * Moving: a precise position every [intervalMs], once the phone has gone [distanceM]. Intervals
+   * under [BATCH_DELAY_MS] may arrive in batches that late, so a fast request does not wake the CPU
+   * for every position.
+   */
   fun startMoving(intervalMs: Long, distanceM: Float)
 
   /**
@@ -38,10 +45,15 @@ internal interface LocationSource {
    */
   fun startStopped(intervalMs: Long, distanceM: Float, withNetwork: Boolean)
 
+  /** End the current request. Positions still held in a batch are delivered first. */
   fun stop()
 
   /** One cheap position (Wi-Fi or cell, never GPS), or null when none can be had. */
   fun currentPosition(onResult: (Location?) -> Unit)
+
+  companion object {
+    const val BATCH_DELAY_MS = 60_000L
+  }
 }
 
 internal object PlayServices {
@@ -66,22 +78,29 @@ internal typealias SourceFailure = (what: String, error: Exception) -> Unit
 
 internal class FusedSource(
   context: Context,
-  private val onLocation: (Location) -> Unit,
+  private val onLocations: (List<Location>) -> Unit,
   private val onFailure: SourceFailure,
 ) : LocationSource {
   override val name = "fused"
   private val client: FusedLocationProviderClient =
     LocationServices.getFusedLocationProviderClient(context)
-  private val listener = com.google.android.gms.location.LocationListener { onLocation(it) }
+  private val main = Handler(Looper.getMainLooper())
+
+  /** One per request, so ending an old request can never remove the one that replaced it. */
+  private var callback: LocationCallback? = null
+  private var batched = false
 
   override fun startMoving(intervalMs: Long, distanceM: Float) {
+    val batch = intervalMs < LocationSource.BATCH_DELAY_MS
     request(
       LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
         .setMinUpdateIntervalMillis(intervalMs)
         .setMinUpdateDistanceMeters(distanceM)
+        .setMaxUpdateDelayMillis(if (batch) LocationSource.BATCH_DELAY_MS else 0L)
         .build(),
       "moving",
     )
+    batched = batch
   }
 
   override fun startStopped(intervalMs: Long, distanceM: Float, withNetwork: Boolean) {
@@ -93,9 +112,15 @@ internal class FusedSource(
   }
 
   private fun request(request: LocationRequest, what: String) {
+    stop()
+    val next =
+      object : LocationCallback() {
+        override fun onLocationResult(result: LocationResult) = onLocations(result.locations)
+      }
+    callback = next
     try {
       client
-        .requestLocationUpdates(request, listener, Looper.getMainLooper())
+        .requestLocationUpdates(request, next, Looper.getMainLooper())
         .addOnFailureListener { onFailure("fused $what", it) }
     } catch (e: SecurityException) {
       onFailure("fused $what", e)
@@ -103,7 +128,17 @@ internal class FusedSource(
   }
 
   override fun stop() {
-    client.removeLocationUpdates(listener)
+    val ended = callback ?: return
+    callback = null
+    if (!batched) {
+      client.removeLocationUpdates(ended)
+      return
+    }
+    batched = false
+    // Up to a minute of positions, the arrival among them, may still be held. The timer is there
+    // because a flush that never answers must not leave the GPS running; removing twice is harmless.
+    client.flushLocations().addOnCompleteListener { client.removeLocationUpdates(ended) }
+    main.postDelayed({ client.removeLocationUpdates(ended) }, FLUSH_TIMEOUT_MS)
   }
 
   override fun currentPosition(onResult: (Location?) -> Unit) {
@@ -121,22 +156,32 @@ internal class FusedSource(
       onResult(null)
     }
   }
+
+  private companion object {
+    const val FLUSH_TIMEOUT_MS = 5_000L
+  }
 }
 
 /** The platform provider, for phones without Google Play services. */
 internal class PlatformSource(
   private val context: Context,
-  private val onLocation: (Location) -> Unit,
+  private val onLocations: (List<Location>) -> Unit,
   private val onFailure: SourceFailure,
 ) : LocationSource {
   override val name = "platform"
   private val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
-  private val listener = LocationListener { onLocation(it) }
+  private val listener = LocationListener { onLocations(listOf(it)) }
 
   override fun startMoving(intervalMs: Long, distanceM: Float) {
     // Both radios, deliberately. GPS alone goes quiet indoors, which is where a phone spends most
     // of its day, and the network provider is what keeps a trail alive in a building.
-    request(listOf(LocationManager.GPS_PROVIDER, LocationManager.NETWORK_PROVIDER), intervalMs, distanceM)
+    // Only GPS follows the speed: a network position is too coarse to place a fast phone in a hex.
+    request(listOf(LocationManager.GPS_PROVIDER), intervalMs, distanceM)
+    request(
+      listOf(LocationManager.NETWORK_PROVIDER),
+      intervalMs.coerceAtLeast(MovingCadence.SLOW_INTERVAL_MS),
+      distanceM,
+    )
   }
 
   override fun startStopped(intervalMs: Long, distanceM: Float, withNetwork: Boolean) {

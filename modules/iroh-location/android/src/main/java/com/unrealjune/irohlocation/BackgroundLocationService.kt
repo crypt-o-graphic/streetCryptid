@@ -75,20 +75,74 @@ class BackgroundLocationService : Service() {
   private val slotIntervalMs: ULong
     get() = cadenceSlotIntervalMs
 
-  private fun onLocation(location: Location) {
-    reporter.noteDelivery(location)
+  /** The sampling interval, from how fast the phone is going. Guarded by `this`. */
+  private val cadence = MovingCadence()
+
+  /** The newest position delivered, by the boot clock; anything not newer has been handled. */
+  private var newestFixNanos = 0L
+
+  /** When the current stop began, by the boot clock. */
+  private var stoppedAtNanos = 0L
+
+  /**
+   * One delivery: a single position, or up to a minute of them when the request is batched. The
+   * newest is the capture. The earlier ones only light exploration hexes, as on iOS
+   * (`recordBatchVisits`): the drain, the stop logic and the publish budget all take one capture
+   * per delivery.
+   */
+  private fun onLocations(delivered: List<Location>) {
+    // A batch flushed by the request `onDestroy` ended.
+    if (!running) return
+    val sorted = delivered.sortedBy { it.elapsedRealtimeNanos }
+    reporter.noteDelivery(sorted.lastOrNull() ?: return)
+    val fresh = sorted.filter { it.elapsedRealtimeNanos > newestFixNanos }
+    val location = fresh.lastOrNull() ?: return
+    newestFixNanos = location.elapsedRealtimeNanos
     if (stopped) {
-      // A passive or network position while stopped. Near the stop it confirms the stop, which the
-      // parked heartbeat already says; only a position clearly elsewhere is news.
-      if (nearStop(location)) return
-      enterMoving("departure")
+      if (location.elapsedRealtimeNanos <= stoppedAtNanos) {
+        // Held in the moving request's batch when the stop was declared: not a departure but the
+        // arrival, and a better centre for the stop than the position before it.
+        stopAnchor = location
+        armFence(location)
+      } else {
+        // A passive or network position while stopped. Near the stop it confirms the stop, which
+        // the parked heartbeat already says; only a position clearly elsewhere is news.
+        if (nearStop(location)) return
+        enterMoving("departure")
+      }
     }
+    retier(fresh)
     lastLocation = location
     // Stamped before the launch, not inside it: the tick asks "did the provider deliver in this
     // slot", and a coroutine that has been dispatched but not yet run still answers yes.
     lastDeliveryAtMs = System.currentTimeMillis()
     // Straight into the native path. No JS, no headless bridge, no spool.
-    launchAwake("publish") { publish(location) }
+    val earlier = fresh.dropLast(1).map { it.toFix() }
+    launchAwake("publish") {
+      // First, while the gate's reference is still the position these follow.
+      if (earlier.isNotEmpty()) NativeBackgroundRuntime.recordVisited(applicationContext, earlier)
+      publish(location)
+    }
+  }
+
+  /** Re-make the moving request when the phone's speed asks for a different interval. */
+  @Synchronized
+  private fun retier(fresh: List<Location>) {
+    if (stopped || !running) return
+    if (cadence.observe(speedOf(fresh), SystemClock.elapsedRealtime())) startMoving()
+  }
+
+  /**
+   * The fastest speed a delivery shows: as reported, or else the distance covered since the last
+   * position, less what both radii could account for. Null when neither can say.
+   */
+  private fun speedOf(fresh: List<Location>): Float? {
+    fresh.filter { it.hasSpeed() }.maxOfOrNull { it.speed }?.let { return it }
+    val from = lastLocation ?: return null
+    val to = fresh.last()
+    val seconds = (to.elapsedRealtimeNanos - from.elapsedRealtimeNanos) / 1e9f
+    if (seconds < 1f) return null
+    return ((to.distanceTo(from) - to.accuracy - from.accuracy) / seconds).coerceAtLeast(0f)
   }
 
   private fun nearStop(location: Location): Boolean {
@@ -140,6 +194,7 @@ class BackgroundLocationService : Service() {
       scope,
       slotIntervalMs = { slotIntervalMs.toLong().coerceAtLeast(MIN_TICK_INTERVAL_MS) },
       distanceFilterM = { cadenceDistanceM },
+      pulseDetail = { if (stopped) null else "interval_s=${cadence.intervalMs / 1000}" },
     )
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -171,8 +226,8 @@ class BackgroundLocationService : Service() {
     instance = this
     val play = PlayServices.available(this)
     source =
-      if (play) FusedSource(this, ::onLocation, ::onFusedFailure)
-      else PlatformSource(this, ::onLocation, ::onSourceFailure)
+      if (play) FusedSource(this, ::onLocations, ::onFusedFailure)
+      else PlatformSource(this, ::onLocations, ::onSourceFailure)
     if (play) fence = StopFence(this)
     sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     significantMotion = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
@@ -261,7 +316,7 @@ class BackgroundLocationService : Service() {
     val source = source ?: return
     source.stop()
     movingDistanceM = cadenceDistanceM
-    source.startMoving(MIN_UPDATE_INTERVAL_MS, cadenceDistanceM)
+    source.startMoving(cadence.intervalMs, cadenceDistanceM)
   }
 
   /** Whether anything other than a passive position can notice a departure. */
@@ -302,6 +357,7 @@ class BackgroundLocationService : Service() {
   @Synchronized
   private fun enterStopped(reason: String) {
     if (stopped || !running) return
+    stoppedAtNanos = SystemClock.elapsedRealtimeNanos()
     stopped = true
     stopAnchor = lastLocation
     val source = source
@@ -354,6 +410,7 @@ class BackgroundLocationService : Service() {
     fence?.disarm()
     // A full window to find the first fix before the dwell rule may decide the phone stopped again.
     lastDeliveryAtMs = System.currentTimeMillis()
+    cadence.reset()
     startMoving()
     // The next tick may be a whole maintenance interval away; back to slot cadence now.
     scheduleTick()
@@ -382,7 +439,7 @@ class BackgroundLocationService : Service() {
     synchronized(this) {
       if (source !is FusedSource || !running) return
       source?.stop()
-      source = PlatformSource(this, ::onLocation, ::onSourceFailure)
+      source = PlatformSource(this, ::onLocations, ::onSourceFailure)
       if (stopped) {
         source?.startStopped(
           STOPPED_UPDATE_INTERVAL_MS,
@@ -475,10 +532,18 @@ class BackgroundLocationService : Service() {
       val since = System.currentTimeMillis() - lastDeliveryAtMs
       // A delivery inside this slot means `publish` has already run the gate for it.
       if (lastDeliveryAtMs != 0L && since < slotMs) return@launchAwake
+      relaxCadence()
       // Nothing delivered for long enough with a 50 m filter: the phone is not moving.
       if (lastDeliveryAtMs == 0L || since >= STOP_AFTER_MS) enterStopped("dwell")
       heartbeat()
     }
+  }
+
+  /** A whole slot with no delivery: a car left idling must not hold the GPS at a driving interval. */
+  @Synchronized
+  private fun relaxCadence() {
+    if (stopped || !running) return
+    if (cadence.reset()) startMoving()
   }
 
   /**
@@ -675,15 +740,6 @@ class BackgroundLocationService : Service() {
     }
     private const val CHANNEL_ID = "streetcryptid.location-sharing"
     private const val NOTIFICATION_ID = 0x5C10
-
-    /**
-     * Ask the OS for updates far more often than we publish, and let the gate absorb the rest.
-     *
-     * The slot grid decides what actually goes out, so a tighter request does not increase the
-     * publish rate — it only means the fix that lands on a slot boundary is recent rather than
-     * minutes old. One minute and fifty metres is the same shape `AMBIENT_*` uses in JS.
-     */
-    private const val MIN_UPDATE_INTERVAL_MS = 60_000L
 
     /**
      * Floor on the stationary tick, independent of the user's chosen slot interval.
