@@ -953,6 +953,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   slots missed; `publish.rs`, `dial_gate::parked_heartbeat_floor`). That deliberately trades
   away the uniform-cadence rule above while parked: the stash can now tell a parked phone from a
   moving one by how often it publishes.
+- **Android samples by speed, because it asks by time and iOS asks by distance** (`MovingCadence.kt`).
+  The moving request was one position a minute at any speed, which skips four ~350 m hexes in five
+  in a car: on 2026-12-21, on one plane, a Pixel 10 took 4 deliveries in the five minutes an iPhone
+  took 175. The interval now runs from 60 s (walking) to 1 s (airliner), up at once and down after
+  2 min slower or a slot with no delivery. Fast requests are batched up to 60 s, so the CPU is not
+  woken per position: the newest is the capture and the rest go to `recordVisited`. Ending a
+  batched request flushes it first, and a flushed position from before the stop re-centres the stop
+  instead of reading as a departure. The gate's 100 m/s jump test still refuses most cruise-altitude
+  positions on both platforms. **Batching is for a pocket only**: while the app is on screen
+  (`setOnScreen`) nothing is held, the interval is at most 5 s and the distance filter is iOS's
+  (20 m walking, 30 cycling, 50 driving; 50 off screen), because the marker and the hexes
+  are drawn from each delivery and a batch is a map that stands still for a minute. JS collects
+  the visited hexes after each capture (`handleNativeCapture`) and at once on foreground, not only
+  when a friend's entry lands.
 - Guard newly added native exports anyway (`typeof mod.configureTelemetry === 'function'`). Not
   because of bindgen now, but because a phone can be running an older binary than the JS bundle.
 

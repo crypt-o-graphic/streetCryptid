@@ -1,4 +1,4 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
 
 import { sharedExplorationStore } from '@/features/map/exploration/exploration-store';
 
@@ -4307,6 +4307,10 @@ export class LocationSharingService {
           // An ack that cannot be delivered only costs the runtime its timeout.
         }
       }
+      // The rest of the batch this capture came from has already lit its hexes in native. Nothing
+      // else collects them until a friend's entry lands or a pull ends, so an open map stood still.
+      // Off screen there is no map to light; `onEnterForeground` collects those.
+      if (AppState.currentState !== 'background') await this.takeOwnVisited();
     }
   }
 
@@ -4772,6 +4776,9 @@ export class LocationSharingService {
     // finished pairing while we were backgrounded is reconciled now, not in four seconds.
     this.pairingPoll.foreground();
     void this.engine?.flush();
+    // Hexes entered while we were away are already on this phone: light them now, not after the
+    // pull below, which waits on the network.
+    void this.takeOwnVisited();
     void this.syncTrail(0);
     // Re-derive rather than trust what start-up decided. Authorization moves in both
     // directions without us: iOS settles a fresh grant a beat after the request resolves, and

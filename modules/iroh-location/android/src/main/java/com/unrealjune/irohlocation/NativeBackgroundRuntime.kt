@@ -136,6 +136,21 @@ internal object NativeBackgroundRuntime {
   }
 
   /**
+   * Light the exploration hexes of the earlier positions in a batch. Never publishes and never
+   * moves the gate (`LocationNode::record_visited`); a failure costs hexes and nothing else.
+   *
+   * Not routed to the app: a mounted app takes the capture, but the hexes are the node's either way.
+   */
+  suspend fun recordVisited(context: Context, fixes: List<LocationFix>) {
+    val node = NodeStorage.host.current() ?: acquireNode(context) ?: return
+    try {
+      node.recordVisited(fixes)
+    } catch (e: Exception) {
+      Log.w(TAG, "batch hexes not recorded", e)
+    }
+  }
+
+  /**
    * Fill the slots that have come due with no new position, because the phone has not moved.
    *
    * The counterpart of [ingest] and the Android half of the seam `DrainEngine::heartbeat` already
