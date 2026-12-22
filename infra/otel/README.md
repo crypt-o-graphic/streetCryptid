@@ -392,7 +392,9 @@ process, and are recorded three ways because that process can be ended at any li
   `skipped` = no time left / `bind_failed` / `failed`) with `wake.iroh_peers`, `_finished`
   (reconciled) and `_fetched` (collected the bytes; `published` needs at least one),
   `wake.iroh_ms`, `wake.budget_ms`, `wake.total_ms`. Children: `wake.bind`, `trail.push` (with
-  its `trail.push.peer` per carrier, which says who answered), `wake.fetch_wait`. Every wake
+  its `trail.push.peer` per carrier, which says who answered), `wake.fetch_wait` (`peers` =
+  carriers that reconciled; it ends when each has the bytes, or 1 s after the last transfer
+  once one has, and a duration at the full 5 s is nobody collecting). Every wake
   goes over iroh; there is no HTTP call to the stash.
 - `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
   Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter

@@ -313,6 +313,19 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     push is how an app stops being sent them. `wake.silent_*` on `device.health` and
     `location.runtime{event=push}` report it.
 
+  - **A wake's time is waiting, so every wait ends on evidence, and its close is never cut off**
+    (`wake_publish.rs`). Over 2026-12-21/22 the first 26 wakes on two iPhones used 0.6 s of CPU
+    and 10 s of wall time each, radio up throughout: 1 s to reach the stash, 3 s of settle grace
+    for an offline repeater, and a 5 s wait for peers to collect the bytes that ran out 22 times,
+    because it asked for one transfer per reconciliation and a peer that dials back finishes two.
+    The grace is `SETTLE_GRACE` (1 s; a wake dials carriers, not friends), and the bytes wait ends
+    when every peer that reconciled has them, or one has and nothing has been open for
+    `FETCH_QUIET`. iOS also keeps an extension process between pushes, and the endpoint's close
+    (1-3 s) was abandoned at 1 s inside the wake, leaving about nine tasks per wake: one process
+    went from 8 MB to 20 MB in twenty wakes against a limit near 27 MB. The close now runs on its
+    own task after the wake has answered. Read `memory.footprint_peak_bytes` against
+    `wake.wakes_in_process`; `tests/wake_publish.rs` runs eight wakes in one process.
+
   The setting is on by default (opt-out, decided 2026-12-16) and exists only on iOS with
   `EXPO_PUBLIC_WAKE_URL` set and the official stash in use. The location push needs Always
   authorization; the silent push does not. Neither has run on a physical iPhone as of 2026-12-20.

@@ -631,8 +631,8 @@ impl PeerOutcome {
 /// most informative row there is.
 /// The push deadline once the settling peer has its copy: [`PUSH_GRACE_AFTER_SETTLE`] from now, and
 /// never later than the deadline already standing.
-fn settled_deadline(deadline: Instant, now: Instant) -> Instant {
-    deadline.min(now + PUSH_GRACE_AFTER_SETTLE)
+fn settled_deadline(deadline: Instant, now: Instant, grace: Duration) -> Instant {
+    deadline.min(now + grace)
 }
 
 /// What the settle grace's end decided, per peer outstanding then: `true` held, `false` let go.
@@ -1847,6 +1847,31 @@ impl TrailDocs {
         settle_on: &[[u8; 32]],
         liveness: Option<&iroh::Endpoint>,
     ) -> Result<Option<PushReport>> {
+        self.push_with_grace(
+            ns,
+            peers,
+            unwaited,
+            budget,
+            settle_on,
+            liveness,
+            PUSH_GRACE_AFTER_SETTLE,
+        )
+        .await
+    }
+
+    /// [`Self::push`] with the settle grace chosen by the caller: a location-push wake dials
+    /// carriers alone and gives them less than the app gives friends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn push_with_grace(
+        &self,
+        ns: NamespaceId,
+        peers: Vec<EndpointAddr>,
+        unwaited: Vec<EndpointAddr>,
+        budget: Duration,
+        settle_on: &[[u8; 32]],
+        liveness: Option<&iroh::Endpoint>,
+        settle_grace: Duration,
+    ) -> Result<Option<PushReport>> {
         use tracing::Instrument;
         // The phases of a push are spans of their own (`trail.push.open`, `.start_sync`, `.wait`)
         // because the deadline below bounds only the wait: on 2026-11-08 `trail.push` spans ran
@@ -1963,7 +1988,8 @@ impl TrailDocs {
                                 if settled_ms.is_none() && settle_on.contains(&peer) {
                                     settled_ms = Some(latency_ms);
                                     report.settled_by = Some(peer);
-                                    deadline = settled_deadline(deadline, Instant::now());
+                                    deadline =
+                                        settled_deadline(deadline, Instant::now(), settle_grace);
                                 }
                             }
                             Err(err) => {
@@ -2627,14 +2653,20 @@ pub(crate) mod tests {
     fn the_stash_settling_cuts_the_wait_for_friends_to_the_grace() {
         let now = Instant::now();
         let far = now + Duration::from_secs(30);
-        assert_eq!(settled_deadline(far, now), now + PUSH_GRACE_AFTER_SETTLE);
+        assert_eq!(
+            settled_deadline(far, now, PUSH_GRACE_AFTER_SETTLE),
+            now + PUSH_GRACE_AFTER_SETTLE
+        );
+        // A caller with carriers alone gives them less.
+        let short = Duration::from_secs(1);
+        assert_eq!(settled_deadline(far, now, short), now + short);
     }
 
     #[test]
     fn the_stash_settling_never_extends_a_deadline() {
         let now = Instant::now();
         let near = now + Duration::from_millis(500);
-        assert_eq!(settled_deadline(near, now), near);
+        assert_eq!(settled_deadline(near, now, PUSH_GRACE_AFTER_SETTLE), near);
     }
 
     #[test]

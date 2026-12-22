@@ -272,3 +272,55 @@ async fn a_wake_with_no_carrier_builds_nothing() {
         node.shutdown().await.expect("shutdown");
     }
 }
+
+/// A run of wakes in one process, as iOS keeps an extension process between pushes: each ends
+/// well inside the old ten seconds, and none leaves its endpoint's tasks running.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn wakes_in_one_process_are_quick_and_leave_nothing_running() {
+    let phone = start_node().await;
+    let friend = start_node().await;
+    let carrier = start_node().await;
+    paired(&phone, &friend, &carrier).await;
+    carried_by(&phone, &carrier).await;
+    let kit_dir = phone.state_dir_for_tests().join("wake-kit");
+    let seed = phone.identity_secret();
+    phone.mint_wake_kit().await.expect("mint");
+
+    let metrics = tokio::runtime::Handle::current().metrics();
+    let mut settled = Vec::new();
+    for _ in 0..8 {
+        let now = now_ms();
+        let at = std::time::Instant::now();
+        let report = publish_wake(
+            &kit_dir,
+            &seed,
+            Some(fix_at(now - 500)),
+            false,
+            now,
+            Duration::from_secs(20),
+        )
+        .await;
+        assert_eq!(report.outcome, "published", "{report:?}");
+        assert_eq!(report.iroh_fetched, 1);
+        eprintln!(
+            "wake ms={} tasks={}",
+            at.elapsed().as_millis(),
+            metrics.num_alive_tasks()
+        );
+        assert!(
+            at.elapsed() < Duration::from_secs(3),
+            "a wake does not wait on its own shutdown: {:?}",
+            at.elapsed()
+        );
+        // The close runs on after the wake has answered.
+        tokio::time::sleep(Duration::from_secs(4)).await;
+        settled.push(metrics.num_alive_tasks());
+    }
+    // A close cut off part-way left about nine tasks behind per wake (some seventy here). The
+    // three nodes in this process come and go by a few, so this is a ceiling and not an equality.
+    let grew = settled.last().unwrap().saturating_sub(settled[0]);
+    assert!(grew < 30, "tasks left running after each wake: {settled:?}");
+    for node in [phone, friend, carrier] {
+        node.shutdown().await.expect("shutdown");
+    }
+}
