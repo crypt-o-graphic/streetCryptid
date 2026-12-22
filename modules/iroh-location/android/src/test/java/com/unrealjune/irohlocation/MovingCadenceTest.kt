@@ -47,7 +47,7 @@ class MovingCadenceTest {
     for (mps in listOf(0f, 1.4f, 5f, 30f, 60f, 230f)) {
       val cadence = MovingCadence()
       cadence.observe(mps, 0L)
-      val request = cadence.request(onScreen = true)
+      val request = cadence.request(onScreen = true, policyDistanceM = 50f)
       assertEquals(0L, request.maxDelayMs)
       assertTrue(request.intervalMs <= MovingCadence.ON_SCREEN_INTERVAL_MS)
       assertTrue(request.intervalMs <= cadence.intervalMs)
@@ -55,16 +55,30 @@ class MovingCadenceTest {
   }
 
   @Test
+  fun `on screen the distance narrows with speed as iOS's does`() {
+    fun distanceAt(mps: Float, policyM: Float = 50f): Float {
+      val cadence = MovingCadence()
+      cadence.observe(mps, 0L)
+      return cadence.request(onScreen = true, policyDistanceM = policyM).distanceM
+    }
+    assertEquals(20f, distanceAt(1.4f), 0f)
+    assertEquals(30f, distanceAt(5f), 0f)
+    assertEquals(50f, distanceAt(30f), 0f)
+    // The policy may ask for less, never be overruled into more.
+    assertEquals(25f, distanceAt(30f, policyM = 25f), 0f)
+  }
+
+  @Test
   fun `off screen a drive is batched and a walk is not`() {
     val cadence = MovingCadence()
     assertEquals(
-      MovingCadence.Request(MovingCadence.SLOW_INTERVAL_MS, 0L),
-      cadence.request(onScreen = false),
+      MovingCadence.Request(MovingCadence.SLOW_INTERVAL_MS, 50f, 0L),
+      cadence.request(onScreen = false, policyDistanceM = 50f),
     )
     cadence.observe(30f, 0L)
     assertEquals(
-      MovingCadence.Request(5_000L, MovingCadence.BATCH_DELAY_MS),
-      cadence.request(onScreen = false),
+      MovingCadence.Request(5_000L, 50f, MovingCadence.BATCH_DELAY_MS),
+      cadence.request(onScreen = false, policyDistanceM = 50f),
     )
   }
 

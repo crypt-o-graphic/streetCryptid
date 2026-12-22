@@ -34,10 +34,11 @@ internal interface LocationSource {
 
   /**
    * Moving: a precise position every [MovingCadence.Request.intervalMs], once the phone has gone
-   * [distanceM]. They may arrive in batches up to [MovingCadence.Request.maxDelayMs] late, so a fast
-   * request does not wake the CPU for every position; 0 means as they happen.
+   * [MovingCadence.Request.distanceM]. They may arrive in batches up to
+   * [MovingCadence.Request.maxDelayMs] late, so a fast request does not wake the CPU for every
+   * position; 0 means as they happen.
    */
-  fun startMoving(moving: MovingCadence.Request, distanceM: Float)
+  fun startMoving(moving: MovingCadence.Request)
 
   /**
    * Stopped: no GPS. Passive positions (fixes other apps asked for, which cost nothing), plus a
@@ -86,11 +87,11 @@ internal class FusedSource(
   private var callback: LocationCallback? = null
   private var batched = false
 
-  override fun startMoving(moving: MovingCadence.Request, distanceM: Float) {
+  override fun startMoving(moving: MovingCadence.Request) {
     request(
       LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, moving.intervalMs)
         .setMinUpdateIntervalMillis(moving.intervalMs)
-        .setMinUpdateDistanceMeters(distanceM)
+        .setMinUpdateDistanceMeters(moving.distanceM)
         .setMaxUpdateDelayMillis(moving.maxDelayMs)
         .build(),
       "moving",
@@ -167,15 +168,16 @@ internal class PlatformSource(
   private val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
   private val listener = LocationListener { onLocations(listOf(it)) }
 
-  override fun startMoving(moving: MovingCadence.Request, distanceM: Float) {
+  override fun startMoving(moving: MovingCadence.Request) {
     // Both radios, deliberately. GPS alone goes quiet indoors, which is where a phone spends most
     // of its day, and the network provider is what keeps a trail alive in a building.
-    // Only GPS follows the speed: a network position is too coarse to place a fast phone in a hex.
-    request(listOf(LocationManager.GPS_PROVIDER), moving.intervalMs, distanceM)
+    // Only GPS follows the speed: a network position is too coarse to place a fast phone in a hex,
+    // and wanders by more than a walk's distance filter while the phone sits still.
+    request(listOf(LocationManager.GPS_PROVIDER), moving.intervalMs, moving.distanceM)
     request(
       listOf(LocationManager.NETWORK_PROVIDER),
       moving.intervalMs.coerceAtLeast(MovingCadence.SLOW_INTERVAL_MS),
-      distanceM,
+      moving.distanceM.coerceAtLeast(NETWORK_DISTANCE_M),
     )
   }
 
@@ -221,5 +223,8 @@ internal class PlatformSource(
 
   private companion object {
     const val TAG = "IrohLocationSource"
+
+    /** The least distance filter asked of the network provider while moving. */
+    const val NETWORK_DISTANCE_M = 50f
   }
 }

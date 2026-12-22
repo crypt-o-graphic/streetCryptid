@@ -58,11 +58,8 @@ class BackgroundLocationService : Service() {
   private var fence: StopFence? = null
   private var tickAlarm: TickAlarm? = null
 
-  /** The distance the moving request was made with, so a cadence change re-requests only on change. */
-  private var movingDistanceM: Float = -1f
-
-  /** The moving request last made. Guarded by `this`. */
-  private var movingRequest: MovingCadence.Request? = null
+  /** The moving request last made, so it is re-made only on change. Written under `this`. */
+  @Volatile private var movingRequest: MovingCadence.Request? = null
 
   /**
    * The publish cadence.
@@ -208,8 +205,10 @@ class BackgroundLocationService : Service() {
     LocationRuntimeReporter(
       scope,
       slotIntervalMs = { slotIntervalMs.toLong().coerceAtLeast(MIN_TICK_INTERVAL_MS) },
-      distanceFilterM = { cadenceDistanceM },
-      pulseDetail = { if (stopped) null else "interval_s=${cadence.request(onScreen).intervalMs / 1000}" },
+      distanceFilterM = { movingRequest?.distanceM ?: cadenceDistanceM },
+      pulseDetail = {
+        movingRequest?.takeUnless { stopped }?.let { "interval_s=${it.intervalMs / 1000}" }
+      },
     )
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -296,7 +295,7 @@ class BackgroundLocationService : Service() {
   override fun onStartCommand(intent: Intent?, flags: Int, startId: Int): Int {
     // [setCadence] restarts the service to apply a new distance filter; `onCreate` does not run
     // again for a service already running, so the moving request is re-made here.
-    if (running && !stopped && movingDistanceM != cadenceDistanceM) startMoving()
+    refreshRequest()
     return START_REDELIVER_INTENT
   }
 
@@ -331,10 +330,9 @@ class BackgroundLocationService : Service() {
   private fun startMoving() {
     val source = source ?: return
     source.stop()
-    movingDistanceM = cadenceDistanceM
-    val request = cadence.request(onScreen)
+    val request = cadence.request(onScreen, cadenceDistanceM)
     movingRequest = request
-    source.startMoving(request, cadenceDistanceM)
+    source.startMoving(request)
   }
 
   /**
@@ -345,7 +343,7 @@ class BackgroundLocationService : Service() {
   @Synchronized
   private fun refreshRequest() {
     if (stopped || !running) return
-    if (cadence.request(onScreen) != movingRequest) startMoving()
+    if (cadence.request(onScreen, cadenceDistanceM) != movingRequest) startMoving()
   }
 
   /** Whether anything other than a passive position can notice a departure. */

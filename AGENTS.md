@@ -962,7 +962,8 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   batched request flushes it first, and a flushed position from before the stop re-centres the stop
   instead of reading as a departure. The gate's 100 m/s jump test still refuses most cruise-altitude
   positions on both platforms. **Batching is for a pocket only**: while the app is on screen
-  (`setOnScreen`) nothing is held and the interval is at most 5 s, because the marker and the hexes
+  (`setOnScreen`) nothing is held, the interval is at most 5 s and the distance filter is iOS's
+  (20 m walking, 30 cycling, 50 driving; 50 off screen), because the marker and the hexes
   are drawn from each delivery and a batch is a map that stands still for a minute. JS collects
   the visited hexes after each capture (`handleNativeCapture`) and at once on foreground, not only
   when a friend's entry lands.
