@@ -22,19 +22,21 @@
 //! dies before it ships a span must still be counted), and the same fields go on one `wake.push`
 //! span with `wake.bind`, the app's own `trail.push` and `wake.fetch_wait` under it.
 
+use std::future::Future;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
 use iroh::{protocol::Router, Endpoint, EndpointAddr, SecretKey};
 use iroh_blobs::provider::events::{
-    EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate,
+    ConnectMode, EventMask, EventSender, ProviderMessage, RequestMode, RequestUpdate,
 };
 use iroh_blobs::{store::mem::MemStore, BlobsProtocol};
 use iroh_gossip::net::Gossip;
+use std::collections::{HashMap, HashSet};
 use std::sync::Arc;
 use tracing::Instrument;
 
-use crate::docs::{PeerOutcome, TrailDocs};
+use crate::docs::{PeerOutcome, PushReport, TrailDocs};
 use crate::wake_kit::{Empty, KitError, KitStore, Published, Spend, Ticket, WakePlan};
 use crate::{
     gate, relay, telemetry, LocationFix, StoredFix, FIX_STATE_LIVE, FIX_STATE_NO_FIX,
@@ -47,47 +49,52 @@ const IROH_MIN_BUDGET: Duration = Duration::from_secs(6);
 /// Kept back from the budget for closing the endpoint and for the caller to record the outcome.
 const WIND_DOWN: Duration = Duration::from_secs(2);
 const ENDPOINT_BIND_TIMEOUT: Duration = Duration::from_secs(8);
-/// How long the endpoint gets to close, on a task of its own after the wake has its answer.
-/// Closing takes 1-3 s (iroh waits for each peer to acknowledge), and a close cut off part-way
-/// leaves its tasks and their connection state alive for the life of the process: at a 1 s limit
-/// inside the wake, an extension process iOS kept alive grew from 8 MB to 20 MB over twenty wakes
-/// (2026-12-21/22), towards a limit of about 27 MB.
-const ROUTER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(10);
+const ROUTER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
+/// What the wake's own runtime gets to stop its threads. Only a blocking call can use it up: tasks
+/// are dropped where they stand.
+const RUNTIME_SHUTDOWN_TIMEOUT: Duration = Duration::from_millis(500);
 /// The most a wake stays up after a push for peers to collect the entry's bytes.
 const FETCH_LINGER: Duration = Duration::from_secs(5);
 /// Once somebody holds the bytes and no transfer is open, the wake waits this long for another
 /// peer to ask and then goes. A peer that reconciled may fetch from the stash rather than from
-/// us, or not at all; waiting for it ran the whole linger on 22 of 26 wakes.
+/// us, or not at all; waiting for it runs the whole linger.
 const FETCH_QUIET: Duration = Duration::from_secs(1);
 /// What the other carriers get once the first has the entry (the app's pushes give friends
 /// `docs::PUSH_GRACE_AFTER_SETTLE`). A wake dials only the stash and repeaters, and an offline
-/// repeater cost every wake the full three seconds with the radio up.
+/// repeater cost every wake the full three seconds with the radio up (2026-12-21/22).
 const SETTLE_GRACE: Duration = Duration::from_secs(1);
 
 /// Transfers of the entry's bytes seen by this wake's blob provider.
-#[derive(Debug, Clone, Copy, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq)]
 struct Fetches {
-    /// Requests that ran to completion.
-    completed: u32,
+    /// The peers a transfer ran to completion for. By peer, not by transfer: one peer may fetch
+    /// once or several times.
+    collectors: HashSet<[u8; 32]>,
     /// Requests received and not yet ended either way.
     open: u32,
 }
 
-/// Wait for peers to collect the bytes: until `want` transfers completed, or one completed and
-/// nothing has been open for [`FETCH_QUIET`], or `limit` ran out.
+/// Wait for peers to collect the bytes: until every peer in `want` has, or one has and nothing
+/// has been open for [`FETCH_QUIET`], or `limit` ran out.
 async fn fetches_settled(
     seen: &mut tokio::sync::watch::Receiver<Fetches>,
-    want: u32,
+    want: &HashSet<[u8; 32]>,
     limit: Duration,
 ) {
     let all = async {
         loop {
-            let now = *seen.borrow_and_update();
-            if now.completed >= want {
+            let (done, quiet) = {
+                let now = seen.borrow_and_update();
+                (
+                    want.is_subset(&now.collectors),
+                    !now.collectors.is_empty() && now.open == 0,
+                )
+            };
+            if done {
                 return;
             }
-            if now.completed > 0 && now.open == 0 {
-                // Quiet: go unless something changes first.
+            if quiet {
+                // Go unless something changes first.
                 match tokio::time::timeout(FETCH_QUIET, seen.changed()).await {
                     Err(_) | Ok(Err(_)) => return,
                     Ok(Ok(())) => continue,
@@ -214,6 +221,56 @@ pub fn record_wake_extension(event: WakeExtensionEvent) {
     .in_scope(|| {});
 }
 
+/// A runtime for one wake, so that nothing a wake starts is there for the next.
+///
+/// iOS keeps the extension's process and starts later wakes in it, and an endpoint does not go
+/// quietly. A close cut off by [`ROUTER_SHUTDOWN_TIMEOUT`] leaves iroh's tasks running for good
+/// (iroh takes the endpoint for one that is closing already, even when its last handle is dropped),
+/// and iroh-util's connection pool, which the blob downloader starts, holds a sender to itself and
+/// never ends, with an endpoint inside. Fifteen wakes in one process on an iPhone SE took its peak
+/// from 8.5 to 17.5 MB, of the roughly 25 MB iOS allows an extension. Those tasks also held the
+/// `wake.push` span open, so no wake ever exported one.
+struct OwnRuntime(Option<tokio::runtime::Runtime>);
+
+impl OwnRuntime {
+    fn new() -> std::io::Result<Self> {
+        tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(2)
+            .thread_name("sc-wake")
+            .enable_all()
+            .build()
+            .map(|runtime| Self(Some(runtime)))
+    }
+
+    async fn run(mut self, wake: impl Future<Output = WakeReport> + Send + 'static) -> WakeReport {
+        let Some(runtime) = &self.0 else {
+            return wake.await;
+        };
+        let report = runtime.spawn(wake).await.unwrap_or_else(|error| {
+            let mut report = ended("failed");
+            report.error = Some(short(error));
+            report
+        });
+        if let Some(runtime) = self.0.take() {
+            // It blocks, which a runtime's own threads may not.
+            let _ = tokio::task::spawn_blocking(move || {
+                runtime.shutdown_timeout(RUNTIME_SHUTDOWN_TIMEOUT)
+            })
+            .await;
+        }
+        report
+    }
+}
+
+impl Drop for OwnRuntime {
+    /// For a caller that gives up on the wake: dropping a runtime inside another one panics.
+    fn drop(&mut self) {
+        if let Some(runtime) = self.0.take() {
+            runtime.shutdown_background();
+        }
+    }
+}
+
 /// [`publish_wake`] for the platform: the kit directory by path, the clock read here.
 #[uniffi::export(async_runtime = "tokio")]
 pub async fn wake_publish(
@@ -223,15 +280,25 @@ pub async fn wake_publish(
     low_battery: bool,
     budget_ms: u64,
 ) -> WakeReport {
-    publish_wake(
-        Path::new(&kit_dir),
-        &identity_seed,
-        fix,
-        low_battery,
-        crate::now_ms(),
-        Duration::from_millis(budget_ms),
-    )
-    .await
+    let wake = async move {
+        publish_wake(
+            Path::new(&kit_dir),
+            &identity_seed,
+            fix,
+            low_battery,
+            crate::now_ms(),
+            Duration::from_millis(budget_ms),
+        )
+        .await
+    };
+    // On a runtime of its own, which ends with it: see `OwnRuntime`.
+    match OwnRuntime::new() {
+        Ok(runtime) => runtime.run(wake).await,
+        Err(error) => {
+            tracing::warn!(%error, "no runtime for this wake; using the shared one");
+            wake.await
+        }
+    }
 }
 
 /// Spend one ticket on `fix` (or on the app's last position when there is none) and send it.
@@ -474,8 +541,19 @@ async fn run(
     report
 }
 
+/// The peers that reconciled, each once however often it did.
+fn finished_peers(report: &PushReport) -> HashSet<[u8; 32]> {
+    report
+        .per_peer
+        .iter()
+        .filter(|row| row.outcome == PeerOutcome::Finished)
+        .map(|row| row.peer)
+        .collect()
+}
+
 /// Bring up an endpoint and a one-namespace replica in memory, write the envelope, and run the
-/// app's own push against `peers`. Returns how many of them finished a reconciliation.
+/// app's own push against `peers`. Returns how many of them finished a reconciliation, and how many
+/// of those collected the entry's bytes.
 async fn iroh_push(
     plan: &WakePlan,
     author: &[u8],
@@ -516,30 +594,43 @@ async fn iroh_push(
     let (events, mut requests) = EventSender::channel(
         16,
         EventMask {
+            connected: ConnectMode::Notify,
             get: RequestMode::NotifyLog,
             get_many: RequestMode::NotifyLog,
             ..EventMask::DEFAULT
         },
     );
     let fetched = Arc::new(tokio::sync::watch::channel(Fetches::default()).0);
-    let counter = fetched.clone();
+    let collectors = fetched.clone();
     let watching = n0_future::task::spawn(async move {
+        let mut connections: HashMap<u64, [u8; 32]> = HashMap::new();
         while let Some(message) = requests.recv().await {
-            let mut updates = match message {
-                ProviderMessage::GetRequestReceivedNotify(msg) => msg.rx,
-                ProviderMessage::GetManyRequestReceivedNotify(msg) => msg.rx,
+            let (connection, mut updates) = match message {
+                ProviderMessage::ClientConnectedNotify(msg) => {
+                    if let Some(peer) = msg.endpoint_id {
+                        connections.insert(msg.connection_id, *peer.as_bytes());
+                    }
+                    continue;
+                }
+                ProviderMessage::GetRequestReceivedNotify(msg) => (msg.connection_id, msg.rx),
+                ProviderMessage::GetManyRequestReceivedNotify(msg) => (msg.connection_id, msg.rx),
                 _ => continue,
             };
-            let counter = counter.clone();
-            counter.send_modify(|f| f.open += 1);
+            let Some(peer) = connections.get(&connection).copied() else {
+                continue;
+            };
+            let collectors = collectors.clone();
+            collectors.send_modify(|fetches| fetches.open += 1);
             n0_future::task::spawn(async move {
                 let mut completed = false;
                 while let Ok(Some(update)) = updates.recv().await {
                     completed |= matches!(update, RequestUpdate::Completed(_));
                 }
-                counter.send_modify(|f| {
-                    f.open = f.open.saturating_sub(1);
-                    f.completed += u32::from(completed);
+                collectors.send_modify(|fetches| {
+                    fetches.open = fetches.open.saturating_sub(1);
+                    if completed {
+                        fetches.collectors.insert(peer);
+                    }
                 });
             });
         }
@@ -579,40 +670,34 @@ async fn iroh_push(
             )
             .await
             .map_err(short);
-        // Stay up until every peer that reconciled has collected the bytes, or the time is gone.
-        // Peers, not `peers_finished`: that counts reconciliations, and a peer that dials back
-        // finishes two, so the wait asked for more transfers than there were peers to make them.
-        let finished = match &report {
-            Ok(Some(report)) => {
-                let mut peers: Vec<&[u8; 32]> = report
-                    .per_peer
-                    .iter()
-                    .filter(|row| row.outcome == PeerOutcome::Finished)
-                    .map(|row| &row.peer)
-                    .collect();
-                peers.sort();
-                peers.dedup();
-                peers.len() as u32
-            }
-            _ => 0,
+        // Stay up until every peer that reconciled has collected the bytes, or one has and
+        // nobody else is asking, or the time is gone.
+        // `peers_finished` counts reconciliations, and one peer often makes two in a push (its
+        // own and ours): waiting for that many collectors ran out the whole linger on most wakes.
+        let mut finished = match &report {
+            Ok(Some(report)) => finished_peers(report),
+            _ => HashSet::new(),
         };
         let mut seen = fetched.subscribe();
         let wait = deadline
             .saturating_duration_since(Instant::now())
             .min(FETCH_LINGER);
-        fetches_settled(&mut seen, finished, wait)
-            .instrument(tracing::info_span!("wake.fetch_wait", peers = finished))
+        fetches_settled(&mut seen, &finished, wait)
+            .instrument(tracing::info_span!(
+                "wake.fetch_wait",
+                peers = finished.len()
+            ))
             .await;
-        let collected = fetched.borrow().completed.min(finished);
-        // Off the wake's clock, and never abandoned part-way ([`ROUTER_SHUTDOWN_TIMEOUT`]). If
-        // iOS suspends the process first, the close finishes when the next wake resumes it.
-        n0_future::task::spawn(async move {
-            let _ = tokio::time::timeout(ROUTER_SHUTDOWN_TIMEOUT, router.shutdown()).await;
-            drop(watching);
-        });
-        report.map(|_| (finished, collected))
+        // Nobody asks for bytes without holding the record, whether or not we saw it reconcile.
+        let collected = fetched.borrow().collectors.clone();
+        finished.extend(&collected);
+        // Bounded: a router that will not close must not cost the wake its report. What this cuts
+        // off, `OwnRuntime` ends.
+        let _ = tokio::time::timeout(ROUTER_SHUTDOWN_TIMEOUT, router.shutdown()).await;
+        report.map(|_| (finished.len() as u32, collected.len() as u32))
     }
     .await;
+    drop(watching);
     pushed.map_err(|error| ("failed", error))
 }
 
@@ -620,20 +705,27 @@ async fn iroh_push(
 mod tests {
     use super::*;
 
-    fn fetches(completed: u32, open: u32) -> Fetches {
-        Fetches { completed, open }
+    fn fetches(collectors: &[u8], open: u32) -> Fetches {
+        Fetches {
+            collectors: peers(collectors),
+            open,
+        }
+    }
+
+    fn peers(ids: &[u8]) -> HashSet<[u8; 32]> {
+        ids.iter().map(|id| [*id; 32]).collect()
     }
 
     /// Every peer that reconciled has the bytes: the wait ends at once.
     #[tokio::test(start_paused = true)]
     async fn the_fetch_wait_ends_when_every_peer_has_the_bytes() {
-        let (tx, mut rx) = tokio::sync::watch::channel(fetches(0, 1));
+        let (tx, mut rx) = tokio::sync::watch::channel(fetches(&[], 1));
         let at = tokio::time::Instant::now();
         let waiting = tokio::spawn(async move {
-            fetches_settled(&mut rx, 2, FETCH_LINGER).await;
+            fetches_settled(&mut rx, &peers(&[1, 2]), FETCH_LINGER).await;
         });
         tokio::time::sleep(Duration::from_millis(300)).await;
-        tx.send(fetches(2, 0)).unwrap();
+        tx.send(fetches(&[1, 2], 0)).unwrap();
         waiting.await.unwrap();
         assert!(
             at.elapsed() < Duration::from_millis(400),
@@ -643,28 +735,28 @@ mod tests {
     }
 
     /// One peer has them and the other never asks: the wait gives it `FETCH_QUIET`, not the
-    /// whole linger. This is what 22 of 26 wakes on 2026-12-21/22 spent five seconds on.
+    /// whole linger.
     #[tokio::test(start_paused = true)]
     async fn the_fetch_wait_does_not_run_out_the_linger_for_a_peer_that_never_asks() {
-        let (_tx, mut rx) = tokio::sync::watch::channel(fetches(1, 0));
+        let (_tx, mut rx) = tokio::sync::watch::channel(fetches(&[1], 0));
         let at = tokio::time::Instant::now();
-        fetches_settled(&mut rx, 2, FETCH_LINGER).await;
+        fetches_settled(&mut rx, &peers(&[1, 2]), FETCH_LINGER).await;
         assert_eq!(at.elapsed(), FETCH_QUIET);
     }
 
     /// A transfer still open keeps the wake up, and one that starts inside the quiet restarts it.
     #[tokio::test(start_paused = true)]
     async fn the_fetch_wait_stays_for_a_transfer_in_flight() {
-        let (tx, mut rx) = tokio::sync::watch::channel(fetches(1, 0));
+        let (tx, mut rx) = tokio::sync::watch::channel(fetches(&[1], 0));
         let at = tokio::time::Instant::now();
         let waiting = tokio::spawn(async move {
-            fetches_settled(&mut rx, 3, FETCH_LINGER).await;
+            fetches_settled(&mut rx, &peers(&[1, 2, 3]), FETCH_LINGER).await;
         });
         tokio::time::sleep(Duration::from_millis(600)).await;
-        tx.send(fetches(1, 1)).unwrap();
+        tx.send(fetches(&[1], 1)).unwrap();
         tokio::time::sleep(Duration::from_millis(1500)).await;
         assert!(!waiting.is_finished(), "an open transfer is waited for");
-        tx.send(fetches(2, 0)).unwrap();
+        tx.send(fetches(&[1, 2], 0)).unwrap();
         waiting.await.unwrap();
         assert_eq!(at.elapsed(), Duration::from_millis(2100) + FETCH_QUIET);
     }
@@ -672,9 +764,9 @@ mod tests {
     /// Nobody has collected anything: the wait runs to its limit, as before.
     #[tokio::test(start_paused = true)]
     async fn the_fetch_wait_runs_to_its_limit_when_nobody_collects() {
-        let (_tx, mut rx) = tokio::sync::watch::channel(fetches(0, 0));
+        let (_tx, mut rx) = tokio::sync::watch::channel(fetches(&[], 0));
         let at = tokio::time::Instant::now();
-        fetches_settled(&mut rx, 1, FETCH_LINGER).await;
+        fetches_settled(&mut rx, &peers(&[1]), FETCH_LINGER).await;
         assert_eq!(at.elapsed(), FETCH_LINGER);
     }
 
@@ -700,6 +792,30 @@ mod tests {
         plan.parked_at = Some(StoredFix::from(&anchor));
         plan.last_state = Some(FIX_STATE_PARKED);
         plan
+    }
+
+    /// One carrier reconciling twice in a push, a second that failed and a third asleep: one peer
+    /// to wait for, not two.
+    #[test]
+    fn a_peer_that_reconciled_twice_is_waited_for_once() {
+        let row = |peer: u8, outcome| crate::docs::PeerPushOutcome {
+            peer: [peer; 32],
+            outcome,
+            latency_ms: None,
+            entries_sent: 0,
+            held_at_cut: None,
+        };
+        let report = PushReport {
+            peers_finished: 2,
+            per_peer: vec![
+                row(1, PeerOutcome::Finished),
+                row(1, PeerOutcome::Finished),
+                row(2, PeerOutcome::Failed),
+                row(3, PeerOutcome::Silent),
+            ],
+            ..PushReport::default()
+        };
+        assert_eq!(finished_peers(&report), HashSet::from([[1; 32]]));
     }
 
     #[test]

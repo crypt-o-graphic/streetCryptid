@@ -139,6 +139,7 @@ enum BackgroundWakeLedger {
   private static let pushUploadFailed = "sc.bg.push_upload_failed"
   private static let kitMinted = "sc.bg.kit_minted"
   private static let kitMintFailed = "sc.bg.kit_mint_failed"
+  private static let kitHoldExpired = "sc.bg.kit_hold_expired"
   /// State, not counts: not reset.
   private static let pushRegistrationError = "sc.bg.push_registration_error"
   private static let pushTokenAt = "sc.wake.token_at_ms"
@@ -572,6 +573,12 @@ enum BackgroundWakeLedger {
     }
   }
 
+  /// iOS's allowance ran out while a mint held it. Anything above zero is a fault: see
+  /// `WakeKitMinter`.
+  static func noteKitHoldExpired() {
+    bump(kitHoldExpired)
+  }
+
   /// The Keychain's answer when the identity was last shared with the extension (0 is success;
   /// -34018 is a build without the App Group).
   static func noteIdentityShare(_ status: Int32) {
@@ -637,6 +644,7 @@ enum BackgroundWakeLedger {
     out["push_upload_failed"] = defaults.integer(forKey: pushUploadFailed)
     out["kit_minted"] = defaults.integer(forKey: kitMinted)
     out["kit_mint_failed"] = defaults.integer(forKey: kitMintFailed)
+    out["kit_hold_expired"] = defaults.integer(forKey: kitHoldExpired)
     out["push_enabled"] = PushWake.isEnabled
     if let at = defaults.object(forKey: pushTokenAt) as? Double, at > 0 {
       out["push_token_age_ms"] = Int(max(0, nowMs() - at))
@@ -828,8 +836,8 @@ enum BackgroundWakeLedger {
       refreshSkipped, refreshDelayMsTotal, refreshDelayMsMax,
     ]
     let pushes = [
-      pushUploadFailed, kitMinted, kitMintFailed, silentReceived, silentCompleted, silentDeadline,
-      silentSkipped, silentFix, silentUploadFailed,
+      pushUploadFailed, kitMinted, kitMintFailed, kitHoldExpired, silentReceived, silentCompleted,
+      silentDeadline, silentSkipped, silentFix, silentUploadFailed,
     ]
     WakeExtensionLedger.reset()
     for key in [

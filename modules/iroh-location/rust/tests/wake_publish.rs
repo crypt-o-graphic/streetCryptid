@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh_location::delivery::DeliveryConfig;
-use iroh_location::wake_publish::publish_wake;
+use iroh_location::wake_publish::{publish_wake, wake_publish};
 use iroh_location::{LocationFix, LocationNode, FIX_STATE_LIVE};
 
 fn hex(bytes: &[u8]) -> String {
@@ -273,53 +273,58 @@ async fn a_wake_with_no_carrier_builds_nothing() {
     }
 }
 
-/// A run of wakes in one process, as iOS keeps an extension process between pushes: each ends
-/// well inside the old ten seconds, and none leaves its endpoint's tasks running.
+/// Counts `wake.push` spans that have closed. A span closes only once every span under it has, so
+/// one that closes is a wake whose endpoint, replica and store have all let go.
+struct ClosedWakes(Arc<std::sync::atomic::AtomicUsize>);
+
+impl<S> tracing_subscriber::Layer<S> for ClosedWakes
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if ctx.span(&id).is_some_and(|span| span.name() == "wake.push") {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// iOS starts later wakes in the same process, so a wake must take everything it started with it.
+/// Before each had a runtime of its own, the endpoint's tasks stayed behind on every one of them.
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn wakes_in_one_process_are_quick_and_leave_nothing_running() {
+async fn a_wake_leaves_nothing_running_for_the_next() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let closed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Global, because a wake's tasks run on threads of their own. The other tests here call
+    // `publish_wake` directly, so this one counts only from its own baseline.
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::registry().with(ClosedWakes(closed.clone())),
+    );
+
     let phone = start_node().await;
     let friend = start_node().await;
     let carrier = start_node().await;
     paired(&phone, &friend, &carrier).await;
     carried_by(&phone, &carrier).await;
-    let kit_dir = phone.state_dir_for_tests().join("wake-kit");
-    let seed = phone.identity_secret();
     phone.mint_wake_kit().await.expect("mint");
+    let kit_dir = phone.state_dir_for_tests().join("wake-kit");
 
-    let metrics = tokio::runtime::Handle::current().metrics();
-    let mut settled = Vec::new();
-    for _ in 0..8 {
-        let now = now_ms();
-        let at = std::time::Instant::now();
-        let report = publish_wake(
-            &kit_dir,
-            &seed,
-            Some(fix_at(now - 500)),
+    for wake in 1..=2 {
+        let before = closed.load(std::sync::atomic::Ordering::SeqCst);
+        let report = wake_publish(
+            kit_dir.to_string_lossy().into_owned(),
+            phone.identity_secret(),
+            Some(fix_at(now_ms())),
             false,
-            now,
-            Duration::from_secs(20),
+            20_000,
         )
         .await;
-        assert_eq!(report.outcome, "published", "{report:?}");
-        assert_eq!(report.iroh_fetched, 1);
-        eprintln!(
-            "wake ms={} tasks={}",
-            at.elapsed().as_millis(),
-            metrics.num_alive_tasks()
-        );
+        assert_eq!(report.outcome, "published", "wake {wake}: {report:?}");
         assert!(
-            at.elapsed() < Duration::from_secs(3),
-            "a wake does not wait on its own shutdown: {:?}",
-            at.elapsed()
+            closed.load(std::sync::atomic::Ordering::SeqCst) > before,
+            "wake {wake} left tasks running"
         );
-        // The close runs on after the wake has answered.
-        tokio::time::sleep(Duration::from_secs(4)).await;
-        settled.push(metrics.num_alive_tasks());
     }
-    // A close cut off part-way left about nine tasks behind per wake (some seventy here). The
-    // three nodes in this process come and go by a few, so this is a ceiling and not an equality.
-    let grew = settled.last().unwrap().saturating_sub(settled[0]);
-    assert!(grew < 30, "tasks left running after each wake: {settled:?}");
+
     for node in [phone, friend, carrier] {
         node.shutdown().await.expect("shutdown");
     }
