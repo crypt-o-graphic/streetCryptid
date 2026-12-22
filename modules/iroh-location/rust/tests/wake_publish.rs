@@ -9,7 +9,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use iroh_location::delivery::DeliveryConfig;
-use iroh_location::wake_publish::publish_wake;
+use iroh_location::wake_publish::{publish_wake, wake_publish};
 use iroh_location::{LocationFix, LocationNode, FIX_STATE_LIVE};
 
 fn hex(bytes: &[u8]) -> String {
@@ -267,6 +267,63 @@ async fn a_wake_with_no_carrier_builds_nothing() {
     assert_eq!(report.outcome, "unsent", "{report:?}");
     assert_eq!(report.iroh, "none");
     assert_eq!(report.iroh_ms, 0);
+
+    for node in [phone, friend, carrier] {
+        node.shutdown().await.expect("shutdown");
+    }
+}
+
+/// Counts `wake.push` spans that have closed. A span closes only once every span under it has, so
+/// one that closes is a wake whose endpoint, replica and store have all let go.
+struct ClosedWakes(Arc<std::sync::atomic::AtomicUsize>);
+
+impl<S> tracing_subscriber::Layer<S> for ClosedWakes
+where
+    S: tracing::Subscriber + for<'a> tracing_subscriber::registry::LookupSpan<'a>,
+{
+    fn on_close(&self, id: tracing::span::Id, ctx: tracing_subscriber::layer::Context<'_, S>) {
+        if ctx.span(&id).is_some_and(|span| span.name() == "wake.push") {
+            self.0.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+        }
+    }
+}
+
+/// iOS starts later wakes in the same process, so a wake must take everything it started with it.
+/// Before each had a runtime of its own, the endpoint's tasks stayed behind on every one of them.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_wake_leaves_nothing_running_for_the_next() {
+    use tracing_subscriber::layer::SubscriberExt;
+    let closed = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    // Global, because a wake's tasks run on threads of their own. The other tests here call
+    // `publish_wake` directly, so this one counts only from its own baseline.
+    let _ = tracing::subscriber::set_global_default(
+        tracing_subscriber::registry().with(ClosedWakes(closed.clone())),
+    );
+
+    let phone = start_node().await;
+    let friend = start_node().await;
+    let carrier = start_node().await;
+    paired(&phone, &friend, &carrier).await;
+    carried_by(&phone, &carrier).await;
+    phone.mint_wake_kit().await.expect("mint");
+    let kit_dir = phone.state_dir_for_tests().join("wake-kit");
+
+    for wake in 1..=2 {
+        let before = closed.load(std::sync::atomic::Ordering::SeqCst);
+        let report = wake_publish(
+            kit_dir.to_string_lossy().into_owned(),
+            phone.identity_secret(),
+            Some(fix_at(now_ms())),
+            false,
+            20_000,
+        )
+        .await;
+        assert_eq!(report.outcome, "published", "wake {wake}: {report:?}");
+        assert!(
+            closed.load(std::sync::atomic::Ordering::SeqCst) > before,
+            "wake {wake} left tasks running"
+        );
+    }
 
     for node in [phone, friend, carrier] {
         node.shutdown().await.expect("shutdown");

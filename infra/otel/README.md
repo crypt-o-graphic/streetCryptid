@@ -381,7 +381,8 @@ process, and are recorded three ways because that process can be ended at any li
   `denied` / `skipped`) with `wake.fix_wait_ms` and `wake.fix_accuracy_m`,
   `wake.authorization`, `wake.wall_ms`, `wake.cpu_ms`, `memory.footprint_bytes` /
   `_peak_bytes` / `available_bytes` (the extension's limit is small and undocumented: watch
-  `available_bytes`), `wake.low_power`, `wake.wakes_in_process`, `wake.since_last_wake_s`,
+  `available_bytes`, and the peak against `wakes_in_process`: iOS reuses the process, so what a
+  wake leaves behind adds up), `wake.low_power`, `wake.wakes_in_process`, `wake.since_last_wake_s`,
   `wake.unfinished_before`, `wake.build`.
 - `wake.push`, from the core (`wake_publish.rs`), with `sc.author` / `sc.seq` /
   `sc.entry_hash` so it joins the stash's `stash.entry.received` and a friend's read:
@@ -390,7 +391,8 @@ process, and are recorded three ways because that process can be ended at any li
   `wake.tickets_left`, `wake.kit_age_ms` (how long the app has been silent),
   `wake.fresh_fix`, `wake.fix_state`, `wake.iroh` (`pushed` / `none` = the trail has no carrier /
   `skipped` = no time left / `bind_failed` / `failed`) with `wake.iroh_peers`, `_finished`
-  (reconciled) and `_fetched` (collected the bytes; `published` needs at least one),
+  (reconciled) and `_fetched` (collected the bytes; `published` needs at least one), both
+  counting peers, not exchanges,
   `wake.iroh_ms`, `wake.budget_ms`, `wake.total_ms`. Children: `wake.bind`, `trail.push` (with
   its `trail.push.peer` per carrier, which says who answered), `wake.fetch_wait`. Every wake
   goes over iroh; there is no HTTP call to the stash.
@@ -403,7 +405,7 @@ process, and are recorded three ways because that process can be ended at any li
 Whether a phone can be woken at all is the app's to say, on `device.health`: `wake.push_enabled`,
 `wake.push_token_age_ms`, `wake.push_registration_error` (`not_always`, or the error iOS gave: a
 missing entitlement shows here), `wake.push_upload_failed`, `wake.kit_on_disk`, `wake.kit_minted`,
-`wake.kit_minted_age_ms`, `wake.kit_recipients`, `wake.kit_mint_error`,
+`wake.kit_hold_expired` (iOS's allowance ran out under a mint; should stay 0), `wake.kit_minted_age_ms`, `wake.kit_recipients`, `wake.kit_mint_error`,
 `wake.identity_share_status` (0, or the Keychain's error; -34018 is a build without the App
 Group), `wake.ext_available`. The app also emits `wake_kit.mint` per kit.
 
