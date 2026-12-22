@@ -43,6 +43,32 @@ class MovingCadenceTest {
   }
 
   @Test
+  fun `nothing is held back while the app is on screen`() {
+    for (mps in listOf(0f, 1.4f, 5f, 30f, 60f, 230f)) {
+      val cadence = MovingCadence()
+      cadence.observe(mps, 0L)
+      val request = cadence.request(onScreen = true)
+      assertEquals(0L, request.maxDelayMs)
+      assertTrue(request.intervalMs <= MovingCadence.ON_SCREEN_INTERVAL_MS)
+      assertTrue(request.intervalMs <= cadence.intervalMs)
+    }
+  }
+
+  @Test
+  fun `off screen a drive is batched and a walk is not`() {
+    val cadence = MovingCadence()
+    assertEquals(
+      MovingCadence.Request(MovingCadence.SLOW_INTERVAL_MS, 0L),
+      cadence.request(onScreen = false),
+    )
+    cadence.observe(30f, 0L)
+    assertEquals(
+      MovingCadence.Request(5_000L, MovingCadence.BATCH_DELAY_MS),
+      cadence.request(onScreen = false),
+    )
+  }
+
+  @Test
   fun `silence relaxes the request once`() {
     val cadence = MovingCadence()
     cadence.observe(30f, 0L)

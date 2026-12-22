@@ -961,7 +961,11 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   woken per position: the newest is the capture and the rest go to `recordVisited`. Ending a
   batched request flushes it first, and a flushed position from before the stop re-centres the stop
   instead of reading as a departure. The gate's 100 m/s jump test still refuses most cruise-altitude
-  positions on both platforms.
+  positions on both platforms. **Batching is for a pocket only**: while the app is on screen
+  (`setOnScreen`) nothing is held and the interval is at most 5 s, because the marker and the hexes
+  are drawn from each delivery and a batch is a map that stands still for a minute. JS collects
+  the visited hexes after each capture (`handleNativeCapture`) and at once on foreground, not only
+  when a friend's entry lands.
 - Guard newly added native exports anyway (`typeof mod.configureTelemetry === 'function'`). Not
   because of bindgen now, but because a phone can be running an older binary than the JS bundle.
 

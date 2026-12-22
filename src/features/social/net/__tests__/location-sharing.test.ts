@@ -1508,6 +1508,28 @@ describe('LocationSharingService — what the native drain did while JS was away
     expect(own.filter((p) => p.fix.ts === 1_200 || p.fix.ts === 1_400)).toHaveLength(0);
   });
 
+  it('lights the rest of a batch as its capture arrives, with no friend and no pull', async () => {
+    const recorded: number[] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push(...[...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200)];
+    const capture = { kind: 'fix', reason: 'movement', state: 'moving', fix: at(1_400) };
+
+    await (
+      svc as unknown as { handleNativeCapture(event: unknown): Promise<void> }
+    ).handleNativeCapture(capture);
+
+    expect(recorded).toEqual([1_000, 1_200]);
+  });
+
   it('still syncs on a binary without the visited log', async () => {
     const svc = makeService({
       exploration: {

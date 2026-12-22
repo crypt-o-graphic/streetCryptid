@@ -61,6 +61,9 @@ class BackgroundLocationService : Service() {
   /** The distance the moving request was made with, so a cadence change re-requests only on change. */
   private var movingDistanceM: Float = -1f
 
+  /** The moving request last made. Guarded by `this`. */
+  private var movingRequest: MovingCadence.Request? = null
+
   /**
    * The publish cadence.
    *
@@ -95,8 +98,20 @@ class BackgroundLocationService : Service() {
     if (!running) return
     val sorted = delivered.sortedBy { it.elapsedRealtimeNanos }
     reporter.noteDelivery(sorted.lastOrNull() ?: return)
-    val fresh = sorted.filter { it.elapsedRealtimeNanos > newestFixNanos }
-    val location = fresh.lastOrNull() ?: return
+    val (fresh, late) = sorted.partition { it.elapsedRealtimeNanos > newestFixNanos }
+    // Older than something already handled: the batch of a request that was just replaced, flushed
+    // after its successor's first position. Too late to be a capture, but still where the phone was.
+    // A repeat of a position already handled costs nothing, the visited log is keyed on the hex.
+    val lateFixes = if (stopped) emptyList() else late.map { it.toFix() }
+    val location = fresh.lastOrNull()
+    if (location == null) {
+      if (lateFixes.isNotEmpty()) {
+        launchAwake("visited") {
+          NativeBackgroundRuntime.recordVisited(applicationContext, lateFixes)
+        }
+      }
+      return
+    }
     newestFixNanos = location.elapsedRealtimeNanos
     if (stopped) {
       if (location.elapsedRealtimeNanos <= stoppedAtNanos) {
@@ -117,7 +132,7 @@ class BackgroundLocationService : Service() {
     // slot", and a coroutine that has been dispatched but not yet run still answers yes.
     lastDeliveryAtMs = System.currentTimeMillis()
     // Straight into the native path. No JS, no headless bridge, no spool.
-    val earlier = fresh.dropLast(1).map { it.toFix() }
+    val earlier = lateFixes + fresh.dropLast(1).map { it.toFix() }
     launchAwake("publish") {
       // First, while the gate's reference is still the position these follow.
       if (earlier.isNotEmpty()) NativeBackgroundRuntime.recordVisited(applicationContext, earlier)
@@ -129,7 +144,7 @@ class BackgroundLocationService : Service() {
   @Synchronized
   private fun retier(fresh: List<Location>) {
     if (stopped || !running) return
-    if (cadence.observe(speedOf(fresh), SystemClock.elapsedRealtime())) startMoving()
+    if (cadence.observe(speedOf(fresh), SystemClock.elapsedRealtime())) refreshRequest()
   }
 
   /**
@@ -194,7 +209,7 @@ class BackgroundLocationService : Service() {
       scope,
       slotIntervalMs = { slotIntervalMs.toLong().coerceAtLeast(MIN_TICK_INTERVAL_MS) },
       distanceFilterM = { cadenceDistanceM },
-      pulseDetail = { if (stopped) null else "interval_s=${cadence.intervalMs / 1000}" },
+      pulseDetail = { if (stopped) null else "interval_s=${cadence.request(onScreen).intervalMs / 1000}" },
     )
 
   override fun onBind(intent: Intent?): IBinder? = null
@@ -232,6 +247,7 @@ class BackgroundLocationService : Service() {
     sensorManager = getSystemService(Context.SENSOR_SERVICE) as? SensorManager
     significantMotion = sensorManager?.getDefaultSensor(Sensor.TYPE_SIGNIFICANT_MOTION)
     refreshMotion()
+    onScreen = NativeBackgroundRuntime.appInForeground()
     tickAlarm = TickAlarm(this)
     startMoving()
     scheduleTick()
@@ -316,7 +332,20 @@ class BackgroundLocationService : Service() {
     val source = source ?: return
     source.stop()
     movingDistanceM = cadenceDistanceM
-    source.startMoving(cadence.intervalMs, cadenceDistanceM)
+    val request = cadence.request(onScreen)
+    movingRequest = request
+    source.startMoving(request, cadenceDistanceM)
+  }
+
+  /**
+   * The app came on or left the screen, or the speed changed: re-make the moving request if that
+   * asks for a different one. Ending a batched request flushes it, so opening the app also
+   * delivers everything held until then.
+   */
+  @Synchronized
+  private fun refreshRequest() {
+    if (stopped || !running) return
+    if (cadence.request(onScreen) != movingRequest) startMoving()
   }
 
   /** Whether anything other than a passive position can notice a departure. */
@@ -543,7 +572,7 @@ class BackgroundLocationService : Service() {
   @Synchronized
   private fun relaxCadence() {
     if (stopped || !running) return
-    if (cadence.reset()) startMoving()
+    if (cadence.reset()) refreshRequest()
   }
 
   /**
@@ -713,6 +742,15 @@ class BackgroundLocationService : Service() {
 
     /** The running service, for [MotionReceiver]; null when sharing is off. */
     internal fun current(): BackgroundLocationService? = instance
+
+    /** Whether the app is on screen, where positions are delivered as they happen. */
+    @Volatile private var onScreen = false
+
+    fun setOnScreen(visible: Boolean) {
+      if (onScreen == visible) return
+      onScreen = visible
+      instance?.refreshRequest()
+    }
 
     /** The physical-activity permission was just answered: start activity recognition if allowed. */
     fun refreshMotionActivity() {

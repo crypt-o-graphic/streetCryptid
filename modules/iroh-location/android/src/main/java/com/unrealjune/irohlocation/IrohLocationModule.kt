@@ -530,12 +530,19 @@ class IrohLocationModule : Module() {
       IrohAndroidBootstrap.install(context)
     }
 
+    // On screen the service delivers positions as they happen; off screen it may batch them.
+    OnActivityEntersForeground { BackgroundLocationService.setOnScreen(true) }
+    OnActivityEntersBackground { BackgroundLocationService.setOnScreen(false) }
+
     // A sink is a promise that someone will publish the capture, so it must not outlive the module
     // that made it. `appIsWired()` gates the service's own node on it, and a dead module left in the
     // sink would hand every capture to nobody while forbidding the service to publish them itself.
     // `WeakReference` only covers a module that has also been collected.
     OnDestroy {
-      if (sink?.get() === this@IrohLocationModule) sink = null
+      if (sink?.get() === this@IrohLocationModule) {
+        sink = null
+        BackgroundLocationService.setOnScreen(false)
+      }
       repeaterSetup.close()
       // A module torn down without its JS calling `shutdown` (a reload, a crashed context) would
       // otherwise hold its leases for the life of the process: the node would never be shut down
@@ -820,6 +827,8 @@ class IrohLocationModule : Module() {
       // Take the handoff BEFORE starting the service, or the first captures of a mounted session
       // are sent to nobody — and on a fresh install those are the only captures there are.
       sink = WeakReference(this@IrohLocationModule)
+      // This module can be built after its activity resumed, and then never hears that it did.
+      BackgroundLocationService.setOnScreen(NativeBackgroundRuntime.appInForeground())
       BackgroundLocationService.start(
         checkNotNull(appContext.reactContext?.applicationContext) {
           "IrohLocation needs an application context to start the background service"

@@ -736,7 +736,8 @@ moving/stopped machine, so `location.state` is what the stationary ticker would 
 false. `location.node_owner = native` means no JS is wired: the app process is gone and the service
 is carrying the phone alone. While moving, a pulse's `location.detail` is `interval_s=N`, the
 sampling interval the phone's speed asked for (`MovingCadence.kt`: 60 walking, 5 in a car, 1 in a
-plane). Below 60 the provider may batch up to a minute of positions, and `location.deliveries`
+plane; at most 5 while the app is on screen, where nothing is batched). Below 60, off screen, the
+provider may batch up to a minute of positions, and `location.deliveries`
 counts deliveries, not positions; the rest of each batch is in `own_log.visited_batch`.
 
 It ships because the service now configures the exporter itself. Until then only JS did, so an

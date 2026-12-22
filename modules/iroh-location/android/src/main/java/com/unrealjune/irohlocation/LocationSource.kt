@@ -33,11 +33,11 @@ internal interface LocationSource {
   val name: String
 
   /**
-   * Moving: a precise position every [intervalMs], once the phone has gone [distanceM]. Intervals
-   * under [BATCH_DELAY_MS] may arrive in batches that late, so a fast request does not wake the CPU
-   * for every position.
+   * Moving: a precise position every [MovingCadence.Request.intervalMs], once the phone has gone
+   * [distanceM]. They may arrive in batches up to [MovingCadence.Request.maxDelayMs] late, so a fast
+   * request does not wake the CPU for every position; 0 means as they happen.
    */
-  fun startMoving(intervalMs: Long, distanceM: Float)
+  fun startMoving(moving: MovingCadence.Request, distanceM: Float)
 
   /**
    * Stopped: no GPS. Passive positions (fixes other apps asked for, which cost nothing), plus a
@@ -50,10 +50,6 @@ internal interface LocationSource {
 
   /** One cheap position (Wi-Fi or cell, never GPS), or null when none can be had. */
   fun currentPosition(onResult: (Location?) -> Unit)
-
-  companion object {
-    const val BATCH_DELAY_MS = 60_000L
-  }
 }
 
 internal object PlayServices {
@@ -90,17 +86,16 @@ internal class FusedSource(
   private var callback: LocationCallback? = null
   private var batched = false
 
-  override fun startMoving(intervalMs: Long, distanceM: Float) {
-    val batch = intervalMs < LocationSource.BATCH_DELAY_MS
+  override fun startMoving(moving: MovingCadence.Request, distanceM: Float) {
     request(
-      LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, intervalMs)
-        .setMinUpdateIntervalMillis(intervalMs)
+      LocationRequest.Builder(Priority.PRIORITY_HIGH_ACCURACY, moving.intervalMs)
+        .setMinUpdateIntervalMillis(moving.intervalMs)
         .setMinUpdateDistanceMeters(distanceM)
-        .setMaxUpdateDelayMillis(if (batch) LocationSource.BATCH_DELAY_MS else 0L)
+        .setMaxUpdateDelayMillis(moving.maxDelayMs)
         .build(),
       "moving",
     )
-    batched = batch
+    batched = moving.maxDelayMs > 0L
   }
 
   override fun startStopped(intervalMs: Long, distanceM: Float, withNetwork: Boolean) {
@@ -172,14 +167,14 @@ internal class PlatformSource(
   private val manager = context.getSystemService(Context.LOCATION_SERVICE) as? LocationManager
   private val listener = LocationListener { onLocations(listOf(it)) }
 
-  override fun startMoving(intervalMs: Long, distanceM: Float) {
+  override fun startMoving(moving: MovingCadence.Request, distanceM: Float) {
     // Both radios, deliberately. GPS alone goes quiet indoors, which is where a phone spends most
     // of its day, and the network provider is what keeps a trail alive in a building.
     // Only GPS follows the speed: a network position is too coarse to place a fast phone in a hex.
-    request(listOf(LocationManager.GPS_PROVIDER), intervalMs, distanceM)
+    request(listOf(LocationManager.GPS_PROVIDER), moving.intervalMs, distanceM)
     request(
       listOf(LocationManager.NETWORK_PROVIDER),
-      intervalMs.coerceAtLeast(MovingCadence.SLOW_INTERVAL_MS),
+      moving.intervalMs.coerceAtLeast(MovingCadence.SLOW_INTERVAL_MS),
       distanceM,
     )
   }

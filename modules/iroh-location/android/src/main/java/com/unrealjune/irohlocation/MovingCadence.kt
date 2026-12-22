@@ -20,6 +20,23 @@ internal class MovingCadence {
   /** When a position last justified the current interval. */
   private var warrantedAtMs = 0L
 
+  /**
+   * The request to make: how often, and how late the provider may deliver.
+   *
+   * Off screen nobody is watching, so fast positions may wait in a batch and spare the CPU. On
+   * screen the map draws the marker and the hexes from each delivery, and a batch is a map that
+   * stands still for a minute and then jumps, so nothing is held and even a walk is sampled often
+   * enough to be seen moving. The distance filter still applies, which makes it what iOS does.
+   */
+  fun request(onScreen: Boolean): Request =
+    when {
+      onScreen -> Request(minOf(intervalMs, ON_SCREEN_INTERVAL_MS), 0L)
+      intervalMs < BATCH_DELAY_MS -> Request(intervalMs, BATCH_DELAY_MS)
+      else -> Request(intervalMs, 0L)
+    }
+
+  data class Request(val intervalMs: Long, val maxDelayMs: Long)
+
   /** Fold in the speed just observed (null: unknown). True when the request has to be re-made. */
   fun observe(speedMps: Float?, nowMs: Long): Boolean {
     val wanted = speedMps?.let(::intervalFor) ?: SLOW_INTERVAL_MS
@@ -41,6 +58,12 @@ internal class MovingCadence {
   companion object {
     /** Walking pace and unknown speeds. Three metres a second for a minute is half a hex. */
     const val SLOW_INTERVAL_MS = 60_000L
+
+    /** The slowest request while the app is on screen. */
+    const val ON_SCREEN_INTERVAL_MS = 5_000L
+
+    /** How long positions may be held off screen, for any request faster than this. */
+    const val BATCH_DELAY_MS = 60_000L
 
     /** How long a phone must stay slower before its request is relaxed. */
     const val HOLD_MS = 2 * 60_000L
