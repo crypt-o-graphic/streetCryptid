@@ -21,6 +21,7 @@ jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
 jest.mock('@/global.css', () => ({}));
+jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 jest.mock('expo-clipboard', () => ({
   setStringAsync: jest.fn(() => Promise.resolve(true)),
 }));
@@ -250,6 +251,19 @@ describe('FriendDetailIsland', () => {
 
     await act(async () => navigate().props.onPress());
     expect(mockOpenNavigation).toHaveBeenCalledWith(parkedPresence().fix);
+  });
+
+  it('shimmers instead of stating an old status while the newest is on the way', () => {
+    render('peek');
+    const props = renderer.root.findByType(FriendDetailIsland).props as Parameters<
+      typeof FriendDetailIsland
+    >[0];
+    act(() => renderer.update(<FriendDetailIsland {...props} updating />));
+
+    expect(renderer.root.findAllByType('HexShimmer' as never)).toHaveLength(1);
+    expect(
+      renderer.root.findByProps({ accessibilityRole: 'summary' }).props.accessibilityLabel
+    ).toBe('@tallgrass. Volunteer Park. updating.');
   });
 
   it('allows a last-known destination even when the friend is out of contact', async () => {

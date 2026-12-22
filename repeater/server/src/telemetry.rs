@@ -23,7 +23,7 @@
 //! dependencies' fields ship as-is — acceptable only because the OTLP endpoint is a
 //! developer-controlled collector, opted into per deployment, never a hosted log store.
 
-#[cfg(feature = "live")]
+#[cfg(feature = "node")]
 /// First 10 hex chars of an id — the `sc.*` join-key form shared with the app and the mobile
 /// core. Short enough to be non-identifying (and to survive `redact_log_line`, which only
 /// redacts identifier-like runs of 32+ chars).
@@ -37,7 +37,7 @@ pub(crate) fn short_hex(bytes: &[u8]) -> String {
 
 /// The stash's `service.instance.id`: the short public key hex, stable across restarts (the
 /// identity key is pinned by `TRAIL_STASH_SECRET_KEY`).
-#[cfg(feature = "live")]
+#[cfg(feature = "node")]
 pub fn instance_id(endpoint_id: &iroh::PublicKey) -> String {
     short_hex(endpoint_id.as_bytes())
 }

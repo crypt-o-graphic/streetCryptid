@@ -87,7 +87,8 @@ export function IslandPanel({
   children,
 }: {
   readonly chrome: CryptidChrome;
-  readonly status: string;
+  /** Tracked mono over the panel. Without it (and without `onClose`), the content starts at the top. */
+  readonly status?: string;
   readonly statusColor?: string;
   readonly detail?: string | null;
   readonly onClose?: () => void;
@@ -101,28 +102,32 @@ export function IslandPanel({
         { backgroundColor: chrome.island, borderColor: chrome.islandBorder, marginBottom },
       ]}
     >
-      <View style={styles.statusRow}>
-        <View style={styles.statusCopy}>
-          <Text
-            accessibilityLiveRegion="polite"
-            style={[styles.status, { color: statusColor ?? chrome.green }]}
-          >
-            {status}
-          </Text>
-          {detail ? <Text style={[styles.detail, { color: chrome.steel }]}>{detail}</Text> : null}
+      {status || onClose ? (
+        <View style={styles.statusRow}>
+          <View style={styles.statusCopy}>
+            {status ? (
+              <Text
+                accessibilityLiveRegion="polite"
+                style={[styles.status, { color: statusColor ?? chrome.green }]}
+              >
+                {status}
+              </Text>
+            ) : null}
+            {detail ? <Text style={[styles.detail, { color: chrome.steel }]}>{detail}</Text> : null}
+          </View>
+          {onClose ? (
+            <PressableAction
+              accessibilityLabel="Close"
+              accessibilityRole="button"
+              onPress={onClose}
+              pressScale={0.9}
+              style={[styles.close, { backgroundColor: chrome.seg }]}
+            >
+              <Text style={[styles.closeGlyph, { color: chrome.steel }]}>×</Text>
+            </PressableAction>
+          ) : null}
         </View>
-        {onClose ? (
-          <PressableAction
-            accessibilityLabel="Close"
-            accessibilityRole="button"
-            onPress={onClose}
-            pressScale={0.9}
-            style={[styles.close, { backgroundColor: chrome.seg }]}
-          >
-            <Text style={[styles.closeGlyph, { color: chrome.steel }]}>×</Text>
-          </PressableAction>
-        ) : null}
-      </View>
+      ) : null}
       {children}
     </View>
   );

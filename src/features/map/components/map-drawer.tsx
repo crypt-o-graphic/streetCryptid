@@ -84,6 +84,8 @@ interface MapDrawerProps {
   readonly activeTab: IslandTab;
   /** Your chosen signal color, worn by the ME tab. */
   readonly signal: string;
+  /** Passed to the FRIENDS tab (`IslandTabs`). */
+  readonly friendsUpdating?: boolean;
   readonly theme: CryptidTheme;
   /** Safe-area insets: the drawer clears the gesture bar at rest and the notch when full. */
   readonly insetBottom: number;
@@ -141,6 +143,7 @@ export function MapDrawer({
   header,
   activeTab,
   signal,
+  friendsUpdating,
   theme,
   insetBottom,
   insetTop,
@@ -212,10 +215,13 @@ export function MapDrawer({
   // underneath it now, which is outside the drawer and so costs the body nothing.
   const tabChrome = tabBarHeight;
   const bodyChrome = drawerChrome(gripSpace, tabChrome);
+  // 0 until every part of it has measured: `detentHeights` reads that as "not known yet", and a
+  // sum missing its header or its list would be a guess the drawer then sprang away from.
+  const summaryHeight = peekBody > 0 && (!header || headerHeight > 0) ? peekBody + headerHeight : 0;
   const heights = useMemo(
     () =>
       detentHeights({
-        peekBody: peekBody + headerHeight,
+        peekBody: summaryHeight,
         screenHeight,
         insetTop,
         insetBottom,
@@ -223,7 +229,7 @@ export function MapDrawer({
         gripHeight: gripSpace,
         tabBarHeight: tabChrome,
       }),
-    [peekBody, headerHeight, screenHeight, insetTop, insetBottom, gripSpace, tabChrome]
+    [summaryHeight, screenHeight, insetTop, insetBottom, gripSpace, tabChrome]
   );
   /**
    * The stop the drawer is ACTUALLY at, which is not always the one the caller thinks it is at.
@@ -287,6 +293,9 @@ export function MapDrawer({
   // row, or the first real measurement. An effect rather than a render-time write, because
   // touching a shared value during render is exactly the thing Reanimated warns about.
   const animated = useRef(false);
+  //
+  // 0 is a height that is not known yet (no screen, or no body measurement): wait for it. The first
+  // known height is placed, not sprung to, so the island never moves on its own as the app opens.
   useEffect(() => {
     if (resolved <= 0) return;
     if (!animated.current) {
@@ -348,6 +357,7 @@ export function MapDrawer({
         .onStart(() => {
           gestureActive.value = true;
           startHeight.value = height.value;
+          lastTranslation.value = 0;
         })
         .onUpdate((event) => {
           height.value = band(startHeight.value - event.translationY);
@@ -521,19 +531,29 @@ export function MapDrawer({
     (event: LayoutChangeEvent) => {
       const measured = Math.ceil(event.nativeEvent.layout.height);
       setContentHeight((current) => (Math.abs(current - measured) > 1 ? measured : current));
-      if (effective === 'collapsed' || gestureActive.value) return;
-      setPeekBody((current) => (Math.abs(current - measured) > 1 ? measured : current));
+      if (gestureActive.value) return;
+      setPeekBody((current) => {
+        // A collapsed body may be the one-line summary, so it never replaces a real measurement.
+        // It is taken when there is none: a body whose height does not change on leaving
+        // `collapsed` (ME's never does) fires no second layout event, and `peek` would stay unknown.
+        if (effective === 'collapsed' && current > 0) return current;
+        return Math.abs(current - measured) > 1 ? measured : current;
+      });
     },
     [effective, gestureActive]
   );
 
   // Gated like `peekBody`, and for the same reason: the collapsed header is the taller one-line
   // summary, and letting it feed `peek` would size the summary detent for a row it does not show.
+  // It stands in only until there is a real one.
   const measureHeader = useCallback(
     (event: LayoutChangeEvent) => {
-      if (effective === 'collapsed' || gestureActive.value) return;
+      if (gestureActive.value) return;
       const measured = Math.ceil(event.nativeEvent.layout.height);
-      setMeasuredHeader((current) => (Math.abs(current - measured) > 1 ? measured : current));
+      setMeasuredHeader((current) => {
+        if (effective === 'collapsed' && current > 0) return current;
+        return Math.abs(current - measured) > 1 ? measured : current;
+      });
     },
     [effective, gestureActive]
   );
@@ -676,7 +696,13 @@ export function MapDrawer({
 
       <Animated.View style={tabPadStyle}>
         <View onLayout={measureTabs}>
-          <IslandTabs active={activeTab} onSelect={onSelectTab} signal={signal} theme={theme} />
+          <IslandTabs
+            active={activeTab}
+            friendsUpdating={friendsUpdating}
+            onSelect={onSelectTab}
+            signal={signal}
+            theme={theme}
+          />
         </View>
       </Animated.View>
     </Animated.View>

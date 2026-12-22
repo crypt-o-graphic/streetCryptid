@@ -32,11 +32,14 @@ describe('detentHeights', () => {
     expect(noGrip.peek).toBe(160 + TAB_BAR_HEIGHT);
   });
 
-  it('opens at full height before the body has measured', () => {
+  it('does not guess a height before the body has measured', () => {
     const heights = detentHeights({ ...SCREEN, peekBody: 0 });
 
-    // Zero would flash an empty island on the first frame.
-    expect(heights.peek).toBe(heights.full);
+    // Guessing `full` is what made the island jump to the top of the screen on launch.
+    expect(heights.peek).toBe(0);
+    expect(heights.mid).toBe(0);
+    expect(heights.full).toBeGreaterThan(0);
+    expect(heights.collapsed).toBeGreaterThan(0);
   });
 
   it('collapses mid onto full when the gap is too small to be a stop', () => {

@@ -9,6 +9,10 @@
           {
             "/": "/repeater/claim",
             "comment": "Repeater claim QR code; ticket and secret ride in the fragment. Not bare /repeater: that is the setup guide, which must open in a browser"
+          },
+          {
+            "/": "/repeater/setup",
+            "comment": "The QR code a repeater board's screen shows while it waits for setup; opens Bluetooth setup for it"
           }
         ]
       }

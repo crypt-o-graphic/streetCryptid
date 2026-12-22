@@ -157,6 +157,7 @@ fn fix_at(ts: u64) -> LocationFix {
         ts,
         state: None,
         published_delta_s: None,
+        limits: None,
     }
 }
 

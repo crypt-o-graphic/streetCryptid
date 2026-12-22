@@ -62,15 +62,55 @@ pub struct DeliveryConfig {
     /// Pre-shared key for that API, when the deployment requires one. Meaningless without
     /// `stash_base_url` and always written with it.
     pub stash_psk: Option<String>,
+    /// Read friends from the official repeater (the stash) without carrying our own trail on it.
+    ///
+    /// The stash stays first in `peer_tickets`, because that list is also the pull list and the
+    /// stash's position there is how [`crate::contact::PeerRoles`] names it; only the SEND side
+    /// leaves it out ([`Self::push_tickets`], [`Self::stash_carrying`]). Appended last: a config
+    /// written before it existed decodes through [`LegacyDeliveryConfig`] as `false`, which is what
+    /// that config meant.
+    pub stash_receive_only: bool,
+}
+
+/// [`DeliveryConfig`] as builds before `stash_receive_only` wrote it. postcard has no defaults for
+/// missing trailing fields, and a config that fails to decode reads as empty — which would leave a
+/// phone that upgrades and then wakes with no JS alive pushing to nobody until the app is opened.
+#[derive(Deserialize)]
+struct LegacyDeliveryConfig {
+    peer_tickets: Vec<String>,
+    stash_base_url: Option<String>,
+    stash_psk: Option<String>,
+}
+
+impl From<LegacyDeliveryConfig> for DeliveryConfig {
+    fn from(legacy: LegacyDeliveryConfig) -> Self {
+        DeliveryConfig {
+            peer_tickets: legacy.peer_tickets,
+            stash_base_url: legacy.stash_base_url,
+            stash_psk: legacy.stash_psk,
+            stash_receive_only: false,
+        }
+    }
+}
+
+fn decode_config(raw: &[u8]) -> Option<DeliveryConfig> {
+    match postcard::take_from_bytes::<DeliveryConfig>(raw) {
+        Ok((config, rest)) if rest.is_empty() => Some(config),
+        _ => postcard::from_bytes::<LegacyDeliveryConfig>(raw)
+            .ok()
+            .map(DeliveryConfig::from),
+    }
 }
 
 impl DeliveryConfig {
-    /// Whether the persisted stash/friend list is empty. Repeater carriers live in the roster book.
+    /// Whether there is nobody in this config to push to (a read-only stash does not count).
+    /// Repeater carriers live in the roster book.
     pub fn is_empty(&self) -> bool {
-        self.peer_tickets.is_empty()
+        self.push_tickets().is_empty()
     }
 
-    /// The stash content endpoint and its key, when durable delivery is opted into.
+    /// The stash content endpoint and its key, whenever the stash is in use at all — to read
+    /// friends from, and to carry our trail unless [`Self::stash_receive_only`].
     ///
     /// The URL alone decides: `psk` is `None` for a deployment that does not require one, which is
     /// a supported configuration rather than a half-written record. `stash_psk` without
@@ -79,6 +119,19 @@ impl DeliveryConfig {
         self.stash_base_url
             .as_deref()
             .map(|url| (url, self.stash_psk.clone()))
+    }
+
+    /// [`Self::stash`], only when it carries our own trail: what uploads, batch publishes and the
+    /// grant of our own namespaces read. `None` when the stash is off or read-only.
+    pub fn stash_carrying(&self) -> Option<(&str, Option<String>)> {
+        self.stash().filter(|_| !self.stash_receive_only)
+    }
+
+    /// The peers a drain pushes to: [`Self::peer_tickets`] without the stash when it is
+    /// read-only. Pulls keep using `peer_tickets` whole.
+    pub fn push_tickets(&self) -> Vec<String> {
+        let skip = usize::from(self.stash_receive_only && self.stash_base_url.is_some());
+        self.peer_tickets.iter().skip(skip).cloned().collect()
     }
 }
 
@@ -128,7 +181,7 @@ impl DeliveryStore {
         // counter, nothing here is corrupted by starting over: JS rewrites it on the next launch,
         // and until then the entries wait in the local replica.
         let current = match std::fs::read(&path) {
-            Ok(raw) => postcard::from_bytes::<DeliveryConfig>(&raw).unwrap_or_default(),
+            Ok(raw) => decode_config(&raw).unwrap_or_default(),
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => DeliveryConfig::default(),
             Err(e) => return Err(e.into()),
         };
@@ -154,5 +207,82 @@ impl DeliveryStore {
         write_atomic(&self.dir, &self.path, &bytes)?;
         *self.current.write().unwrap_or_else(|e| e.into_inner()) = config;
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn config(receive_only: bool) -> DeliveryConfig {
+        DeliveryConfig {
+            peer_tickets: vec!["stash".into(), "friend".into()],
+            stash_base_url: Some("https://stash.example".into()),
+            stash_psk: Some("psk".into()),
+            stash_receive_only: receive_only,
+        }
+    }
+
+    #[test]
+    fn a_read_only_stash_is_pulled_from_and_never_pushed_to() {
+        let read = config(true);
+        assert_eq!(read.peer_tickets, vec!["stash", "friend"]);
+        assert_eq!(read.push_tickets(), vec!["friend"]);
+        assert!(read.stash().is_some());
+        assert!(read.stash_carrying().is_none());
+
+        let carry = config(false);
+        assert_eq!(carry.push_tickets(), vec!["stash", "friend"]);
+        assert!(carry.stash_carrying().is_some());
+    }
+
+    #[test]
+    fn receive_only_without_a_stash_drops_nobody() {
+        let mut off = config(true);
+        off.stash_base_url = None;
+        off.peer_tickets = vec!["friend".into()];
+        assert_eq!(off.push_tickets(), vec!["friend"]);
+    }
+
+    #[test]
+    fn a_stash_alone_read_only_is_nothing_to_push_to() {
+        let mut lone = config(true);
+        lone.peer_tickets.truncate(1);
+        assert!(lone.is_empty());
+        lone.stash_receive_only = false;
+        assert!(!lone.is_empty());
+    }
+
+    #[test]
+    fn a_config_from_before_receive_only_still_decodes() {
+        #[derive(Serialize)]
+        struct Old {
+            peer_tickets: Vec<String>,
+            stash_base_url: Option<String>,
+            stash_psk: Option<String>,
+        }
+        let raw = postcard::to_allocvec(&Old {
+            peer_tickets: vec!["stash".into()],
+            stash_base_url: Some("https://stash.example".into()),
+            stash_psk: None,
+        })
+        .unwrap();
+        let decoded = decode_config(&raw).expect("legacy config decodes");
+        assert_eq!(decoded.peer_tickets, vec!["stash"]);
+        assert!(!decoded.stash_receive_only);
+
+        let current = config(true);
+        let raw = postcard::to_allocvec(&current).unwrap();
+        assert_eq!(decode_config(&raw), Some(current));
+    }
+
+    #[test]
+    fn the_store_reopens_what_it_wrote() {
+        let dir = std::env::temp_dir().join(format!("sc-delivery-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        let store = DeliveryStore::open(&dir).unwrap();
+        store.set(config(true)).unwrap();
+        assert_eq!(DeliveryStore::open(&dir).unwrap().get(), config(true));
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }

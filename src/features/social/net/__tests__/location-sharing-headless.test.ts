@@ -1,7 +1,7 @@
 import { setTelemetryForTesting } from '@/features/dev/telemetry';
 import type { Telemetry } from '@/features/dev/telemetry';
 
-import type { DeliveryMode } from '../../core/delivery-mode';
+import type { OfficialRepeaterUse } from '../../core/official-repeater';
 import type { PoolState } from '../../core/pool';
 
 /**
@@ -25,6 +25,7 @@ class FakeNativeModule {
       peerTickets: string[];
       stashBaseUrl: string | null;
       stashPsk: string | null;
+      stashReceiveOnly: boolean;
     }[],
     setSharingRecipients: [] as { recipients: string[]; watchers: string[] }[],
     setRecipientKeys: [] as { endpoints: string[]; keys: string[] }[],
@@ -54,9 +55,15 @@ class FakeNativeModule {
   async setDeliveryConfig(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    stashReceiveOnly?: boolean
   ) {
-    this.calls.setDeliveryConfig.push({ peerTickets, stashBaseUrl, stashPsk });
+    this.calls.setDeliveryConfig.push({
+      peerTickets,
+      stashBaseUrl,
+      stashPsk,
+      stashReceiveOnly: stashReceiveOnly ?? false,
+    });
   }
   async setSharingRecipients(recipients: string[], watchers: string[]) {
     this.calls.setSharingRecipients.push({ recipients, watchers });
@@ -80,8 +87,8 @@ const mockHolder: {
   mod: FakeNativeModule;
   stashConfig: { baseUrl: string; ticket: string; psk: null } | null;
   pool: PoolState | null;
-  deliveryMode: DeliveryMode;
-} = { mod: new FakeNativeModule(), stashConfig: null, pool: null, deliveryMode: 'mutual' };
+  officialRepeaterUse: OfficialRepeaterUse;
+} = { mod: new FakeNativeModule(), stashConfig: null, pool: null, officialRepeaterUse: 'off' };
 
 jest.mock('iroh-location', () => ({
   getIrohLocation: () => mockHolder.mod,
@@ -98,10 +105,10 @@ jest.mock('../persistence', () => ({
   ...jest.requireActual('../persistence'),
   loadPool: async () => mockHolder.pool,
   savePool: async () => {},
-  // `loadDeliveryMode` reads the legacy `stashOptIn` key through a module-internal call, which a
+  // `loadOfficialRepeaterUse` reads the legacy `stashOptIn` key through a module-internal call, which a
   // mocked export cannot intercept — so mock the function the service actually calls.
-  loadDeliveryMode: async () => mockHolder.deliveryMode,
-  saveDeliveryMode: async () => {},
+  loadOfficialRepeaterUse: async () => mockHolder.officialRepeaterUse,
+  saveOfficialRepeaterUse: async () => {},
 }));
 
 // eslint-disable-next-line import/first
@@ -182,7 +189,7 @@ describe('LocationSharingService — headless init', () => {
     captureTelemetry();
     mockHolder.mod = new FakeNativeModule();
     mockHolder.stashConfig = null;
-    mockHolder.deliveryMode = 'mutual';
+    mockHolder.officialRepeaterUse = 'off';
     mockHolder.pool = {
       friends: { [friendA.endpointId]: friendA, [friendB.endpointId]: friendB },
       sharingWith: [friendA.endpointId, friendB.endpointId],
@@ -307,7 +314,7 @@ describe('LocationSharingService — headless init', () => {
    */
   it('hands native the opted-in stash and every pool member as push targets', async () => {
     mockHolder.stashConfig = { baseUrl: 'https://stash.test', ticket: 'ticket-stash', psk: null };
-    mockHolder.deliveryMode = 'stash';
+    mockHolder.officialRepeaterUse = 'carry';
     const svc = makeService(stashDeps());
 
     await svc.init('@me', 'mothman', '', '', { mode: 'headless' });
@@ -317,6 +324,28 @@ describe('LocationSharingService — headless init', () => {
         peerTickets: ['ticket-stash', 'ticket-b', 'ticket-c'],
         stashBaseUrl: 'https://stash.test',
         stashPsk: null,
+        stashReceiveOnly: false,
+      },
+    ]);
+  });
+
+  /**
+   * Reading friends from the official repeater keeps it first in the list — the pull list — and
+   * tells native not to push to it, so a JS-free wake never hands it our trail.
+   */
+  it('hands native a read-only official repeater', async () => {
+    mockHolder.stashConfig = { baseUrl: 'https://stash.test', ticket: 'ticket-stash', psk: null };
+    mockHolder.officialRepeaterUse = 'read';
+    const svc = makeService(stashDeps());
+
+    await svc.init('@me', 'mothman', '', '', { mode: 'headless' });
+
+    expect(mockHolder.mod.calls.setDeliveryConfig).toEqual([
+      {
+        peerTickets: ['ticket-stash', 'ticket-b', 'ticket-c'],
+        stashBaseUrl: 'https://stash.test',
+        stashPsk: null,
+        stashReceiveOnly: true,
       },
     ]);
   });
@@ -328,13 +357,18 @@ describe('LocationSharingService — headless init', () => {
    */
   it('still pushes to the pool when the stash is configured but not opted into', async () => {
     mockHolder.stashConfig = { baseUrl: 'https://stash.test', ticket: 'ticket-stash', psk: null };
-    mockHolder.deliveryMode = 'mutual';
+    mockHolder.officialRepeaterUse = 'off';
     const svc = makeService(stashDeps());
 
     await svc.init('@me', 'mothman', '', '', { mode: 'headless' });
 
     expect(mockHolder.mod.calls.setDeliveryConfig).toEqual([
-      { peerTickets: ['ticket-b', 'ticket-c'], stashBaseUrl: null, stashPsk: null },
+      {
+        peerTickets: ['ticket-b', 'ticket-c'],
+        stashBaseUrl: null,
+        stashPsk: null,
+        stashReceiveOnly: false,
+      },
     ]);
   });
 
@@ -346,7 +380,7 @@ describe('LocationSharingService — headless init', () => {
    */
   it('gives native no stash upload target when the user has opted out', async () => {
     mockHolder.stashConfig = { baseUrl: 'https://stash.test', ticket: 'ticket-stash', psk: null };
-    mockHolder.deliveryMode = 'mutual';
+    mockHolder.officialRepeaterUse = 'off';
     const svc = makeService(stashDeps());
 
     await svc.init('@me', 'mothman', '', '', { mode: 'headless' });
@@ -364,7 +398,7 @@ describe('LocationSharingService — headless init', () => {
     await svc.init('@me', 'mothman', '', '', { mode: 'headless' });
 
     expect(mockHolder.mod.calls.setDeliveryConfig).toEqual([
-      { peerTickets: [], stashBaseUrl: null, stashPsk: null },
+      { peerTickets: [], stashBaseUrl: null, stashPsk: null, stashReceiveOnly: false },
     ]);
   });
 });

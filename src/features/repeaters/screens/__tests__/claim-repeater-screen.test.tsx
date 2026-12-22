@@ -18,6 +18,9 @@ jest.mock('react-native-reanimated', () => {
     FadeIn: { duration: () => undefined },
     FadeOut: { duration: () => undefined },
     useReducedMotion: () => true,
+    // KeyboardLiftView: the keyboard is never up under Jest.
+    useAnimatedStyle: () => ({}),
+    useSharedValue: (value: unknown) => ({ value }),
   };
 });
 jest.mock('@/features/social/components/pressable-action', () => ({
@@ -31,9 +34,10 @@ jest.mock('@/features/haptics/haptics', () => ({
   warningHaptic: jest.fn(async () => {}),
 }));
 const mockRouter = { back: jest.fn(), replace: jest.fn(), canGoBack: jest.fn(() => true) };
+let mockParams: Record<string, string> = {};
 jest.mock('expo-router', () => ({
   useRouter: () => mockRouter,
-  useLocalSearchParams: () => ({}),
+  useLocalSearchParams: () => mockParams,
 }));
 const mockRepeaters = {
   status: 'ready',
@@ -53,6 +57,7 @@ describe('ClaimRepeaterScreen', () => {
     act(() => renderer?.unmount());
     jest.clearAllMocks();
     mockRepeaters.sections.mine = null;
+    mockParams = {};
   });
 
   const press = (label: string) =>
@@ -66,6 +71,27 @@ describe('ClaimRepeaterScreen', () => {
       renderer = create(<ClaimRepeaterScreen />);
     });
   }
+
+  // Bluetooth setup hands its link over with `auto`: setting a board up is asking to own it.
+  it('claims a link from setup at once, with the defaults, until the board answers', async () => {
+    jest.useFakeTimers();
+    try {
+      mockParams = { claim: LINK, auto: '1' };
+      mockRepeaters.claim
+        .mockResolvedValueOnce('The repeater did not answer. Is it running, and online?')
+        .mockResolvedValueOnce(null);
+      render();
+      expect(text()).toContain('REACHING THE REPEATER');
+      await act(async () => {
+        await jest.advanceTimersByTimeAsync(3_000);
+      });
+      expect(mockRepeaters.claim).toHaveBeenCalledTimes(2);
+      expect(mockRepeaters.claim).toHaveBeenLastCalledWith(LINK, false, true);
+      expect(text()).not.toContain('NOTHING WAS ADDED');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
 
   it('refuses a malformed link without dialling', async () => {
     render();

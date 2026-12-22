@@ -34,6 +34,13 @@ use crate::{
     AuthorHeads, ContentStatus, NamespaceId, SignedEntry,
 };
 
+/// The live actor's inbox for replica events, preallocated (~280 bytes a slot). Smaller on the
+/// ESP32 repeater (NOTICE): a full inbox makes the replica wait, it loses nothing.
+#[cfg(not(target_os = "espidf"))]
+const REPLICA_EVENTS_CAP: usize = 1024;
+#[cfg(target_os = "espidf")]
+const REPLICA_EVENTS_CAP: usize = 64;
+
 /// An iroh-docs operation
 ///
 /// This is the message that is broadcast over iroh-gossip.
@@ -193,7 +200,7 @@ impl LiveActor {
         sync_actor_tx: mpsc::Sender<ToLiveActor>,
         metrics: Arc<Metrics>,
     ) -> Result<Self> {
-        let (replica_events_tx, replica_events_rx) = async_channel::bounded(1024);
+        let (replica_events_tx, replica_events_rx) = async_channel::bounded(REPLICA_EVENTS_CAP);
         let gossip_state = GossipState::new(gossip, sync.clone(), sync_actor_tx.clone());
         let memory_lookup = MemoryLookup::new();
         endpoint.address_lookup()?.add(memory_lookup.clone());
@@ -971,6 +978,9 @@ struct Subscribers(Vec<async_channel::Sender<Event>>);
 
 impl Subscribers {
     fn subscribe(&mut self, sender: async_channel::Sender<Event>) {
+        // streetCryptid: as `sync::Subscribers::subscribe`, drop subscribers whose receivers are
+        // gone before adding one. See NOTICE (2026-11-22).
+        self.0.retain(|s| !s.is_closed());
         self.0.push(sender)
     }
 

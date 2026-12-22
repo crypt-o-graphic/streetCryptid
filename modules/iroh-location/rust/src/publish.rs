@@ -160,6 +160,15 @@ pub trait PublishSink: Send + Sync {
     /// precisely the instrument you reach for when you suspect it is not pushing.
     fn flush(&self)
         -> impl std::future::Future<Output = Result<FlushOutcome, PublishError>> + Send;
+
+    /// A fix the gate ACCEPTED, published or not: where this device has been, for its own
+    /// exploration map (`own_log::OwnLog::record_visited`). Publishes are one per slot, and the
+    /// map drawn from them alone missed most of the hexes a walk crossed. Local only, and
+    /// best-effort by contract: it cannot fail or slow the drain beyond a local write.
+    fn visited(&self, fix: &LocationFix) -> impl std::future::Future<Output = ()> + Send {
+        let _ = fix;
+        async {}
+    }
 }
 
 /// Whether a flush actually moved anything off the device.
@@ -482,6 +491,9 @@ pub struct DrainEngine<'a, S: PublishSink> {
     pub lock: &'a DrainLock,
     /// What a seal is stamped from. See [`WallClock`].
     pub clock: &'a dyn WallClock,
+    /// The app's `LIMIT_*` bits, stamped onto every envelope this engine seals, with
+    /// `LIMIT_LOW_BATTERY` added from the battery the caller passed (`LocationFix::limits`).
+    pub app_limits: u8,
 }
 
 impl<S: PublishSink> DrainEngine<'_, S> {
@@ -552,10 +564,11 @@ impl<S: PublishSink> DrainEngine<'_, S> {
     ) -> Result<IngestOutcome, PublishError> {
         let clock = self.call_clock(now_ms);
         let _run = self.serialize().await;
+        let accuracy_m = fix.accuracy_m;
         let (outcome, stamped) = self
             .ingest_untraced(fix, motion, battery, interval_ms, clock)
             .await?;
-        trace_outcome("engine.ingest", &outcome, stamped);
+        trace_outcome("engine.ingest", &outcome, stamped, Some(accuracy_m));
         Ok(outcome)
     }
 
@@ -619,6 +632,8 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         if accepted {
             state.last_known_fix = Some(StoredFix::from(&fix));
             state.last_accepted_at = Some(now_ms);
+            // Before the battery stop below: the phone was here whether or not it publishes.
+            self.sink.visited(&fix).await;
         }
         let stamped = Stamped {
             motion,
@@ -664,7 +679,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // half-way, and re-running these slots on the next wake would double-publish them.
         self.gate.set(state);
 
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, Some(&battery)).await?;
         Ok((
             self.outcome(
                 rejection,
@@ -726,7 +741,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         let (outcome, stamped) = self
             .heartbeat_untraced(motion, battery, interval_ms, clock)
             .await?;
-        trace_outcome("engine.heartbeat", &outcome, stamped);
+        trace_outcome("engine.heartbeat", &outcome, stamped, None);
         Ok(outcome)
     }
 
@@ -779,7 +794,35 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         stamped.record("engine.heartbeat");
 
         gate::regrid(&mut state, interval_ms);
-        let plan = gate::due_slots(now_ms, interval_ms, state.last_published_slot);
+        let mut plan = gate::due_slots(now_ms, interval_ms, state.last_published_slot);
+        // A phone that stays parked has nothing new to say: one envelope covers every slot it
+        // missed (they would all carry the same position), and between those it publishes on the
+        // data mode's maintenance cadence rather than every slot (`dial_gate`). A change of
+        // `parked` is not held back by this; `publish_news` below sends it at once. June,
+        // 2026-11-22: report when moving, and otherwise only do maintenance. The trade is that
+        // the cadence the stash sees is no longer uniform while parked.
+        if before == Some(FIX_STATE_PARKED)
+            && state.last_state == Some(FIX_STATE_PARKED)
+            && plan.due > 0
+        {
+            if let Some(floor) = crate::dial_gate::parked_heartbeat_floor() {
+                // One slot of slack: the Android service wakes on this same interval, and a wake
+                // a few seconds early must not be refused and push the next envelope a whole
+                // interval later.
+                let floor_ms = (floor.as_millis() as u64).saturating_sub(interval_ms);
+                let recent = state
+                    .last_published_at
+                    .is_some_and(|at| now_ms.saturating_sub(at) < floor_ms);
+                if recent {
+                    plan.skipped += plan.due;
+                    plan.due = 0;
+                    state.last_published_slot = Some(plan.current_slot);
+                } else {
+                    plan.skipped += plan.due - 1;
+                    plan.due = 1;
+                }
+            }
+        }
         let mut overflow_dropped = 0u32;
         for _ in 0..plan.due {
             overflow_dropped += self.queue.enqueue(known.clone())?.overflow_dropped;
@@ -799,7 +842,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // earlier failed drain would then go out stamped `live` from a phone that is parked.
         self.gate.set(state);
 
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, Some(&battery)).await?;
         Ok((
             self.outcome(
                 None,
@@ -848,7 +891,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
             return Ok(self.outcome(None, 0, Drained::default(), 0, 0, false));
         };
         let overflow_dropped = self.queue.enqueue(known)?.overflow_dropped;
-        let drained = self.drain_held(clock).await?;
+        let drained = self.drain_held(clock, None).await?;
         Ok(self.outcome(None, 1, drained, 0, overflow_dropped, false))
     }
 
@@ -864,11 +907,16 @@ impl<S: PublishSink> DrainEngine<'_, S> {
     pub async fn drain(&self, now_ms: u64) -> Result<Drained, PublishError> {
         let clock = self.call_clock(now_ms);
         let _run = self.serialize().await;
-        self.drain_held(clock).await
+        self.drain_held(clock, None).await
     }
 
     /// [`drain`](Self::drain) for a caller that already holds the run lock.
-    async fn drain_held(&self, clock: CallClock) -> Result<Drained, PublishError> {
+    /// `battery` is the caller's reading, when it has one; it decides `LIMIT_LOW_BATTERY`.
+    async fn drain_held(
+        &self,
+        clock: CallClock,
+        battery: Option<&BatteryState>,
+    ) -> Result<Drained, PublishError> {
         let recipients = self.recipients.get();
         let watchers = self.recipients.watchers();
         let mut published = 0u32;
@@ -879,6 +927,11 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         // circumstances, whether it fills the current slot or backfills five that came due while
         // the process was suspended.
         let state_stamp = self.gate.get().last_state;
+        let limits = self.app_limits
+            | match battery {
+                Some(battery) if gate::battery_low(battery) => crate::LIMIT_LOW_BATTERY,
+                _ => 0,
+            };
 
         while let Some(mut fix) = self.queue.peek() {
             // A counter that cannot persist DOES stop us: handing out a seq we failed to record
@@ -896,6 +949,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
             // And "when" is read now, per envelope, not when the call began: the process may have
             // been suspended inside the lock wait or the previous envelope's send. See `WallClock`.
             fix.state = state_stamp;
+            fix.limits = Some(limits).filter(|bits| *bits != 0);
             fix.published_delta_s = Some(
                 clock
                     .at(self.clock)
@@ -1063,7 +1117,17 @@ pub fn drop_reason(outcome: &IngestOutcome) -> Option<&'static str> {
 ///
 /// `motion`, `fix_state_before` and `fix_state` say what the run was told and what it stamped (see
 /// [`Stamped`]); a run that changed the stamp is traced even when it sealed nothing.
-fn trace_outcome(name: &'static str, outcome: &IngestOutcome, stamped: Stamped) {
+/// `accuracy_m` is the ingested fix's reported radius (`None` for a heartbeat, which has no fix of
+/// its own). It goes out as `fix.accuracy_m` and as the closed-vocabulary `fix.accuracy_bucket`, a
+/// span-metrics dimension, because `fix-inaccurate` was the commonest refusal on every iPhone in
+/// December 2026 and nothing said whether those fixes were just past the 150 m line or kilometres
+/// off — which is the whole question when tuning the gate. A radius, never a position.
+fn trace_outcome(
+    name: &'static str,
+    outcome: &IngestOutcome,
+    stamped: Stamped,
+    accuracy_m: Option<f64>,
+) {
     let reason = drop_reason(outcome);
     let changed = stamped.before != stamped.after;
     if reason.is_none() && outcome.enqueued == 0 && outcome.published == 0 && !changed {
@@ -1089,6 +1153,8 @@ fn trace_outcome(name: &'static str, outcome: &IngestOutcome, stamped: Stamped) 
             fix_state_before = before,
             fix_state = after,
             sc.drop_reason = reason.unwrap_or(""),
+            fix.accuracy_m = accuracy_m.map(|m| m.round() as i64),
+            fix.accuracy_bucket = accuracy_m.map(gate::accuracy_bucket).unwrap_or(""),
         )
     } else {
         tracing::info_span!(

@@ -13,7 +13,10 @@
 //! * when the delivery config changes, since it carries the stash opt-in;
 //! * for one ticket, when a friend namespace is imported;
 //! * when an upload reports the stash is not tracking our slots — the visible symptom of a stash
-//!   that has restarted — floored by [`REGRANT_FLOOR_MS`].
+//!   that has restarted — floored by [`REGRANT_FLOOR_MS`];
+//! * when a batch is refused because the stash does not know our namespace. That one is waited for
+//!   (at most [`REGRANT_WAIT`]) and the batch sent again, because the phone may be suspended
+//!   before any later publish.
 //!
 //! It sends exactly what the JS client sends: the read ticket and nothing else. No device push
 //! token, deliberately (ARCHITECTURE.md §10). Best-effort throughout: a failed grant degrades
@@ -29,6 +32,10 @@ pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 /// signal repeats on every upload until the stash catches up, so it needs a floor; a start, a
 /// config change or a new friend is a real event and bypasses it.
 pub const REGRANT_FLOOR_MS: u64 = 10 * 60 * 1000;
+
+/// How long a publish waits for the re-grant it needs. It takes about 400 ms (2026-12-13); the rest
+/// is for a slow link, and stays well inside an iOS wake so a push can still follow.
+pub const REGRANT_WAIT: Duration = Duration::from_secs(5);
 
 /// The request body. The read ticket is the only field, on purpose: the server still accepts
 /// `push_token` / `platform`, and they are never sent (ARCHITECTURE.md §10).

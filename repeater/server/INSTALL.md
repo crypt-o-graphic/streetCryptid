@@ -5,6 +5,9 @@
 > file is the "how", step by step. It follows the same self-host pattern as the app's other
 > optional infra services.
 >
+> Running a **self-hosted repeater** instead? That is the same image with `TRAIL_STASH_DATA_DIR`
+> set; see `README.md`, "Run a repeater in Docker". This file is the hosted stash.
+>
 > Two deploy paths are documented: **plain Docker** (Steps 2–5) and **Kubernetes via Helm**
 > (Step 3-K). Pick one, then do the app-side wiring (Step 6) either way.
 
@@ -74,7 +77,9 @@ docker run -d --name trail-stash -p 8787:8787 \
 
 ## Step 3-K — deploy on Kubernetes with Helm (alternative to Steps 2–3)
 
-Instead of `docker build`/`docker run`, pull the CI-published image and chart from GHCR. The chart
+Instead of `docker build`/`docker run`, pull the CI-published image and chart from GHCR (the
+image is `ghcr.io/crypt-o-graphic/streetcryptid-repeater`, also tagged as `trail-stash`, for amd64
+and arm64). The chart
 runs the stash as a single, stateless, in-memory pod with hardened defaults (non-root, read-only
 root FS, `/healthz` probes). See `charts/trail-stash/README.md` for every value.
 
@@ -86,7 +91,7 @@ kubectl -n trail-stash create secret generic trail-stash \
   --from-literal=TRAIL_STASH_PSK="$STASH_PSK"
 
 # 2. Install the chart from GHCR (OCI). Pin image.tag to an immutable sha/semver in prod.
-helm install trail-stash oci://ghcr.io/<owner>/charts/trail-stash \
+helm install trail-stash oci://ghcr.io/crypt-o-graphic/charts/trail-stash \
   --namespace trail-stash \
   --set secret.existingSecret=trail-stash \
   --set image.tag=<sha-or-semver> \

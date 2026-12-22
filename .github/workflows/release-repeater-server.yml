@@ -1,7 +1,8 @@
 name: Release / repeater server
 
-# Builds and publishes the trail-stash container image and Helm chart to GHCR, and cuts the
-# server's releases. Moved from the trail-stash repository's `publish.yml` (docs/MONOREPO.md,
+# Builds and publishes the repeater server's container image (`streetcryptid-repeater`, also tagged
+# as `trail-stash`, for linux/amd64 and linux/arm64) and Helm chart to GHCR, and cuts the server's
+# releases. Moved from the trail-stash repository's `publish.yml` (docs/MONOREPO.md,
 # "Releases").
 #
 # Every push to main that touches the server:
@@ -21,8 +22,11 @@ name: Release / repeater server
 # the patched crates in third_party/), the build context's ignore file and this workflow -- the
 # same inputs scripts/next-repeater-version.sh server counts.
 #
-# The image and chart packages were created by the trail-stash repository. Each needs this
-# repository granted write under its "Manage Actions access", or the push fails with a 403.
+# The trail-stash image and chart packages were created by the trail-stash repository. Each needs
+# this repository granted write under its "Manage Actions access", or the push fails with a 403.
+# The streetcryptid-repeater package is created by this workflow on its first push and linked to
+# this repository; GHCR makes a new package PRIVATE, so set it to public once, by hand, or
+# `docker pull` asks strangers to log in.
 
 on:
   push:
@@ -63,6 +67,11 @@ concurrency:
 env:
   REGISTRY: ghcr.io
   RUST_TOOLCHAIN: 1.97.0
+  # The image's name. LEGACY_IMAGE carries the same tags for what still pulls the old name: the
+  # production stash (the chart's default `image.repository`) and anyone who followed older docs.
+  IMAGE: streetcryptid-repeater
+  LEGACY_IMAGE: trail-stash
+  IMAGE_DESCRIPTION: streetCryptid repeater and hosted stash, a ciphertext-blind iroh-docs replica
 
 jobs:
   # ---- gate: fast pure-core unit tests (no iroh) --------------------------------
@@ -159,40 +168,31 @@ jobs:
             fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  # ---- build + push the image, then package + push the chart -------------------
+  # ---- build each architecture natively, push by digest ------------------------
+  # One runner per architecture, never QEMU: an emulated Rust build of the whole iroh stack takes
+  # hours. arm64 is what a Raspberry Pi, most NAS boxes and Docker on Apple Silicon run, so a
+  # self-hosted Docker repeater needs it as much as the stash needs amd64.
   image:
-    name: Image
+    name: Image (${{ matrix.arch }})
     needs: version
-    runs-on: ubuntu-latest
+    runs-on: ${{ matrix.runner }}
     timeout-minutes: 60
     permissions:
       contents: read
       packages: write
+    strategy:
+      fail-fast: true
+      matrix:
+        include:
+          - arch: amd64
+            runner: ubuntu-latest
+          - arch: arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Check out repository
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
-
-      - name: Compute image tags
-        id: tags
-        env:
-          SHORT: ${{ needs.version.outputs.short }}
-          RELEASE: ${{ needs.version.outputs.release }}
-          VERSION: ${{ needs.version.outputs.version }}
-          ROLLING: ${{ needs.version.outputs.rolling }}
-        run: |
-          set -euo pipefail
-          owner="${GITHUB_REPOSITORY_OWNER,,}"           # GHCR requires a lowercase path
-          image="${REGISTRY}/${owner}/trail-stash"
-          tags=("${image}:latest")
-          if [[ "$ROLLING" == "true" ]]; then
-            tags+=("${image}:sha-${SHORT}")
-          fi
-          if [[ "$RELEASE" == "true" ]]; then
-            tags+=("${image}:${VERSION}" "${image}:${VERSION%.*}")
-          fi
-          (IFS=,; echo "tags=${tags[*]}") >> "$GITHUB_OUTPUT"
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
@@ -204,29 +204,116 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Build and push image
+      - name: Image name
+        id: name
+        run: echo "image=${REGISTRY}/${GITHUB_REPOSITORY_OWNER,,}/${IMAGE}" >> "$GITHUB_OUTPUT"
+
+      # Untagged: the `manifest` job names the multi-architecture index once both exist, so no tag
+      # ever points at one architecture alone.
+      - name: Build and push by digest
+        id: build
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
           context: .
           file: repeater/server/Dockerfile
-          push: true
-          # arm64 works but emulated Rust builds of the full iroh stack are very slow.
-          # Add ",linux/arm64" here (and a docker/setup-qemu-action step above) if you need it.
-          platforms: linux/amd64
-          tags: ${{ steps.tags.outputs.tags }}
+          platforms: linux/${{ matrix.arch }}
+          outputs: type=image,name=${{ steps.name.outputs.image }},push-by-digest=true,name-canonical=true,push=true
           labels: |
             org.opencontainers.image.source=${{ github.server_url }}/${{ github.repository }}
             org.opencontainers.image.revision=${{ github.sha }}
             org.opencontainers.image.licenses=AGPL-3.0-or-later
-            org.opencontainers.image.description=Ciphertext-blind, stateless iroh-docs replica + push waker
-          cache-from: type=gha,scope=trail-stash
-          cache-to: type=gha,mode=max,scope=trail-stash
+            org.opencontainers.image.description=${{ env.IMAGE_DESCRIPTION }}
+          cache-from: type=gha,scope=repeater-image-${{ matrix.arch }}
+          cache-to: type=gha,mode=max,scope=repeater-image-${{ matrix.arch }}
+
+      - name: Record the digest
+        env:
+          DIGEST: ${{ steps.build.outputs.digest }}
+        run: |
+          set -euo pipefail
+          mkdir -p "$RUNNER_TEMP/digests"
+          touch "$RUNNER_TEMP/digests/${DIGEST#sha256:}"
+
+      - name: Upload the digest
+        uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7.0.1
+        with:
+          name: repeater-image-digest-${{ matrix.arch }}
+          path: ${{ runner.temp }}/digests/*
+          if-no-files-found: error
+          retention-days: 1
+
+  # ---- tag one index over both architectures, under both names -----------------
+  manifest:
+    name: Image (tag)
+    needs:
+      - version
+      - image
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - name: Download the digests
+        uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
+        with:
+          pattern: repeater-image-digest-*
+          merge-multiple: true
+          path: ${{ runner.temp }}/digests
+
+      - name: Set up Docker Buildx
+        uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
+
+      - name: Log in to GHCR
+        uses: docker/login-action@c94ce9fb468520275223c153574b00df6fe4bcc9 # v3.7.0
+        with:
+          registry: ${{ env.REGISTRY }}
+          username: ${{ github.actor }}
+          password: ${{ secrets.GITHUB_TOKEN }}
+
+      # The same tags under IMAGE and LEGACY_IMAGE. imagetools copies the index between the two
+      # repositories, so both names resolve to one digest.
+      - name: Create and push the index
+        env:
+          SHORT: ${{ needs.version.outputs.short }}
+          RELEASE: ${{ needs.version.outputs.release }}
+          VERSION: ${{ needs.version.outputs.version }}
+          ROLLING: ${{ needs.version.outputs.rolling }}
+        run: |
+          set -euo pipefail
+          owner="${GITHUB_REPOSITORY_OWNER,,}"           # GHCR requires a lowercase path
+          source="${REGISTRY}/${owner}/${IMAGE}"
+          refs=()
+          for digest in "$RUNNER_TEMP"/digests/*; do
+            refs+=("${source}@sha256:$(basename "$digest")")
+          done
+          if (( ${#refs[@]} != 2 )); then
+            echo "Expected one digest per architecture, found ${#refs[@]}." >&2
+            exit 1
+          fi
+          tags=()
+          for name in "$IMAGE" "$LEGACY_IMAGE"; do
+            image="${REGISTRY}/${owner}/${name}"
+            tags+=(--tag "${image}:latest")
+            if [[ "$ROLLING" == "true" ]]; then
+              tags+=(--tag "${image}:sha-${SHORT}")
+            fi
+            if [[ "$RELEASE" == "true" ]]; then
+              tags+=(--tag "${image}:${VERSION}" --tag "${image}:${VERSION%.*}")
+            fi
+          done
+          docker buildx imagetools create "${tags[@]}" "${refs[@]}"
+          docker buildx imagetools inspect "${source}:latest"
+          {
+            echo "### Image"
+            echo "\`${source}\` (also \`${REGISTRY}/${owner}/${LEGACY_IMAGE}\`), linux/amd64 + linux/arm64."
+          } >> "$GITHUB_STEP_SUMMARY"
 
   chart:
     name: Chart
     needs:
       - version
-      - image
+      - manifest
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -277,7 +364,7 @@ jobs:
     name: Tag the release
     needs:
       - version
-      - image
+      - manifest
       - chart
     if: needs.version.outputs.push_tag == 'true'
     runs-on: ubuntu-latest

@@ -6,11 +6,13 @@ import { Pressable, StyleSheet, Text, View } from 'react-native';
 import type { CryptidTheme } from '@/constants/cryptid-theme';
 import { resolveSignalColor } from '@/constants/signal-colors';
 import { Spacing } from '@/constants/theme';
+import { HexShimmer } from '@/components/hex-shimmer';
 import { HexTab } from '@/components/hex-tab';
 import { CryptidAvatar } from '@/features/account/components/cryptid-avatar';
 import { useGlassAvailable } from '@/features/map/components/glass-surface';
 import type { DrawerDetent } from '@/features/map/components/map-drawer';
 import { formatColor, parseColor } from '@/features/map/theme/derive-chrome';
+import { useKnownRepeaters } from '@/features/repeaters/hooks/use-known-repeaters';
 import { useDisplayPreferences } from '@/features/settings/hooks/use-display-preferences';
 
 import {
@@ -18,7 +20,14 @@ import {
   fixTransportBadge,
   fixTransportDescription,
 } from '../core/fix-transport';
-import { describePresence, formatAge, formatDistance, type FriendPresence } from '../core/presence';
+import {
+  describePresence,
+  formatAge,
+  formatDistance,
+  presenceWarning,
+  type FriendPresence,
+} from '../core/presence';
+import { PresenceWarningGlyph } from './presence-warning-glyph';
 import { telemetryInstanceId } from '../core/telemetry-id';
 import type { Friend, RatchetActivity } from '../core/types';
 import { isNavigationDestination, openNavigation } from '../net/open-navigation';
@@ -43,6 +52,8 @@ interface FriendDetailIslandProps {
   /** The trail stash's endpoint id, when known, so a stashed hop reads as the stash. */
   readonly stashEndpointId?: string | null;
   readonly theme: CryptidTheme;
+  /** Their newest position is on its way; shimmer rather than state the old one as current. */
+  readonly updating?: boolean;
   onBack(): void;
   onToggleShare(on: boolean): Promise<void>;
   onRemove(): Promise<void>;
@@ -107,6 +118,7 @@ export function FriendDetailIsland({
   peers,
   stashEndpointId,
   theme,
+  updating = false,
   onBack,
   onToggleShare,
   onRemove,
@@ -139,13 +151,16 @@ export function FriendDetailIsland({
   const friendHandles = new Map(
     (peers ?? []).map((peer) => [peer.endpointId.trim().toLowerCase(), peer.handle])
   );
+  const repeaters = useKnownRepeaters();
   const delivery = describeDelivery({
     viaPeer: presence.viaPeer,
     author: endpointId,
     authorHandle: presence.friend.handle,
     friendHandles,
     stashEndpointId,
+    repeaters,
   });
+  const warning = updating ? null : presenceWarning(presence);
   const subLine = [
     describePresence(presence).toUpperCase(),
     distance?.replace(' away', '').toUpperCase(),
@@ -218,7 +233,7 @@ export function FriendDetailIsland({
         <View
           accessible
           accessibilityRole="summary"
-          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${subLine.toLowerCase()}.`}
+          accessibilityLabel={`${presence.friend.handle}. ${placeName ?? 'Location unnamed'}. ${updating ? 'updating' : subLine.toLowerCase()}.${warning ? ` ${warning.label}.` : ''}`}
           style={styles.hero}
         >
           <CryptidAvatar
@@ -228,15 +243,29 @@ export function FriendDetailIsland({
             style={styles.avatar}
           />
           <View style={styles.heroCopy}>
-            <Text style={[styles.handle, { color: signalColor }]} numberOfLines={1}>
-              {presence.friend.handle}
-            </Text>
+            <View style={styles.handleRow}>
+              <Text style={[styles.handle, { color: signalColor }]} numberOfLines={1}>
+                {presence.friend.handle}
+              </Text>
+              {warning ? <PresenceWarningGlyph color={chrome.amber} size={15} /> : null}
+            </View>
             <Text style={[styles.place, { color: chrome.ink }]} numberOfLines={1}>
               {placeName ?? '—'}
             </Text>
-            <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
-              {subLine}
-            </Text>
+            {updating ? (
+              <View style={styles.subShimmer}>
+                <HexShimmer color={signalColor} count={6} size={9} />
+              </View>
+            ) : (
+              <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
+                {subLine}
+              </Text>
+            )}
+            {warning ? (
+              <Text style={[styles.warning, { color: chrome.amber }]} numberOfLines={2}>
+                {warning.label.toUpperCase()}
+              </Text>
+            ) : null}
           </View>
         </View>
 
@@ -533,7 +562,6 @@ function SignalPathRow({
           {delivery.peerId ? (
             <Text style={[styles.pathId, { color: chrome.steel }]}>{delivery.peerId}</Text>
           ) : null}
-          <Text style={[styles.pathCopy, { color: chrome.steel }]}>{delivery.detail}</Text>
         </View>
       ) : null}
     </View>
@@ -639,9 +667,15 @@ const styles = StyleSheet.create({
     minWidth: 0,
   },
   handle: {
+    flexShrink: 1,
     fontFamily: 'Rajdhani_700Bold',
     fontSize: 22,
     lineHeight: 25,
+  },
+  handleRow: {
+    alignItems: 'center',
+    flexDirection: 'row',
+    gap: 6,
   },
   place: {
     fontFamily: 'Rajdhani_700Bold',
@@ -652,7 +686,20 @@ const styles = StyleSheet.create({
     fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 9,
     letterSpacing: 1,
+    lineHeight: 12,
     paddingTop: 2,
+  },
+  // The height of `sub`, so nothing under it moves when the words arrive.
+  subShimmer: {
+    height: 14,
+    justifyContent: 'center',
+    paddingTop: 2,
+  },
+  warning: {
+    fontFamily: 'IBMPlexMono_500Medium',
+    fontSize: 10,
+    lineHeight: 13,
+    paddingTop: 4,
   },
   details: {
     paddingTop: Spacing.two,
@@ -697,11 +744,6 @@ const styles = StyleSheet.create({
   pathId: {
     fontFamily: 'IBMPlexMono_400Regular',
     fontSize: 10,
-  },
-  pathCopy: {
-    fontFamily: 'IBMPlexMono_400Regular',
-    fontSize: 11,
-    lineHeight: 15,
   },
   sharing: {
     alignItems: 'center',

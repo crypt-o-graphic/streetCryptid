@@ -420,6 +420,7 @@ fn fix_at(ts: u64) -> LocationFix {
         ts,
         state: None,
         published_delta_s: None,
+        limits: None,
     }
 }
 
@@ -635,6 +636,7 @@ async fn drains_from_both_holders_on_one_node_serialize_and_all_finish() {
                 ts,
                 state: None,
                 published_delta_s: None,
+                limits: None,
             };
             ingest
                 .ingest_fix(fix, battery, 60_000, ts)

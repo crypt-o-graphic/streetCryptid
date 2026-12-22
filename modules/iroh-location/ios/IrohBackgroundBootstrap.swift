@@ -26,10 +26,8 @@ import UIKit
 /// delegate when a scene connects — after both app-delegate launch callbacks. It also takes away the
 /// signal this file used to decide with: `applicationState` describes the app's scenes, and before
 /// any has connected it is not evidence that the launch is a background one. So the work only a
-/// background launch does is no longer done here but by `IrohLaunchClassifier`, once, from the best
-/// evidence there is: the `.location` launch key, else the activation state of the first scene to
-/// connect, else — no scene by the time the launch has finished — a background launch, which is the
-/// only kind that ends without one.
+/// background launch does is no longer done here but by `IrohLaunchClassifier`, once, when there is
+/// evidence: a scene going to the screen, or one that has settled in the background.
 ///
 /// ## The return value is load-bearing
 ///
@@ -61,6 +59,10 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     //    `BackgroundLocationRuntime.shared`.
     _ = BackgroundLocationRuntime.shared
 
+    // 2a. Memory footprint at the moments a jetsam kill is decided (`process.footprint`): going off
+    //     screen, coming back, a memory warning. Observers only; nothing is sampled here.
+    ProcessFootprintSampler.install()
+
     // 3. Everything that depends on whether this is a background launch. See the type docs.
     IrohLaunchClassifier.begin(locationLaunch: launchOptions?[.location] != nil)
 
@@ -90,8 +92,9 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   }
 
   private static func finishUnlockedLaunch(background: Bool, locationLaunch: Bool, via: String) {
+    BackgroundLocationRuntime.launchVia = via
     // The wake ledger, before anything can spend the budget it is measuring. A scene-classified
-    // launch reaches here a moment after `willFinishLaunching`, inside the same launch transaction.
+    // launch reaches here a run-loop turn or so after its scene connects.
     BackgroundWakeLedger.noteLaunch(background: background)
 
     // Rust telemetry, but ONLY on a launch that will not start React.
@@ -128,22 +131,18 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
     // A process nobody opened is one iOS will not keep running, and the stop it is dwelling on may
     // have to be declared before it has been proven. See `speculativeStop`.
     BackgroundLocationRuntime.launchedInBackground = background || locationLaunch
-    // Published on every launch, whatever this launch does with it — see the function.
-    _ = decideReactNativeDeferral(background: background)
     if BackgroundLocationRuntime.wasArmed && (background || locationLaunch) {
       BackgroundLocationRuntime.shared.start()
     }
   }
 
-  /// Decide — on EVERY launch, and again for every scene that connects — whether React Native will
-  /// be started, and publish it.
+  /// Decide, for every scene that connects, whether React Native is held back until that scene
+  /// comes to the screen, and publish it. `background` is "not on screen yet", which as of iOS 27 is
+  /// every connecting scene (see `IrohLaunchClassifier`), so in practice Release always holds.
   ///
   /// Rewriting the flag unconditionally is the safety property. The generated `SceneDelegate`
   /// posts `IrohLaunchClassifier.sceneWillConnect` synchronously before it reads the flag, so the
-  /// value it reads is always this scene's. Skip the write on some path and a `true` left by a
-  /// background launch would still be sitting there on the next foreground one — an app that does
-  /// not start React until it reaches the foreground, which is the fallback (the scene delegate
-  /// starts a deferred scene on its way there), not the path.
+  /// value it reads is always this scene's, never one an earlier launch left behind.
   ///
   /// Two copies of a predicate this load-bearing WILL drift: one of them says "own the stores" and
   /// the other says "start React", and the pair that disagrees is a mounted app that cannot claim
@@ -179,65 +178,142 @@ public class IrohBackgroundAppDelegateSubscriber: ExpoAppDelegateSubscriber {
   public func applicationWillEnterForeground(_ application: UIApplication) {
     ProtectedDataGate.poll(via: "foreground")
     BackgroundWakeLedger.enterForeground()
+    // What iOS holds, for `wake.refresh_os_*` on the next `device.health`.
+    NativeRefreshTask.probePending()
   }
 }
 
 /// Classifies this launch — once per process — and runs `finishLaunch` with the answer.
 ///
-/// Evidence, strongest first:
-/// 1. `UIApplication.LaunchOptionsKey.location`: a location relaunch, decided in
-///    `willFinishLaunching` itself.
-/// 2. The activation state of the first scene to connect: `.background` is a background launch,
-///    anything else is someone opening the app. The generated `SceneDelegate` posts
-///    `sceneWillConnect` before it decides whether to start React, so the decision it reads is
-///    this one.
-/// 3. No scene by the first main-queue turn after `willFinishLaunching`: a background launch (a
-///    BGTask, a region crossing), since a launch someone opened connects its scene synchronously,
-///    inside the launch transaction.
+/// ## A connecting scene says nothing
 ///
-/// The `via=` in the bootstrap log says which. `no-scene` on a launch someone opened would mean
-/// UIKit connected the scene later than that first turn. React would still start — the scene
-/// delegate starts a deferred scene on its way to the foreground — but the ladder and telemetry
-/// would have been armed before JS, which is the thing to look for if that line is ever wrong.
+/// Until 2026-12 the answer was the scene's `activationState` as it connected: `.background` meant a
+/// background launch, anything else someone opening the app. UIKit never says `.background` there.
+/// Measured on iOS 27.2, a tap and a location relaunch both connect `.unattached` with
+/// `applicationState == .background`, and neither has any launch options:
+///
+///     opened:     willConnect(unattached) -> sceneWillEnterForeground(unattached) -> inactive -> active
+///     relaunched: willConnect(unattached) -> next main turn: background
+///
+/// So every launch read as a foreground one. 44 of 44 starts on two iPhones (2026-12-11..15) reported
+/// `bg=0 launch=scene:unattached`, 38 of them off screen: each background relaunch booted React and
+/// drew the map in a pocket (100-380 MB where the native runtime needs ~10), and iOS killed both
+/// phones for memory about ten times a day.
+///
+/// ## Evidence, in the order it can arrive
+///
+/// 1. `UIApplication.LaunchOptionsKey.location`: a background launch, decided in
+///    `willFinishLaunching`. iOS 27 was not seen to set it; it costs nothing to keep.
+/// 2. A scene on its way to the screen (`sceneWillShow`, posted by the generated `SceneDelegate`
+///    BEFORE it starts React): someone opened the app.
+/// 3. A connected scene that has settled in `.background`: a background launch.
+/// 4. No scene within `sceneWait`: a background launch. It has to be a wait and not the next main
+///    turn, because the first launch after an install connected its scene 100 ms after that turn.
+///
+/// React does not wait on this: the scene holds it back on every launch and starts it on (2). What
+/// waits is `finishLaunch`, so Core Location events that beat the answer go through `hold`.
+///
+/// `launch=` on `location.runtime{event=started}` says which decided. Main thread only.
 enum IrohLaunchClassifier {
   /// Must match `SCENE_WILL_CONNECT` in `plugins/withDeferredReactNativeStart.js`.
   static let sceneWillConnect = Notification.Name("IrohLocationSceneWillConnect")
+  /// Must match `SCENE_WILL_SHOW` there.
+  static let sceneWillShow = Notification.Name("IrohLocationSceneWillShow")
+
+  /// How long a launch may go without a scene, or a scene without a state, before it is a
+  /// background one. Well inside the time iOS gives any background launch.
+  private static let sceneWait: TimeInterval = 1
+  private static let settlePoll: TimeInterval = 0.05
 
   private static var decided = false
-  private static var observer: NSObjectProtocol?
+  private static var begun = false
+  private static var observers: [NSObjectProtocol] = []
+  private static var held: [() -> Void] = []
 
   static func begin(locationLaunch: Bool) {
+    dispatchPrecondition(condition: .onQueue(.main))
+    begun = true
     // `queue: nil` runs the block synchronously on the posting thread — the scene delegate, on
-    // main — so the decision is published before the scene reads it.
-    observer = NotificationCenter.default.addObserver(
-      forName: sceneWillConnect, object: nil, queue: nil
-    ) { note in
-      // A launch iOS made while the phone was locked (a prewarm, a location relaunch) and that
-      // someone is now opening: finish it before React starts and calls into the runtime.
-      ProtectedDataGate.poll(via: "scene")
-      let background = (note.object as? UIScene)?.activationState == .background
-      if decide(background: background, locationLaunch: locationLaunch, via: "scene") { return }
-      // Already classified: a background launch, and now a scene — usually someone opening the
-      // app later. Only the React decision is this scene's to make.
-      _ = IrohBackgroundAppDelegateSubscriber.decideReactNativeDeferral(background: background)
-    }
+    // main — so what it publishes is there before the scene reads it.
+    let center = NotificationCenter.default
+    observers = [
+      center.addObserver(forName: sceneWillConnect, object: nil, queue: nil) { note in
+        // A launch iOS made while the phone was locked (a prewarm, a location relaunch) and that
+        // someone is now opening: finish it before React starts and calls into the runtime.
+        ProtectedDataGate.poll(via: "scene")
+        guard let scene = note.object as? UIScene else { return }
+        // Only the React decision is every scene's to make; the launch is classified once.
+        _ = IrohBackgroundAppDelegateSubscriber.decideReactNativeDeferral(
+          background: !isOnScreen(scene.activationState))
+        guard !decided else { return }
+        let deadline = Date().addingTimeInterval(sceneWait)
+        DispatchQueue.main.async { settle(scene, locationLaunch: locationLaunch, deadline: deadline) }
+      },
+      center.addObserver(forName: sceneWillShow, object: nil, queue: nil) { _ in
+        ProtectedDataGate.poll(via: "scene")
+        decide(background: false, locationLaunch: locationLaunch, via: "scene:foreground")
+      },
+    ]
 
     if locationLaunch {
       decide(background: true, locationLaunch: true, via: "location")
       return
     }
-    DispatchQueue.main.async {
+    DispatchQueue.main.asyncAfter(deadline: .now() + sceneWait) {
+      // A connected scene is `settle`'s to judge.
+      guard UIApplication.shared.connectedScenes.isEmpty else { return }
       decide(background: true, locationLaunch: false, via: "no-scene")
     }
   }
 
-  /// Runs `finishLaunch` the first time it is called. Returns whether this call was that one.
-  @discardableResult
-  private static func decide(background: Bool, locationLaunch: Bool, via: String) -> Bool {
-    guard !decided else { return false }
+  /// Keep a Core Location event that arrived before the launch was classified, and hand it over
+  /// afterwards. Returns whether it was kept. A background launch starts the runtime when it is
+  /// classified and an event delivered before that is dropped (`guard running`), and a visit or a
+  /// fence exit is often the very thing that launched us.
+  static func hold(_ event: @escaping () -> Void) -> Bool {
+    guard begun, !decided else { return false }
+    held.append(event)
+    return true
+  }
+
+  /// Wait for a connected scene to leave `.unattached`. One opened by a person never gets here: it
+  /// is on screen, or has posted `sceneWillShow`, by the next main turn.
+  private static func settle(_ scene: UIScene, locationLaunch: Bool, deadline: Date) {
+    guard !decided else { return }
+    let state = scene.activationState
+    if state == .unattached, Date() < deadline {
+      DispatchQueue.main.asyncAfter(deadline: .now() + settlePoll) {
+        settle(scene, locationLaunch: locationLaunch, deadline: deadline)
+      }
+      return
+    }
+    decide(
+      background: !isOnScreen(state), locationLaunch: locationLaunch,
+      via: "scene:\(sceneStateName(state))")
+  }
+
+  private static func isOnScreen(_ state: UIScene.ActivationState) -> Bool {
+    state == .foregroundActive || state == .foregroundInactive
+  }
+
+  private static func sceneStateName(_ state: UIScene.ActivationState) -> String {
+    switch state {
+    case .unattached: return "unattached"
+    case .foregroundActive: return "active"
+    case .foregroundInactive: return "inactive"
+    case .background: return "background"
+    @unknown default: return "unknown"
+    }
+  }
+
+  /// Runs `finishLaunch`, then the held events, the first time it is called.
+  private static func decide(background: Bool, locationLaunch: Bool, via: String) {
+    guard !decided else { return }
     decided = true
     IrohBackgroundAppDelegateSubscriber.finishLaunch(
       background: background, locationLaunch: locationLaunch, via: via)
-    return true
+    let events = held
+    held = []
+    for event in events { event() }
   }
 }

@@ -94,6 +94,7 @@ async fn explicit_stash_peer_reconciles_an_imported_friend_trail() {
         ts: 1234,
         state: None,
         published_delta_s: None,
+        limits: None,
     };
     let dropped = author
         .docs_write_ratcheted(1, fix, vec![hex(&phone.endpoint_id())])
@@ -192,6 +193,7 @@ async fn a_pool_member_serves_an_absent_authors_fix() {
         ts: 9_876,
         state: None,
         published_delta_s: None,
+        limits: None,
     };
     // Sealed for BOTH friends: the late device must be able to decrypt what the relay hands on,
     // which is the whole point of the wrap set (§4.1).
@@ -310,6 +312,7 @@ async fn a_published_fix_reaches_the_pool_without_a_reconciliation_window() {
         ts: 24_680,
         state: None,
         published_delta_s: None,
+        limits: None,
     };
     let dropped = author
         .docs_write_ratcheted(
@@ -832,6 +835,7 @@ async fn a_completed_bump_leaves_both_sides_with_a_ratchet_session() {
         ts: 4321,
         state: None,
         published_delta_s: None,
+        limits: None,
     };
     let dropped = sender
         .docs_write_ratcheted(1, fix, vec![receiver_hex.clone()])

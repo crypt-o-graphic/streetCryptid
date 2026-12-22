@@ -489,11 +489,13 @@ pub(crate) fn stranded_wait(deadline: Option<Instant>) -> Duration {
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn fetch_stranded(
     blobs: &BlobsStore,
+    downloader: &std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     endpoint: &iroh::Endpoint,
     jobs: Vec<(Hash, Vec<iroh::EndpointId>)>,
     wait: Duration,
 ) -> Vec<Result<()>> {
-    let downloader = blobs.downloader(endpoint);
+    // Reused, never made per pass: see `TrailDocs::downloader`.
+    let downloader = downloader.get_or_init(|| blobs.downloader(endpoint));
     let attempts = jobs.into_iter().map(|(hash, providers)| {
         let downloader = downloader.clone();
         async move {
@@ -869,6 +871,9 @@ async fn watch_namespace(
                     record_serving_peer(&mut peers, entry.key(), from, entry.timestamp())
                 };
                 if let Some(author) = author {
+                    // Its author was awake when it wrote this; a recent one makes it worth a dial
+                    // (`dial_gate`), whoever handed it over.
+                    crate::dial_gate::note_fresh(author, entry.timestamp());
                     batch.insert(from, author, entry.content_hash(), content_status);
                 }
             }
@@ -896,6 +901,12 @@ async fn watch_namespace(
 pub struct TrailDocs {
     docs: Docs,
     blobs: BlobsStore,
+    /// One blob downloader for the life of this replica, made on first use by
+    /// [`fetch_stranded`]. Each `Downloader` owns a connection-pool actor that holds a sender to
+    /// itself, so dropping the handle never stops it: one per settle pass leaked a pool (with its
+    /// channels and preallocated futures) per pass for the life of the process.
+    #[cfg(not(target_arch = "wasm32"))]
+    downloader: std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     /// The node-wide docs author we sign entries with (distinct from the envelope `author`,
     /// which is the ed25519 EndpointId encoded into the key).
     author: AuthorId,
@@ -923,6 +934,10 @@ pub struct TrailDocs {
     watchers: std::sync::Mutex<HashMap<[u8; 32], AbortOnDropHandle<()>>>,
     /// Which stranded slots [`Self::settle_stranded`] is leaving alone for now, and until when.
     stranded_backoff: StrandedBackoff,
+    /// Content hashes the stash has accepted over HTTP in this process, so a push re-sends only
+    /// what is new. Every push used to PUT the newest bytes of EVERY key in our namespace again,
+    /// a TLS handshake and a dozen envelopes every five minutes for slots that had not changed.
+    uploaded: std::sync::Mutex<std::collections::HashSet<[u8; 32]>>,
 }
 
 impl TrailDocs {
@@ -982,6 +997,8 @@ impl TrailDocs {
         let docs = Self {
             docs,
             blobs,
+            #[cfg(not(target_arch = "wasm32"))]
+            downloader: std::sync::OnceLock::new(),
             author,
             own_ns,
             handles: Mutex::new(handles),
@@ -990,6 +1007,7 @@ impl TrailDocs {
             observer,
             watchers: std::sync::Mutex::new(HashMap::new()),
             stranded_backoff: StrandedBackoff::default(),
+            uploaded: Default::default(),
         };
         let live: Vec<Doc> = docs.handles.lock().await.values().cloned().collect();
         for doc in live {
@@ -1125,6 +1143,14 @@ impl TrailDocs {
                 continue;
             }
             let hash = entry.content_hash();
+            if self
+                .uploaded
+                .lock()
+                .expect("uploaded lock")
+                .contains(hash.as_bytes())
+            {
+                continue;
+            }
             // A slot whose bytes we no longer hold cannot be offered, and cannot be fixed by
             // retrying it: skip it rather than failing the slots that follow.
             let bytes = match self.blobs.blobs().get_bytes(hash).await {
@@ -1192,10 +1218,20 @@ impl TrailDocs {
                     "trail content upload: stash is not tracking this slot yet; skipping"
                 );
                 report.untracked += 1;
+                // A stash that does not know a slot may have lost what it held: offer everything
+                // again next time.
+                self.uploaded.lock().expect("uploaded lock").clear();
                 continue;
             }
             match response.error_for_status() {
-                Ok(_) => report.uploaded += 1,
+                Ok(_) => {
+                    report.uploaded += 1;
+                    let mut uploaded = self.uploaded.lock().expect("uploaded lock");
+                    if uploaded.len() >= 4096 {
+                        uploaded.clear();
+                    }
+                    uploaded.insert(*hash.as_bytes());
+                }
                 Err(error) => {
                     report.transport_failed += 1;
                     last_transport_error = Some(error.into());
@@ -1210,6 +1246,116 @@ impl TrailDocs {
             }
         }
         Ok(report)
+    }
+
+    /// Our own entries written after `since_us`, signed and with their bytes: what the stash batch
+    /// publishes (`streetcryptid_repeater::stash_batch`). Returns them with the newest timestamp
+    /// among them.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn own_signed_since(
+        &self,
+        since_us: u64,
+    ) -> Result<(Vec<streetcryptid_repeater::stash_batch::BatchEntry>, u64)> {
+        let doc = self.doc_for(self.own_ns).await?;
+        let stream = doc
+            .get_many_signed(Query::single_latest_per_key().build())
+            .await?;
+        tokio::pin!(stream);
+        let mut out = Vec::new();
+        let mut newest = since_us;
+        while let Some(signed) = stream.next().await {
+            let signed = signed?;
+            let entry = signed.entry();
+            if entry.timestamp() <= since_us || entry.content_len() == 0 {
+                continue;
+            }
+            let Ok(content) = self.blobs.blobs().get_bytes(entry.content_hash()).await else {
+                continue;
+            };
+            newest = newest.max(entry.timestamp());
+            out.push(streetcryptid_repeater::stash_batch::BatchEntry {
+                namespace: self.own_ns.to_bytes(),
+                entry: postcard::to_allocvec(&signed)?,
+                content: content.to_vec(),
+            });
+        }
+        Ok((out, newest))
+    }
+
+    /// Every friend namespace with the newest entry timestamp this replica holds in it: the
+    /// stash batch's read cursors.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn pull_cursors(&self) -> Vec<streetcryptid_repeater::stash_batch::PullCursor> {
+        let mut cursors = Vec::new();
+        for ns in self.namespaces().await {
+            if ns == self.own_ns {
+                continue;
+            }
+            let mut since_us = 0;
+            if let Ok(doc) = self.doc_for(ns).await {
+                if let Ok(stream) = doc.get_many(Query::single_latest_per_key().build()).await {
+                    tokio::pin!(stream);
+                    while let Some(Ok(entry)) = stream.next().await {
+                        since_us = since_us.max(entry.timestamp());
+                    }
+                }
+            }
+            cursors.push(streetcryptid_repeater::stash_batch::PullCursor {
+                namespace: ns.to_bytes(),
+                since_us,
+            });
+        }
+        cursors
+    }
+
+    /// Put entries the stash handed over into the replica, bytes first, as a sync would: the
+    /// replica verifies both signatures and keeps the newer of two entries for a key, and the
+    /// namespace's watch reports each as delivered by `from`. Returns (inserted, refused).
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn import_batch(
+        &self,
+        entries: Vec<streetcryptid_repeater::stash_batch::BatchEntry>,
+        from: [u8; 32],
+    ) -> (usize, usize) {
+        let held: std::collections::HashSet<[u8; 32]> = self
+            .namespaces()
+            .await
+            .into_iter()
+            .map(|ns| ns.to_bytes())
+            .collect();
+        let (mut inserted, mut refused) = (0, 0);
+        for item in entries {
+            let ok = async {
+                if !held.contains(&item.namespace) || item.namespace == self.own_ns.to_bytes() {
+                    return false;
+                }
+                let Ok(signed) = postcard::from_bytes::<iroh_docs::SignedEntry>(&item.entry) else {
+                    return false;
+                };
+                let entry = signed.entry();
+                if entry.namespace().to_bytes() != item.namespace
+                    || entry.content_len() != item.content.len() as u64
+                    || Hash::new(&item.content) != entry.content_hash()
+                {
+                    return false;
+                }
+                match self.blobs.blobs().add_bytes(item.content).await {
+                    Ok(tag) if tag.hash == entry.content_hash() => {}
+                    _ => return false,
+                }
+                let Ok(doc) = self.doc_for(NamespaceId::from(item.namespace)).await else {
+                    return false;
+                };
+                doc.insert_remote(signed, from, true).await.is_ok()
+            }
+            .await;
+            if ok {
+                inserted += 1;
+            } else {
+                refused += 1;
+            }
+        }
+        (inserted, refused)
     }
 
     /// Fetch a cached [`Doc`] handle for `ns`, or open it from the local replica store.
@@ -1480,7 +1626,7 @@ impl TrailDocs {
                 (slot.hash, providers)
             })
             .collect();
-        let outcomes = fetch_stranded(&self.blobs, endpoint, jobs, wait).await;
+        let outcomes = fetch_stranded(&self.blobs, &self.downloader, endpoint, jobs, wait).await;
         for (slot, outcome) in stranded.iter().zip(outcomes) {
             match outcome {
                 Ok(()) => {
@@ -2141,7 +2287,7 @@ impl TrailDocs {
     #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
     pub async fn sync_all(&self, peers: Vec<EndpointAddr>) -> Result<Vec<([u8; 32], [u8; 32])>> {
         Ok(self
-            .sync_all_until(peers, HashMap::new(), None)
+            .sync_all_until(peers, HashMap::new(), None, &[])
             .await?
             .delivered)
     }
@@ -2155,13 +2301,19 @@ impl TrailDocs {
     ///
     /// `extra_peers` adds targets for one namespace only: the repeaters carrying that friend's
     /// trail (`repeater::pull_plan`). Never ours to push to, never asked about anyone else's.
+    ///
+    /// `withhold_own` are peers our OWN namespace is not reconciled with: a read-only stash
+    /// (`DeliveryConfig::stash_receive_only`) serves our friends' namespaces and must not be handed
+    /// ours, which a reconciliation would do in the same breath as reading.
     pub async fn sync_all_until(
         &self,
         peers: Vec<EndpointAddr>,
         extra_peers: HashMap<[u8; 32], Vec<EndpointAddr>>,
         deadline: Option<Instant>,
+        withhold_own: &[iroh::EndpointId],
     ) -> Result<SyncPass> {
         let namespaces = self.namespaces().await;
+        let own = self.own_namespace();
         // CONCURRENTLY, not one after another. Every namespace that nobody answers for costs the
         // full `SYNC_FIRST_EVENT_TIMEOUT_SECS`, and a serial loop multiplied that by the friend
         // count: measured 2026-09-10, a phone with six namespaces spent 150s inside a single
@@ -2169,7 +2321,10 @@ impl TrailDocs {
         // pocket. The namespaces are independent replicas reconciled against the same peer set —
         // there is no ordering between them — so the pass now costs ONE timeout, not N.
         let results = join_all(namespaces.iter().map(|ns| {
-            let peers = namespace_peers(&peers, extra_peers.get(&ns.to_bytes()));
+            let mut peers = namespace_peers(&peers, extra_peers.get(&ns.to_bytes()));
+            if *ns == own {
+                peers.retain(|peer| !withhold_own.contains(&peer.id));
+            }
             async move { (*ns, self.sync_ns(*ns, peers, deadline).await) }
         }))
         .await;
@@ -3313,7 +3468,7 @@ pub(crate) mod tests {
         let extras = HashMap::from([(ns.to_bytes(), vec![carrier_endpoint.addr()])]);
         let deadline = Instant::now() + Duration::from_secs(5);
         reader
-            .sync_all_until(Vec::new(), extras, Some(deadline))
+            .sync_all_until(Vec::new(), extras, Some(deadline), &[])
             .await?;
 
         let entry = reader

@@ -1,6 +1,7 @@
 import type { GeometrySource, PreviewListener } from './geometry-source';
 import type { PackedGeometry } from './packed-geometry';
 import { tileKeyOf, type TileCoord, type TileKey } from './tile-math';
+import { typedArrayBytes } from '../perf/map-memory';
 import { addMapPerfMetric } from '../perf/map-perf';
 
 /**
@@ -16,6 +17,24 @@ export class CachedGeometrySource implements GeometrySource {
     private readonly upstream: GeometrySource,
     private readonly capacity = 64
   ) {}
+
+  /**
+   * What this cache holds, for `map.memory`: decoded tiles, downloads in flight, and the bytes
+   * behind the decoded tiles' typed arrays (each native buffer counted once).
+   */
+  memoryReport(): { entries: number; in_flight: number; capacity: number; bytes: number } {
+    const seen = new Set<ArrayBufferLike>();
+    let bytes = 0;
+    for (const geometry of this.cache.values()) {
+      for (const part of geometry.parts) bytes += typedArrayBytes(part, seen);
+    }
+    return {
+      entries: this.cache.size,
+      in_flight: this.inFlight.size,
+      capacity: this.capacity,
+      bytes,
+    };
+  }
 
   has(tile: TileCoord): boolean {
     return this.cache.has(tileKeyOf(tile.z, tile.x, tile.y));

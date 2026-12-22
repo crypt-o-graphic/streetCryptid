@@ -54,21 +54,6 @@ appId: com.unrealjune.streetcryptid
           timeout: 30000
       - tapOn:
           id: 'onboarding-privacy-continue'
-- runFlow:
-    when:
-      visible:
-        id: 'delivery-onboarding'
-      timeout: 15000
-    commands:
-      - scrollUntilVisible:
-          element:
-            id: 'onboarding-delivery-continue'
-            enabled: true
-          direction: DOWN
-          timeout: 30000
-      - tapOn:
-          id: 'onboarding-delivery-continue'
-          enabled: true
 # One page of permissions (PermissionsGate), each row opened in turn under the same continue
 # button. Steps the OS already grants are skipped, and launchApp grants most of them, so
 # how many steps appear varies by platform — hence a loop rather than a fixed list.

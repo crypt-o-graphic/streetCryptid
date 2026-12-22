@@ -11,8 +11,8 @@ import { useTheme } from '@/hooks/use-theme';
 type Stage = 'closed' | 'account' | 'permissions';
 
 /**
- * Run first-launch onboarding again on a phone that finished it: the splash, profile, privacy and
- * delivery screens, then every permission step that exists on this phone (`PermissionSteps` in
+ * Run first-launch onboarding again on a phone that finished it: the splash, profile and privacy
+ * screens, then every permission step that exists on this phone (`PermissionSteps` in
  * replay mode). It is the real flow, not a preview, so answers are saved — through the running
  * service and provider, so the app does not need a restart to see them. A permission the OS has
  * already decided returns at once, so its step shows but its system prompt does not; to see the
@@ -20,7 +20,7 @@ type Stage = 'closed' | 'account' | 'permissions';
  */
 export function OnboardingReplayRow({ accent }: { accent: string }) {
   const theme = useTheme();
-  const { setDeliveryMode, acknowledgeLocationDisclosure } = useLocationSharing();
+  const { acknowledgeLocationDisclosure } = useLocationSharing();
   const [stage, setStage] = useState<Stage>('closed');
   const close = useCallback(() => setStage('closed'), []);
 
@@ -56,7 +56,6 @@ export function OnboardingReplayRow({ accent }: { accent: string }) {
               replay
               onSaveStart={() => undefined}
               onComplete={() => setStage('permissions')}
-              saveDelivery={setDeliveryMode}
             />
           ) : stage === 'permissions' ? (
             <PermissionSteps

@@ -374,13 +374,43 @@ The claim works like this:
 Losing `secret.key` means claiming a new repeater, which is why the daemon never regenerates it
 over an unreadable one.
 
+**A board with no screen hands the link over Bluetooth** (`repeater/protocol/src/setup.rs`,
+`repeater/esp32/src/setup.rs`). An ESP32 has no console anyone is looking at, so while it has no
+working Wi-Fi (or its setup button was held for 5 s, which resets it: see **Releasing a machine**
+below) it serves a GATT setup service. The phone
+(Settings → Repeaters → Add a repeater → New board over Bluetooth) finds it, with
+CompanionDeviceManager on Android and a plain CoreBluetooth scan on iOS, offers to name it (the
+board keeps the name and signs it into the cert it issues at the claim, as **Naming a machine**
+below; renaming a claimed board reaches the roster the usual way), then lists the networks
+the board sees, sends the password, and asks for the claim link once the board is online. From
+there it is the claim above, unchanged: the link carries the endpoint ticket and the single-use
+secret, and step 4 still decides who owns the machine. The Bluetooth exchange is X25519 then
+AES-128-GCM, which keeps the Wi-Fi password and the secret from a listener, but it is not
+authenticated, because there is nothing to compare a code on. Someone in radio range while a board
+is in setup could stand in the middle and claim it first; the owner would then see the claim
+refused (a claimed board answers nobody else), and releasing the machine at the machine starts
+over. A claimed board never hands out a link. Setup closes once the board is claimed, after
+15 minutes, or when the phone finishes, and the board then tears its Bluetooth stack down for good.
+
+iOS does not use AccessorySetupKit for this. Declaring `NSAccessorySetupKitSupports` Bluetooth
+puts the whole app's CoreBluetooth behind the accessory picker, peripheral role included, which
+would end Bump's advertising (Apple developer forums 797137, 770082, 769613; WWDC24 10203).
+
 **Releasing a machine is done at the machine.** Two ordinary events need it: the owner's phone is
 gone (§10), or someone wants to hand the machine to another owner. The daemon has
 `trail-stash release` (run with the repeater stopped: it removes `roster.bin`, and the next start
 releases everything it carried and prints a new claim link); the Windows app has RELEASE THIS
 REPEATER on its running page, and the Linux repeater `streetcryptid-repeater release`, which send
-the host's `release` command and show the new code at once. Either keeps the machine's identity. The roster's owner, if there still is one,
-sees the machine stop answering and can remove it. A machine the owner removed releases itself the
+the host's `release` command and show the new code at once; an ESP32 board resets when its setup
+button is held for 5 s (or `reset` on its console), forgetting its Wi-Fi and name too. Each keeps
+the machine's identity, and that is how the release reaches everyone else: when the owner's phone
+next dials the machine (a delivery, a roster fetch, the repeater settings' name refresh) and it
+answers as belonging to nobody (`NotClaimed`, or `BadClaimSecret` to the zero-secret repeat
+claim), the phone signs a `RemoveRepeater` for it (`repeater::forget_reset` in the app's core),
+which reaches the roster's other machines and friends' cards like any removal. Only the machine
+can say that about itself, since the QUIC handshake authenticates who answered, and a machine
+whose listing changed since the dial (claimed again meanwhile) is kept. Claiming it back after
+that is an ordinary claim; its `AddRepeater` comes after the removal and lists it again. A machine the owner removed releases itself the
 moment the removal reaches it (§6.2), so it needs no trip to the machine either way.
 
 **Naming a machine.** The person at the machine can name it ("Living room PC"): the Windows app's
@@ -675,6 +705,15 @@ on.
     `repeaters.enrolled` / `repeaters.carriers` / `repeaters.last_contact_age_ms` on
     `device.health`. The last is per process: any answered repeater call or `peer.contact` with
     one stamps it, and it is absent after a relaunch until a repeater answers.
+  - In the app, for the person: each repeater's row in Settings → Repeaters (and each machine on
+    Your repeaters, and the official repeater) says how it has done for this phone over the last
+    seven days: `answered N of M`, `K fixes delivered`, `heard from … ago`, amber when it mostly
+    did not answer or has been quiet for a day. The core keeps it in `state_dir/carrier_stats.bin`
+    (`carrier_stats.rs`, read by `repeater_liveness`), counted at the same points as the spans
+    above: a push row for a carrier that was waited for (`unwaited` says nothing and is not
+    counted) and every repeater call are attempts, answered when it finished or replied; a
+    replica delivery from one counts one fix per author it handed over. It survives restarts,
+    unlike `last_contact_age_ms`.
   - Daemon: `repeater.request` (with `request` and `outcome`), `repeater.restore`,
     `repeater.peer_sync` and `repeater.release`.
 - **Addresses.** Only the claim link carries a repeater's ticket, and it goes through
@@ -708,13 +747,18 @@ but it answers to an owner and keeps what it carries until they release it. So t
 app carries a deliberate **carve-out** for it:
 
 - **Identification** is by configuration, as now: the stash is the endpoint in
-  `EXPO_PUBLIC_TRAIL_STASH_TICKET`, first in the delivery list when opted into
+  `EXPO_PUBLIC_TRAIL_STASH_TICKET`, first in the delivery list whenever it is read from
   (`DeliveryConfig`). It is never looked for in a roster and never appears on a card.
-- **Settings → Repeaters** shows it first, as "streetCryptid stash · hosted, owned by nobody ·
-  keeps only your latest sealed fix, for at most 48 hours, in memory", with a carry switch that
-  _is_ the delivery mode, so this page and Settings → Delivery are one setting (built,
-  `stash-card.tsx`). The 48 hours is `STASH_RETENTION_MS`, which must match the deployed
-  `retentionHours`; it said 30 minutes until this change.
+- **Settings → Repeaters** shows it first, as the "Official repeater", with two switches, because
+  sending and receiving are separate there (`core/official-repeater.ts`): **carry my location**
+  and **get friends' locations**. Carrying implies reading; turning carrying off leaves reading on.
+  Read-only is `DeliveryConfig::stash_receive_only`: the drain neither pushes nor uploads to it,
+  a pull withholds our own namespace from it, and it is granted friends' namespaces only. It still
+  sees this phone's endpoint id and which friends it reads, and a friend who carries on it may
+  register our namespace there from their side. There is no Settings → Delivery page and no
+  onboarding step any more; a new install carries. The 48 hours is
+  `OFFICIAL_REPEATER_RETENTION_MS`, which must match the deployed `retentionHours`; it said 30
+  minutes until this change.
 - **Telemetry** keeps `contact.role = stash` and `fix.source = stash`, checked before repeaters.
 - **Isolation** still counts only the stash's silence (§5).
 

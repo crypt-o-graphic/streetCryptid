@@ -9,9 +9,11 @@ website/
 ├─ site/                  everything served, at the path it is served at
 │  ├─ .well-known/        apple-app-site-association, assetlinks.json
 │  ├─ pair/               invite fallback
-│  └─ repeater/           claim fallback + setup guide (Windows, Linux, macOS), install.ps1
+│  └─ repeater/           claim fallback + setup guide (Windows, Linux, macOS, Docker, ESP32),
+│                         install.ps1, and esp32/: the browser flasher (ESP Web Tools, vendored)
 ├─ Caddyfile              headers, rewrites, error page
 ├─ Dockerfile             caddy + Caddyfile + site/, validated at build
+├─ fetch-esp32-firmware.sh  the newest ESP32 release into site/, for the flasher (at deploy)
 ├─ charts/streetcrypt-id/ Deployment, Service, PodDisruptionBudget
 └─ test/                  site.test.ts (static), smoke.sh (a running image)
 ```

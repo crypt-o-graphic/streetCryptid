@@ -1,10 +1,11 @@
 import { reportStorageDegraded } from './storage-health';
 import {
-  deliveryModeFromLegacyStashOptIn,
-  DEFAULT_DELIVERY_MODE,
-  parseDeliveryMode,
-  type DeliveryMode,
-} from '../core/delivery-mode';
+  DEFAULT_OFFICIAL_REPEATER_USE,
+  officialRepeaterUseFromLegacyOptIn,
+  parseOfficialRepeaterUse,
+  storedOfficialRepeaterUse,
+  type OfficialRepeaterUse,
+} from '../core/official-repeater';
 import { PERMISSION_STEPS, type PermissionStepId } from '../core/permission-steps';
 import type { PoolState } from '../core/pool';
 import type { FixTransport, RatchetActivity } from '../core/types';
@@ -422,38 +423,54 @@ export async function saveStashOptIn(kv: PersistentKV, optedIn: boolean): Promis
   await kv.set(STASH_OPTIN_KEY, optedIn ? '1' : '0');
 }
 
+/** Still the old delivery picker's key, so a rolled-back build finds the same choice. */
 const DELIVERY_MODE_KEY = 'sc.social.deliveryMode';
 
 /**
- * Which route sealed envelopes are allowed to take off this phone.
+ * How this phone uses the official repeater (see `core/official-repeater.ts`).
  *
- * Falls back to the legacy `stashOptIn` boolean when no mode has been written yet, so an
- * install that had offline delivery switched on comes back as `stash` rather than being
- * quietly demoted to `direct` on the update that introduced the picker. The old key is left
- * in place: rolling back to a build that only understands the boolean must still find it.
+ * Falls back to the legacy `stashOptIn` boolean when nothing has been written under the newer
+ * key, so an install that had offline delivery on comes back carrying rather than quietly demoted.
+ * The old key is left in place: a build that only understands the boolean must still find it.
  */
-export async function loadDeliveryMode(
+export async function loadOfficialRepeaterUse(
   kv: PersistentKV,
-  whenUnset: DeliveryMode = DEFAULT_DELIVERY_MODE
-): Promise<DeliveryMode> {
+  whenUnset: OfficialRepeaterUse = DEFAULT_OFFICIAL_REPEATER_USE
+): Promise<OfficialRepeaterUse> {
   const raw = await kv.get(DELIVERY_MODE_KEY);
-  if (raw !== null && raw !== undefined) return parseDeliveryMode(raw);
+  if (raw !== null && raw !== undefined) return parseOfficialRepeaterUse(raw);
   const legacy = await kv.get(STASH_OPTIN_KEY);
   if (legacy !== null && legacy !== undefined)
-    return deliveryModeFromLegacyStashOptIn(legacy === '1');
+    return officialRepeaterUseFromLegacyOptIn(legacy === '1');
   return whenUnset;
 }
 
 /**
- * Persist the delivery choice, mirroring it back onto the legacy boolean.
- *
- * The mirror is not redundancy for its own sake — `loadStashOptIn` is still what a rolled-back
- * build reads, and leaving it stale would silently keep uploading to a stash the user had just
- * switched away from.
+ * Persist the choice, mirroring it onto the legacy boolean: `loadStashOptIn` is what a rolled-back
+ * build reads, and leaving it stale would keep uploading to a repeater the user had just stopped
+ * carrying on. Only `carry` sets it — a reading phone sends nothing.
  */
-export async function saveDeliveryMode(kv: PersistentKV, mode: DeliveryMode): Promise<void> {
-  await kv.set(DELIVERY_MODE_KEY, mode);
-  await saveStashOptIn(kv, mode === 'stash');
+export async function saveOfficialRepeaterUse(
+  kv: PersistentKV,
+  use: OfficialRepeaterUse
+): Promise<void> {
+  await kv.set(DELIVERY_MODE_KEY, storedOfficialRepeaterUse(use));
+  await saveStashOptIn(kv, use === 'carry');
+}
+
+/**
+ * Record a fresh install's default, once: a choice already stored (by a replay, or by a build
+ * this one upgraded) is left as it is. Onboarding no longer asks; Settings → Repeaters changes it.
+ */
+export async function seedOfficialRepeaterUse(
+  kv: PersistentKV,
+  use: OfficialRepeaterUse
+): Promise<void> {
+  const stored = await kv.get(DELIVERY_MODE_KEY);
+  const legacy = await kv.get(STASH_OPTIN_KEY);
+  if (stored !== null && stored !== undefined) return;
+  if (legacy !== null && legacy !== undefined) return;
+  await saveOfficialRepeaterUse(kv, use);
 }
 
 const LOCATION_DISCLOSURE_KEY = 'sc.social.locationDisclosureAck';

@@ -21,26 +21,18 @@ const ONBOARDING: CopySchema = {
   splash: { required: ['start', 'rail-start'], optional: ['heading', 'body'] },
   profile: { required: ['title'], optional: ['intro'] },
   privacy: {
-    required: ['title', 'back', 'back-label', 'continue', 'continue-label', 'rail-continue'],
-    optional: ['lede', 'letter', 'caveat', 'next', 'signoff'],
-  },
-  delivery: {
     required: [
       'title',
-      'loading',
-      'load-error',
-      'retry',
-      'save-error',
       'back',
       'back-label',
       'continue',
-      'saving',
       'continue-label',
       'rail-continue',
+      'saving',
+      'save-error',
     ],
+    optional: ['lede', 'letter', 'caveat', 'next', 'signoff'],
   },
-  'delivery-mutual': { required: ['title', 'segment'], optional: ['heading', 'body'] },
-  'delivery-stash': { required: ['title', 'segment'], optional: ['heading', 'body'] },
 };
 
 export const COPY_FILES: readonly CopyFile[] = [

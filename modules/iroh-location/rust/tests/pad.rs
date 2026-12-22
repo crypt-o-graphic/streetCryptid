@@ -28,6 +28,7 @@ fn encoded_stamped(ts: u64, state: Option<u8>, published_delta_s: Option<u32>) -
         ts,
         state,
         published_delta_s,
+        limits: None,
     };
     postcard::to_allocvec(&fix).unwrap()
 }
@@ -40,23 +41,32 @@ fn the_size_class_actually_fits_a_real_fix() {
     //
     // 38 -> 40 on 2026-09-05, when `state` and `published_delta_s` were appended: two absent
     // `Option`s cost one `0x00` each. That is the unstamped shape — a capture, or a sender that
-    // predates the fields.
+    // predates the fields. 40 -> 41 on 2026-11-29, when `limits` was appended.
     let now = encoded(1_786_000_000_000);
-    assert_eq!(now.len(), 40, "a present-day fix");
+    assert_eq!(now.len(), 41, "a present-day fix");
     assert_eq!(
         encoded(4_102_444_800_000).len(),
-        40,
-        "still 40 in the year 2100"
+        41,
+        "still 41 in the year 2100"
     );
 
     // What actually goes on the wire. `published_delta_s` is a varint of seconds, so the cost
     // grows with how long a parked phone has been republishing one position: a day is 3 bytes.
     let stamped = encoded_stamped(1_786_000_000_000, Some(2), Some(86_400));
-    assert_eq!(stamped.len(), 44, "a parked envelope stamped a day out");
+    assert_eq!(stamped.len(), 45, "a parked envelope stamped a day out");
 
     // The absolute bound: varints at their maximum, which no real fix reaches.
-    let worst = encoded_stamped(u64::MAX, Some(u8::MAX), Some(u32::MAX));
-    assert_eq!(worst.len(), 50);
+    let worst = postcard::to_allocvec(&LocationFix {
+        limits: Some(u8::MAX),
+        ..postcard::from_bytes::<LocationFix>(&encoded_stamped(
+            u64::MAX,
+            Some(u8::MAX),
+            Some(u32::MAX),
+        ))
+        .unwrap()
+    })
+    .unwrap();
+    assert_eq!(worst.len(), 52);
     assert!(
         worst.len() <= MAX_PAYLOAD,
         "the worst-case fix ({}) must fit the class ({MAX_PAYLOAD})",

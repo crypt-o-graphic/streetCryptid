@@ -28,6 +28,7 @@ fn fix(ts: u64, accuracy_m: f64) -> LocationFix {
         ts,
         state: None,
         published_delta_s: None,
+        limits: None,
     }
 }
 
@@ -146,6 +147,8 @@ struct FakeSink {
     /// so they are worth asserting directly rather than inferring from a position that, by
     /// construction, does not change.
     stamps: Mutex<Vec<(Option<u8>, Option<u32>)>>,
+    /// The `limits` bits of everything sent, in order.
+    limits: Mutex<Vec<Option<u8>>>,
     /// The watcher lane, kept apart so a test can assert one without the other.
     nulls: Mutex<Vec<(u64, u64, Vec<String>)>>,
     /// Start failing once this many envelopes have gone out — a wake that loses the network.
@@ -175,6 +178,8 @@ struct FakeSink {
     wall: Arc<AtomicU64>,
     /// Wall time each send takes — a process suspended mid-send and resumed at the next wake.
     stall_ms: Mutex<u64>,
+    /// `ts` of every fix handed to `visited`: the device's own exploration record.
+    visited: Mutex<Vec<u64>>,
 }
 
 /// The wall clock the engine stamps seals from. Stands still unless a test moves it, so every
@@ -227,6 +232,7 @@ impl PublishSink for FakeSink {
             .lock()
             .unwrap()
             .push((fix.state, fix.published_delta_s));
+        self.limits.lock().unwrap().push(fix.limits);
         Ok(sealed)
     }
 
@@ -250,6 +256,10 @@ impl PublishSink for FakeSink {
             in_progress: *self.recovering.lock().unwrap(),
             restored: 0,
         }
+    }
+
+    async fn visited(&self, fix: &LocationFix) {
+        self.visited.lock().unwrap().push(fix.ts);
     }
 
     async fn flush(&self) -> Result<FlushOutcome, PublishError> {
@@ -310,6 +320,7 @@ impl Harness {
             quality: FixQualityConfig::default(),
             lock: &self.lock,
             clock: &self.clock,
+            app_limits: 0,
         }
     }
 }
@@ -360,6 +371,48 @@ async fn extra_fixes_inside_one_slot_are_absorbed() {
 
     assert_eq!(out.enqueued, 0);
     assert_eq!(h.sink.sent.lock().unwrap().len(), 1);
+}
+
+#[tokio::test]
+async fn every_accepted_fix_is_visited_not_only_the_published_ones() {
+    // A slot publishes one fix; the exploration map needs the ones it absorbed too. On 2026-12-04
+    // a walk with the app closed lit one hex per five minutes because only publishes reached it.
+    let h = Harness::new();
+    let base = INTERVAL * 10;
+    let engine = h.engine();
+    for i in 0..4 {
+        let t = base + i * 20_000;
+        engine
+            .ingest(fix(t, 20.0), healthy_battery(), INTERVAL, t)
+            .await
+            .unwrap();
+    }
+    let refused = base + 90_000;
+    engine
+        .ingest(fix(refused, 5_000.0), healthy_battery(), INTERVAL, refused)
+        .await
+        .unwrap();
+    let flat = BatteryState {
+        level: 0.02,
+        charging: false,
+        low_power: true,
+    };
+    let suspended = base + 100_000;
+    engine
+        .ingest(fix(suspended, 20.0), flat, INTERVAL, suspended)
+        .await
+        .unwrap();
+
+    assert_eq!(
+        h.sink.sent.lock().unwrap().len(),
+        1,
+        "one slot, one publish"
+    );
+    assert_eq!(
+        *h.sink.visited.lock().unwrap(),
+        vec![base, base + 20_000, base + 40_000, base + 60_000, suspended],
+        "every accepted fix, the battery-suspended one included; never the refused one"
+    );
 }
 
 #[tokio::test]
@@ -2445,4 +2498,90 @@ async fn an_unclaimed_ingest_is_a_plain_ingest() {
         .unwrap();
 
     assert_eq!(out.enqueued, 0, "a fix at the stop is not news");
+}
+
+// ── Limits: what the sender knows is wrong on its side ──────────────────────────────────────────
+
+fn battery_at(level: f64, charging: bool) -> BatteryState {
+    BatteryState {
+        level,
+        charging,
+        low_power: false,
+    }
+}
+
+/// A healthy phone with nothing set says nothing: `None`, not `Some(0)`, so the envelope is
+/// byte-identical to one from a build that predates the field.
+#[tokio::test]
+async fn a_phone_with_no_limits_stamps_none() {
+    let h = Harness::new();
+    let now = INTERVAL * 10;
+    h.engine()
+        .ingest(fix(now, 20.0), healthy_battery(), INTERVAL, now)
+        .await
+        .unwrap();
+    assert_eq!(*h.sink.limits.lock().unwrap(), vec![None]);
+}
+
+/// The app's permission read rides on every envelope, heartbeats and introductions included,
+/// because the last envelope before a "While Using" phone goes quiet is whichever one it was.
+#[tokio::test]
+async fn the_app_limits_ride_on_every_envelope() {
+    let h = Harness::new();
+    let engine = DrainEngine {
+        app_limits: iroh_location::LIMIT_FOREGROUND_ONLY,
+        ..h.engine()
+    };
+    let now = INTERVAL * 10;
+    engine
+        .ingest(fix(now, 20.0), healthy_battery(), INTERVAL, now)
+        .await
+        .unwrap();
+    engine
+        .heartbeat(Motion::Unknown, healthy_battery(), INTERVAL, now + INTERVAL)
+        .await
+        .unwrap();
+    engine
+        .publish_introduction(now + INTERVAL + 1)
+        .await
+        .unwrap();
+    let want = Some(iroh_location::LIMIT_FOREGROUND_ONLY);
+    assert_eq!(*h.sink.limits.lock().unwrap(), vec![want, want, want]);
+}
+
+/// Low battery is the core's own reading, and only while not charging. Below the suspend level
+/// nothing goes out at all, which is why the warning has to start well above it.
+#[tokio::test]
+async fn a_low_battery_warns_before_the_hard_stop() {
+    let h = Harness::new();
+    let engine = h.engine();
+    let now = INTERVAL * 10;
+    engine
+        .ingest(fix(now, 20.0), battery_at(0.12, false), INTERVAL, now)
+        .await
+        .unwrap();
+    engine
+        .heartbeat(
+            Motion::Unknown,
+            battery_at(0.12, true),
+            INTERVAL,
+            now + INTERVAL,
+        )
+        .await
+        .unwrap();
+    let suspended = engine
+        .heartbeat(
+            Motion::Unknown,
+            battery_at(0.03, false),
+            INTERVAL,
+            now + 2 * INTERVAL,
+        )
+        .await
+        .unwrap();
+    assert!(suspended.suspended);
+    assert_eq!(
+        *h.sink.limits.lock().unwrap(),
+        vec![Some(iroh_location::LIMIT_LOW_BATTERY), None],
+        "warned while low, cleared on the charger, and nothing sealed below the suspend level"
+    );
 }

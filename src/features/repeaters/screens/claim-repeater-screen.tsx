@@ -1,11 +1,20 @@
 import * as Clipboard from 'expo-clipboard';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useState } from 'react';
-import { StyleSheet, Text, TextInput, useWindowDimensions, View } from 'react-native';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  Keyboard,
+  Pressable,
+  StyleSheet,
+  Text,
+  TextInput,
+  useWindowDimensions,
+  View,
+} from 'react-native';
 import Animated, { FadeIn, FadeOut, useReducedMotion } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
+import { KeyboardLiftView } from '@/components/keyboard-lift-view';
 import { Spacing } from '@/constants/theme';
 import { successHaptic, warningHaptic } from '@/features/haptics/haptics';
 import { PairingSignalField } from '@/features/social/components/pairing-signal-field';
@@ -21,8 +30,10 @@ import {
   ToggleRow,
   useRepeaterChrome,
 } from '../components/repeater-chrome';
+import { claimUntilAnswered } from '../core/board-setup';
 import { checkClaimLink, claimLinkMachineId, shortId } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
+import { getBoardSetupClient } from '../net/board-setup-client';
 
 /** Where someone without a repeater yet learns to run one. The claim page itself, by design. */
 export const REPEATER_SETUP_URL = 'https://streetcrypt.id/repeater';
@@ -53,6 +64,11 @@ export type ClaimStep =
  * carries your own location. REACHING is the claim in flight, bounded at 20 s by the protocol, so
  * there is nothing to cancel. The core refuses any cert that does not name this phone and the
  * machine that answered, which is what CLAIMED means by "cert checked".
+ *
+ * From Bluetooth setup (`?auto=1`, setup-board-screen.tsx) there is no SCANNED: setting a board up
+ * is asking to own it, so the claim starts at once with the defaults (invite-only, carrying you),
+ * both of which Settings → Repeaters can change later. A board that has only just come online can
+ * take a few seconds to answer, so that claim tries again for a minute before it gives up.
  */
 export default function ClaimRepeaterScreen() {
   const { chrome } = useRepeaterChrome();
@@ -61,12 +77,17 @@ export default function ClaimRepeaterScreen() {
   const reducedMotion = useReducedMotion();
   const router = useRouter();
   const repeaters = useRepeaters();
-  const params = useLocalSearchParams<{ claim?: string }>();
+  // A board with no Wi-Fi yet is set up over Bluetooth instead (setup-board-screen.tsx).
+  const bluetoothSetup = useMemo(() => getBoardSetupClient() !== null, []);
+  const params = useLocalSearchParams<{ claim?: string; auto?: string }>();
   const scanned = typeof params.claim === 'string' ? checkClaimLink(params.claim) : null;
+  const autoLink = params.auto === '1' && scanned?.ok ? scanned.link : null;
   const [state, setState] = useState<ClaimStep>(() =>
-    scanned?.ok
-      ? { step: 'scanned', link: scanned.link }
-      : { step: 'add', error: scanned && !scanned.ok ? scanned.reason : null }
+    autoLink
+      ? { step: 'reaching', link: autoLink }
+      : scanned?.ok
+        ? { step: 'scanned', link: scanned.link }
+        : { step: 'add', error: scanned && !scanned.ok ? scanned.reason : null }
   );
   // A second scan while the screen is open replaces what the first one filled in.
   const [seenClaim, setSeenClaim] = useState(params.claim);
@@ -79,6 +100,7 @@ export default function ClaimRepeaterScreen() {
   const [carry, setCarry] = useState(true);
   // Unknown until the rosters are read; a later machine takes the roster's policy as it is.
   const firstRepeater = repeaters.status === 'ready' && repeaters.sections.mine === null;
+  const panelMargin = Math.max(insets.bottom, Spacing.two);
 
   const machine = 'link' in state ? claimLinkMachineId(state.link) : null;
   const machineShort = machine ? shortId(machine) : null;
@@ -94,6 +116,7 @@ export default function ClaimRepeaterScreen() {
   }
 
   function takeLink(text: string) {
+    Keyboard.dismiss();
     const check = checkClaimLink(text);
     if (!check.ok) {
       setState({ step: 'add', error: check.reason });
@@ -106,15 +129,36 @@ export default function ClaimRepeaterScreen() {
   async function pasteLink() {
     const clip = await Clipboard.getStringAsync().catch(() => '');
     if (!clip.trim()) {
-      setState({ step: 'add', error: 'Nothing to paste. Copy the link the repeater printed.' });
+      setState({ step: 'add', error: 'Nothing to paste. Copy the link the repeater gave you.' });
       return;
     }
     takeLink(clip.trim());
   }
 
-  async function claim(link: string) {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  // Straight from setup: claim now, once.
+  const autoClaimed = useRef(false);
+  useEffect(() => {
+    if (!autoLink || autoClaimed.current) return;
+    autoClaimed.current = true;
+    void claim(autoLink, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per screen, on arrival
+  }, [autoLink]);
+
+  async function claim(link: string, retry = false) {
     setState({ step: 'reaching', link });
-    const failure = await repeaters.claim(link, firstRepeater && open, carry);
+    const attempt = () => repeaters.claim(link, firstRepeater && open, carry);
+    const failure = retry
+      ? await claimUntilAnswered(attempt, { cancelled: () => !alive.current })
+      : await attempt();
+    if (!alive.current) return;
     if (failure) {
       void warningHaptic();
       setState({ step: 'refused', link, reason: failure });
@@ -142,10 +186,9 @@ export default function ClaimRepeaterScreen() {
           detail={
             unsupported
               ? 'Repeaters need the installed app, on a build that has them.'
-              : (state.error ??
-                'Point your phone’s camera at the code on the repeater’s screen, or paste the link it printed.')
+              : (state.error ?? 'Scan the QR code on the repeater, or paste the link it gave you.')
           }
-          marginBottom={Math.max(insets.bottom, Spacing.two)}
+          marginBottom={panelMargin}
         >
           {unsupported ? null : (
             <>
@@ -158,6 +201,7 @@ export default function ClaimRepeaterScreen() {
                   onSubmitEditing={() => takeLink(input)}
                   placeholder="Claim link"
                   placeholderTextColor={chrome.steel}
+                  returnKeyType="go"
                   selectionColor={chrome.green}
                   style={[
                     styles.input,
@@ -178,6 +222,17 @@ export default function ClaimRepeaterScreen() {
                   <Text style={[styles.inlineLabel, { color: chrome.green }]}>USE</Text>
                 </PressableAction>
               </View>
+              {bluetoothSetup ? (
+                <PanelActions>
+                  <PanelButton
+                    chrome={chrome}
+                    kind="outline"
+                    label="NEW BOARD OVER BLUETOOTH"
+                    accessibilityLabel="Set up a new repeater board over Bluetooth"
+                    onPress={() => router.push('/settings/repeaters/setup' as Href)}
+                  />
+                </PanelActions>
+              ) : null}
               <PanelActions>
                 <PanelButton
                   chrome={chrome}
@@ -218,7 +273,7 @@ export default function ClaimRepeaterScreen() {
               : 'Check that this is the link on the repeater in front of you.'
           }
           onClose={() => setState({ step: 'add', error: null })}
-          marginBottom={Math.max(insets.bottom, Spacing.two)}
+          marginBottom={panelMargin}
         >
           <PanelRow>
             {firstRepeater ? (
@@ -227,8 +282,8 @@ export default function ClaimRepeaterScreen() {
                 title="Open to anyone"
                 text={
                   open
-                    ? 'Anyone who learns of it may ask it to carry their location.'
-                    : 'Only people you invite may ask it to carry their location.'
+                    ? 'All your friends and their friends can choose to use it.'
+                    : 'Only people you invite can use it.'
                 }
                 value={open}
                 onChange={setOpen}
@@ -285,7 +340,7 @@ export default function ClaimRepeaterScreen() {
           detail={
             refused ? state.reason : 'It has to be running and online. This takes up to 20 seconds.'
           }
-          marginBottom={Math.max(insets.bottom, Spacing.two)}
+          marginBottom={panelMargin}
         >
           {refused ? (
             <PanelActions>
@@ -324,14 +379,12 @@ export default function ClaimRepeaterScreen() {
           detail={[
             state.firstRepeater
               ? state.open
-                ? 'Open to anyone'
-                : 'Invite only'
-              : 'Joined your roster',
-            state.carry ? 'carries your location' : 'not carrying you',
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-          marginBottom={Math.max(insets.bottom, Spacing.two)}
+                ? 'Your friends and their friends can use it.'
+                : 'Only people you invite can use it.'
+              : 'Added to your repeaters.',
+            state.carry ? 'It’s carrying your location.' : 'It isn’t carrying your location.',
+          ].join(' ')}
+          marginBottom={panelMargin}
         >
           <PanelActions>
             <PanelButton
@@ -364,23 +417,29 @@ export default function ClaimRepeaterScreen() {
         onBack={back}
         paddingTop={Math.max(insets.top, Spacing.three)}
       />
-      <View style={styles.stage}>
-        <Animated.View
-          key={state.step}
-          entering={reducedMotion ? undefined : FadeIn.duration(260)}
-          exiting={reducedMotion ? undefined : FadeOut.duration(160)}
-          style={styles.centred}
-        >
-          {stage}
-        </Animated.View>
+      {/* As on the pairing screen: only the panel rides up with the keyboard, and a tap on the
+          stage puts the keyboard away. */}
+      <View style={styles.body}>
+        <Pressable accessible={false} onPress={Keyboard.dismiss} style={styles.stage}>
+          <Animated.View
+            key={state.step}
+            entering={reducedMotion ? undefined : FadeIn.duration(260)}
+            exiting={reducedMotion ? undefined : FadeOut.duration(160)}
+            style={styles.centred}
+          >
+            {stage}
+          </Animated.View>
+        </Pressable>
+        {/* The keyboard covers the home indicator, so its inset is not owed while it is up. */}
+        <KeyboardLiftView coverableBottom={panelMargin - Spacing.two}>{panel}</KeyboardLiftView>
       </View>
-      {panel}
     </View>
   );
 }
 
 const styles = StyleSheet.create({
   screen: { flex: 1 },
+  body: { flex: 1 },
   stage: {
     alignItems: 'center',
     flex: 1,

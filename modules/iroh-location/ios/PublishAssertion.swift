@@ -59,6 +59,8 @@ final class PublishAssertion: @unchecked Sendable {
     case movingFence = "moving_fence"
     case departure
     case visit
+    /// The earlier positions of a delivery batch, recorded as exploration hexes only.
+    case batch
   }
 
   /// What the expiration handler knew, for the span it emits.

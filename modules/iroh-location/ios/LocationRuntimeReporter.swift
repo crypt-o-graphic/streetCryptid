@@ -181,6 +181,8 @@ final class LocationRuntimeReporter {
     // (`net_health.rs`). Rust reads the node with `try_lock`, so this never waits on it. No
     // platform network context yet: that half is Android's.
     recordNetworkHealth(trigger: "pulse", context: nil)
+    // The footprint jetsam judges the process by, on the same clock (`process_memory.rs`).
+    ProcessFootprintSampler.sample(trigger: "pulse")
   }
 
   /// Caller holds `lock`.

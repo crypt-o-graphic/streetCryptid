@@ -26,6 +26,7 @@ import uniffi.iroh_location.BatteryState
 import uniffi.iroh_location.BleCapabilities
 import uniffi.iroh_location.BlePeer
 import uniffi.iroh_location.BumpResolution
+import uniffi.iroh_location.DataMode
 import uniffi.iroh_location.DeliveryConfig
 import uniffi.iroh_location.RatchetEvent
 import uniffi.iroh_location.RecipientKey
@@ -90,6 +91,7 @@ private fun fixToMap(fix: LocationFix): Map<String, Any> = buildMap {
   put("ts", fix.ts.toLong())
   fix.state?.let { put("state", it.toInt()) }
   fix.publishedDeltaS?.let { put("publishedDeltaS", it.toLong()) }
+  fix.limits?.let { put("limits", it.toInt()) }
 }
 
 // ── JS-facing conversions: byte arrays → lowercase hex, U64 → JS number ──────────────────────
@@ -318,6 +320,10 @@ class IrohLocationModule : Module() {
    * restart or replacement builds a new `LocationNode` that knows no listener. Guarded by `nodeLock`.
    */
   private var replicaBridge: ReplicaBridge? = null
+
+  /** Setting a repeater board up over Bluetooth (RepeaterSetup.kt); needs no node. */
+  private val repeaterSetup =
+    RepeaterSetup({ appContext.reactContext?.applicationContext }, { appContext.currentActivity })
   private var multicastLock: WifiManager.MulticastLock? = null
   private var secretsStore: KeystoreDeviceSecrets? = null
 
@@ -500,6 +506,10 @@ class IrohLocationModule : Module() {
    */
   private inner class ReplicaBridge : ReplicaListener {
     override fun onFriendEntries(authors: List<ByteArray>) {
+      // Off screen the app has nothing to draw, and each event woke the JS thread to decrypt and
+      // re-render a map nobody was looking at. Coming back to the foreground re-reads the whole
+      // replica (`syncTrail`), so a dropped notification costs nothing.
+      if (!NativeBackgroundRuntime.appInForeground()) return
       sendEvent("onReplicaChanged", mapOf("authors" to authors.map { it.toHex() }))
     }
   }
@@ -526,6 +536,7 @@ class IrohLocationModule : Module() {
     // `WeakReference` only covers a module that has also been collected.
     OnDestroy {
       if (sink?.get() === this@IrohLocationModule) sink = null
+      repeaterSetup.close()
       // A module torn down without its JS calling `shutdown` (a reload, a crashed context) would
       // otherwise hold its leases for the life of the process: the node would never be shut down
       // and, worse, never have this module's listeners detached. Return them, off this thread.
@@ -696,6 +707,37 @@ class IrohLocationModule : Module() {
     /// denial costs visibility rather than function.
     AsyncFunction("ensureNotificationPermission") Coroutine { -> ensurePostNotifications() }
 
+    /// How much mobile data the node may spend reaching friends' phones directly: `saver`,
+    /// `balanced` or `realtime` (`dial_gate`). The node remembers it for every later start, the
+    /// foreground service's included.
+    AsyncFunction("setDataMode") Coroutine { mode: String ->
+      val parsed =
+        when (mode) {
+          "saver" -> DataMode.SAVER
+          "realtime" -> DataMode.REALTIME
+          else -> DataMode.BALANCED
+        }
+      requireNode().setDataMode(parsed)
+      Unit
+    }
+
+    /**
+     * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
+     * approximate). Stamped onto every envelope from now on and remembered for every later start.
+     */
+    AsyncFunction("setSharingLimits") Coroutine { bits: Int ->
+      requireNode().setSharingLimits(bits.coerceIn(0, 255).toUByte())
+      Unit
+    }
+
+    Function("dataMode") {
+      when (requireNode().dataMode()) {
+        DataMode.SAVER -> "saver"
+        DataMode.BALANCED -> "balanced"
+        DataMode.REALTIME -> "realtime"
+      }
+    }
+
     /// Remember the transport settings, so the background service can `start` without JS.
     AsyncFunction("setTransportConfig") Coroutine
       { relayUrls: List<String>,
@@ -816,6 +858,16 @@ class IrohLocationModule : Module() {
       ServiceRecovery.requestBatteryOptimizationExemption(context)
     }
 
+    /// Whether Google Play services' activity recognition can run here: the physical-activity
+    /// permission step is shown only when it can.
+    Function("motionActivityAvailable") {
+      val context = appContext.reactContext?.applicationContext ?: return@Function false
+      PlayServices.available(context)
+    }
+
+    /// The physical-activity permission was answered; let a running service act on it now.
+    Function("refreshMotionActivity") { BackgroundLocationService.refreshMotionActivity() }
+
     Function("stopNativeBackground") {
       sink = null
       BackgroundLocationService.stop(
@@ -885,9 +937,13 @@ class IrohLocationModule : Module() {
     /// Record where a drained envelope must be SENT to leave the device. The companion to
     /// `setSharingRecipients`: that one says who to seal for, this one says who to hand the sealed
     /// bytes to. Without it the drain publishes into a local replica nothing reconciles with.
+    /// `stashReceiveOnly`: read friends from the official repeater without carrying our trail on it.
     AsyncFunction("setDeliveryConfig") Coroutine
-      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String? ->
-        requireNode().setDeliveryConfig(DeliveryConfig(peerTickets, stashBaseUrl, stashPsk))
+      { peerTickets: List<String>, stashBaseUrl: String?, stashPsk: String?, stashReceiveOnly: Boolean? ->
+        requireNode()
+          .setDeliveryConfig(
+            DeliveryConfig(peerTickets, stashBaseUrl, stashPsk, stashReceiveOnly ?: false)
+          )
         Unit
       }
 
@@ -911,6 +967,11 @@ class IrohLocationModule : Module() {
           mapOf("seq" to it.seq.toDouble(), "fix" to fixToMap(it.fix))
         }
       }
+
+    // The first accepted fix in each exploration hex since the app last asked: the hexes a walk
+    // crossed between publishes. Local only. See `own_log.rs` ("Visited hexes").
+    AsyncFunction("takeOwnVisited") Coroutine
+      { -> requireNode().takeOwnVisited().map { fixToMap(it) } }
 
     AsyncFunction("outboxPending") Coroutine
       { -> requireNode().outboxPending().toDouble() }
@@ -1149,6 +1210,40 @@ class IrohLocationModule : Module() {
           "lastContactAgeMs" to h.lastContactAgeMs?.toLong(),
         )
       }
+
+    /// How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") Coroutine
+      { ->
+        val n = node ?: throw IllegalStateException("call createNode first")
+        n.repeaterLiveness().map { l ->
+          mapOf(
+            "repeaterId" to l.repeaterId,
+            "stash" to l.stash,
+            "attempts" to l.attempts.toLong(),
+            "answered" to l.answered.toLong(),
+            "fixesDelivered" to l.fixesDelivered.toLong(),
+            "entriesCarried" to l.entriesCarried.toLong(),
+            "lastContactAgeMs" to l.lastContactAgeMs?.toLong(),
+          )
+        }
+      }
+
+    // Setting a repeater board up over Bluetooth: the CompanionDeviceManager picker and one GATT
+    // conversation at a time (RepeaterSetup.kt). Rejections carry RepeaterSetup* codes.
+    AsyncFunction("repeaterSetupSupported") { -> repeaterSetup.supported() }
+    AsyncFunction("repeaterSetupPick") Coroutine { -> repeaterSetup.pick() }
+    AsyncFunction("repeaterSetupConnect") Coroutine
+      { accessoryId: String -> repeaterSetup.connect(accessoryId) }
+    AsyncFunction("repeaterSetupScan") Coroutine { -> repeaterSetup.scan() }
+    AsyncFunction("repeaterSetupJoin") Coroutine
+      { ssid: String, password: String -> repeaterSetup.join(ssid, password) }
+    AsyncFunction("repeaterSetupName") Coroutine { name: String? -> repeaterSetup.name(name) }
+    AsyncFunction("repeaterSetupClaim") Coroutine { -> repeaterSetup.claim() }
+    AsyncFunction("repeaterSetupEnd") Coroutine { forget: Boolean -> repeaterSetup.end(forget) }
+    // The picker's IntentSender answers through the activity.
+    OnActivityResult { _, payload ->
+      repeaterSetup.onActivityResult(payload.requestCode, payload.resultCode, payload.data)
+    }
 
     /// Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") Coroutine

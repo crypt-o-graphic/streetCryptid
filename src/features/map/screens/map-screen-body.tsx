@@ -1,4 +1,10 @@
-import { type Href, useFocusEffect, useLocalSearchParams, useRouter } from 'expo-router';
+import {
+  type Href,
+  useFocusEffect,
+  useIsFocused,
+  useLocalSearchParams,
+  useRouter,
+} from 'expo-router';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   BackHandler,
@@ -44,17 +50,21 @@ import {
 } from '@/features/map';
 import { resolveMapBackAction } from '@/features/map/core/back-action';
 import { islandLayout } from '@/features/map/core/island-layout';
+import { useMapReleased } from '@/features/map/perf/map-release';
 import { useSystemRail } from '@/hooks/use-system-rail';
 import { sampleTrailForMap } from '@/features/map/core/trail-sampling';
 import { friendPlaceName } from '@/features/map/core/readout';
 import { FriendDetailIsland } from '@/features/social/components/friend-detail-island';
 import {
   describePresence,
+  presenceWarning,
   isPresenceNearby,
   distanceBetweenFixes,
   isPresenceOnline,
   isPresenceStale,
 } from '@/features/social/core/presence';
+import { RepeatersIntroSheet } from '@/features/repeaters/components/repeaters-intro-sheet';
+import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
 import type { LocationFix } from '@/features/social/core/types';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
@@ -88,6 +98,8 @@ export default function MapScreenBody() {
   const theme = useMapTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
+  const repeatersIntro = useRepeatersIntro();
+  const focused = useIsFocused();
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
@@ -103,6 +115,7 @@ export default function MapScreenBody() {
     trail,
     friends,
     locationStatus,
+    catchingUp,
     snapshot,
     locateNow,
     toggleShare,
@@ -211,6 +224,7 @@ export default function MapScreenBody() {
         color: resolveSignalColor(presence.friend.color, theme.chrome.green),
         distanceM: presence.distanceM,
         status: describePresence(presence).toUpperCase(),
+        warning: presenceWarning(presence)?.label,
         online: isPresenceOnline(presence.state),
         nearby: isPresenceNearby(presence),
         locatable: presence.fix !== null,
@@ -232,6 +246,23 @@ export default function MapScreenBody() {
   const selfHistory = useMemo(() => trailLocations(sampleTrailForMap(trail)), [trail]);
   // Selecting a locator highlights it (and draws OUR trail when it is us).
   const rosterOpen = islandTab === 'friends';
+
+  // Anchored on a stored position, the first live fix may say the user has since
+  // travelled. Then fly there — a camera move, not a remount. (Derived during
+  // render, below, like `selfCenterSeen`.)
+  const [storedAnchor, setStoredAnchor] = useState<{
+    fix: LocationFix | null;
+    settled: boolean;
+  }>({ fix: null, settled: false });
+  // Someone who has taken hold of the map, or picked a friend, is not flown home from it.
+  const keepCamera = useCallback(
+    () => setStoredAnchor((current) => (current.settled ? current : { ...current, settled: true })),
+    []
+  );
+  const onMapInteraction = useCallback(() => {
+    closeLayers();
+    keepCamera();
+  }, [closeLayers, keepCamera]);
 
   const closeHistory = useCallback(() => {
     setSelection((current) => ({ ...current, selectedId: null }));
@@ -272,15 +303,6 @@ export default function MapScreenBody() {
     [toggleSelection]
   );
   const selectSelf = useCallback(() => toggleSelection(SELF_AUTHOR), [toggleSelection]);
-  // Ask where the user is as soon as the map exists, so their own marker and the opening camera
-  // stop waiting on the sharing pipeline too — `initialCenter` and `selfLocation` below are gated
-  // on `hasLiveSelfFix`, which nothing but a publish used to set. `prompt: false` keeps this
-  // silent when permission has not been granted yet: the OS dialog must never precede the in-app
-  // disclosure screen, and the locate button is the user-initiated path that may ask.
-  useEffect(() => {
-    void locateNow({ prompt: false });
-  }, [locateNow]);
-
   const [locating, setLocating] = useState(false);
   /**
    * Take the user to where they are. Always — this is a map control, not a sharing control.
@@ -294,25 +316,35 @@ export default function MapScreenBody() {
    * the OS and re-centres if the answer moved. From cold there is nothing to show first and the
    * read is the whole of it, which is what the spinner is for.
    */
-  const locateSelf = useCallback(() => {
-    closeLayers();
-    if (selfFix) {
-      setLocateTarget((current) => ({
-        requestId: (current?.requestId ?? 0) + 1,
-        location: { lat: selfFix.lat, lon: selfFix.lon },
-      }));
-    }
-    setLocating(true);
-    void locateNow()
-      .then((fix) => {
-        if (!fix) return;
+  const centreOnSelf = useCallback(
+    (ask: 'button' | 'quiet') => {
+      if (selfFix) {
         setLocateTarget((current) => ({
           requestId: (current?.requestId ?? 0) + 1,
-          location: { lat: fix.lat, lon: fix.lon },
+          location: { lat: selfFix.lat, lon: selfFix.lon },
         }));
-      })
-      .finally(() => setLocating(false));
-  }, [closeLayers, selfFix, locateNow]);
+      }
+      const button = ask === 'button';
+      if (button) setLocating(true);
+      // Only the locate button may raise the OS permission dialog; a tab tap reads silently.
+      void locateNow(button ? undefined : { prompt: false })
+        .then((fix) => {
+          if (!fix) return;
+          setLocateTarget((current) => ({
+            requestId: (current?.requestId ?? 0) + 1,
+            location: { lat: fix.lat, lon: fix.lon },
+          }));
+        })
+        .finally(() => {
+          if (button) setLocating(false);
+        });
+    },
+    [selfFix, locateNow]
+  );
+  const locateSelf = useCallback(() => {
+    closeLayers();
+    centreOnSelf('button');
+  }, [closeLayers, centreOnSelf]);
   // The island's segmented bar is the app's only navigation. Either tab also
   // dismisses whatever trace was drilled into, so the bar can never look dead —
   // and so tapping the tab you are already "on" is a way back out of a trace.
@@ -324,8 +356,10 @@ export default function MapScreenBody() {
       // Asking for a tab is asking to see it. Landing on `peek` rather than carrying the current
       // detent across is what keeps a tap from answering with the one-line collapsed panel.
       setDetent('peek');
+      // ME is about you: bring the camera home, including from a friend the map flew to.
+      if (tab === 'me') centreOnSelf('quiet');
     },
-    [closeHistory, closeLayers]
+    [centreOnSelf, closeHistory, closeLayers]
   );
   // Tapping a roster row is the same gesture as tapping the locator: fly there
   // and open the trace. The roster steps aside so the map it just moved is
@@ -334,6 +368,7 @@ export default function MapScreenBody() {
   const focusRosterFriend = useCallback(
     (friendId: string, openAt: DrawerDetent = 'peek') => {
       closeLayers();
+      keepCamera();
       setIslandTab('friends');
       setSelection((current) => ({ ...current, selectedId: friendId }));
       setDetent(openAt);
@@ -346,7 +381,7 @@ export default function MapScreenBody() {
         location: target.location,
       }));
     },
-    [closeLayers, mapFriends]
+    [closeLayers, keepCamera, mapFriends]
   );
 
   // The friend whose pane the drawer is showing. Selecting a locator on the map and tapping a
@@ -476,20 +511,28 @@ export default function MapScreenBody() {
     return () => clearTimeout(timer);
   }, []);
   const mapReady = sessionFocus !== null || selfCenterSeen || anchorWaitOver;
-  // Anchored on a stored position, the first live fix may say the user has since
-  // travelled. Then fly there — a camera move, not a remount. (Derived during
-  // render, like `selfCenterSeen`.)
-  const [storedAnchor, setStoredAnchor] = useState<{
-    fix: LocationFix | null;
-    settled: boolean;
-  }>({ fix: null, settled: false });
-  // Not when the session opened on a friend: that camera belongs to them.
-  if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+  // Off screen for 20 s, or under memory pressure off screen, the map unmounts and gives its
+  // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
+  // background process first, and a killed one stops sharing. It remounts on the way back.
+  const mapReleased = useMapReleased();
+  // What we hold about friends is from before this open. Already true while the map is released,
+  // so coming back starts shimmering instead of flashing the old roster first.
+  const updating = friends.length > 0 && (catchingUp || mapReleased);
+  // Not settled during a catch-up: after a resume the first "live" fix is the one from before
+  // the app left, and the read that says otherwise has not landed.
+  if (mapReleased) {
+    // The next session opens afresh: no anchor, and no flight to whatever was last tapped.
+    if (storedAnchor.fix || storedAnchor.settled) setStoredAnchor({ fix: null, settled: false });
+    if (locateTarget) setLocateTarget(null);
+  } else if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+    // (Not when the session opened on a friend: that camera belongs to them.)
+    const settled = hasLiveSelfFix && !catchingUp;
     if (!storedAnchor.fix) {
-      setStoredAnchor({ fix: hasLiveSelfFix ? null : selfFix, settled: hasLiveSelfFix });
+      setStoredAnchor({ fix: selfFix, settled });
     } else if (hasLiveSelfFix) {
-      setStoredAnchor({ fix: storedAnchor.fix, settled: true });
-      if (distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M) {
+      const moved = distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M;
+      if (moved || settled) setStoredAnchor({ fix: moved ? selfFix : storedAnchor.fix, settled });
+      if (moved) {
         setLocateTarget((current) => ({
           requestId: (current?.requestId ?? 0) + 1,
           location: { lat: selfFix.lat, lon: selfFix.lon },
@@ -574,6 +617,7 @@ export default function MapScreenBody() {
     onOpenProfile: (friendId: string) => focusRosterFriend(friendId, 'mid'),
     onSelect: focusRosterFriend,
     theme,
+    updating,
   });
   // In the drawer the roster's title row floats over its list (see `MapDrawer`'s `header`).
   const drawerRoster = !detailPresence && rosterOpen;
@@ -603,6 +647,7 @@ export default function MapScreenBody() {
         sharing={detailSharing}
         stashEndpointId={snapshot?.stash.endpointId ?? null}
         theme={theme}
+        updating={updating}
       />
     ) : (
       <FriendsIsland {...rosterProps(bodyMinimized)} />
@@ -614,7 +659,7 @@ export default function MapScreenBody() {
       style={[styles.container, { backgroundColor: theme.chrome.bg }]}
     >
       <View style={styles.mapLayer}>
-        {mapReady && (
+        {mapReady && !mapReleased && (
           <MapSession
             accessibilityLabel={mapAccessibilityLabel}
             explorationEnabled={explorationEnabled}
@@ -630,7 +675,7 @@ export default function MapScreenBody() {
             obscuredLeft={island.obscuredLeft}
             onSelectFriend={selectFriend}
             onSelectSelf={selectSelf}
-            onInteraction={closeLayers}
+            onInteraction={onMapInteraction}
             friends={mapFriends}
             selectedFriendId={selectedEndpoint === SELF_AUTHOR ? null : selectedEndpoint}
             selfHistory={selfHistory}
@@ -667,6 +712,22 @@ export default function MapScreenBody() {
           <SharingMutedBanner theme={theme} />
         </View>
       ) : null}
+      {/* The repeaters announcement opens by itself, once per install, on a map that is in front and
+          past startup. The muted banner goes first: this waits for as long as that applies. */}
+      <RepeatersIntroSheet
+        visible={
+          repeatersIntro.visible &&
+          focused &&
+          !catchingUp &&
+          locationStatus !== 'starting' &&
+          locationStatus !== 'permission-denied'
+        }
+        onDismiss={repeatersIntro.dismiss}
+        onOpenSettings={() => {
+          repeatersIntro.dismiss();
+          router.push('/settings/repeaters' as Href);
+        }}
+      />
       {rail && !island.column ? controls : null}
       {island.column ? (
         <>
@@ -696,6 +757,7 @@ export default function MapScreenBody() {
             activeTab={islandTab}
             detent={detent}
             header={drawerRoster ? <FriendsHeader {...rosterProps(minimized)} /> : undefined}
+            friendsUpdating={updating}
             insetBottom={insets.bottom}
             insetTop={insets.top}
             maxDetent={drawerMax}

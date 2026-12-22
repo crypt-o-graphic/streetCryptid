@@ -11,6 +11,7 @@ jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
 jest.mock('@/global.css', () => ({}));
+jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 let mockDistanceUnit: DistanceUnit = 'km';
 let mockDisplayPreferencesReady = true;
 jest.mock('@/features/settings/hooks/use-display-preferences', () => ({
@@ -72,13 +73,15 @@ describe('FriendsIsland', () => {
     friends: readonly MapRosterFriend[],
     onSelect = jest.fn(),
     onOpenProfile = jest.fn(),
-    onOpenPairing = jest.fn()
+    onOpenPairing = jest.fn(),
+    updating = false
   ) {
     act(() => {
       renderer = create(
         <FriendsIsland
           friends={friends}
           minimized={false}
+          updating={updating}
           onOpenPairing={onOpenPairing}
           onOpenProfile={onOpenProfile}
           onSelect={onSelect}
@@ -125,6 +128,7 @@ describe('FriendsIsland', () => {
           <FriendsIsland
             friends={[friend, mothman]}
             minimized={false}
+            updating={false}
             onOpenPairing={jest.fn()}
             onOpenProfile={jest.fn()}
             onSelect={jest.fn()}
@@ -190,6 +194,31 @@ describe('FriendsIsland', () => {
     expect(onOpenProfile).toHaveBeenCalledWith(noSignal.id);
   });
 
+  it('claims nothing about where friends are while their newest positions are on the way', () => {
+    const lowBattery = { ...noSignal, warning: 'Low battery' };
+    const { onSelect } = render([mothman, lowBattery], undefined, undefined, undefined, true);
+
+    for (const stale of ['1 NEARBY', '320 M', 'OFFLINE', mothman.status, lowBattery.status]) {
+      expect(findText(renderer, stale)).toHaveLength(0);
+    }
+    // One beside NEARBY, one per friend.
+    expect(renderer.root.findAllByType('HexShimmer' as never)).toHaveLength(3);
+    expect(renderer.root.findByProps({ accessibilityLabel: '2 friends, updating.' })).toBeDefined();
+
+    // Still there, undimmed, and still tappable.
+    const row = renderer.root.findByProps({ accessibilityLabel: '@no-signal. updating.' });
+    expect(StyleSheet.flatten(row.props.style({ pressed: false })).opacity).toBe(1);
+    act(() => row.props.onPress());
+    expect(onSelect).toHaveBeenCalledWith(lowBattery.id);
+  });
+
+  it('does not shimmer over an empty roster', () => {
+    render([], undefined, undefined, undefined, true);
+
+    expect(renderer.root.findAllByType('HexShimmer' as never)).toHaveLength(0);
+    expect(findText(renderer, '0 NEARBY')).toHaveLength(1);
+  });
+
   it('has no collapse control of its own — the drawer owns minimizing', () => {
     render([mothman]);
 
@@ -229,6 +258,7 @@ describe('FriendsIsland', () => {
         <FriendsIsland
           friends={friends}
           minimized={false}
+          updating={false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}
@@ -267,6 +297,7 @@ describe('FriendsIsland', () => {
         <FriendsIsland
           friends={friends}
           minimized={false}
+          updating={false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}
@@ -367,6 +398,7 @@ describe('FriendsIsland', () => {
         <FriendsIsland
           friends={[mothman, jackalope]}
           minimized
+          updating={false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}

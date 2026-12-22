@@ -410,7 +410,7 @@ async function onboard(page: Page, beforeMap: () => Promise<unknown>): Promise<v
     await sleep(500);
     await clickText(page, 'Continue');
   }
-  for (const testId of ['privacy-onboarding', 'delivery-onboarding']) {
+  for (const testId of ['privacy-onboarding']) {
     if (await waitFor(page, `!!document.querySelector('[data-testid="${testId}"]')`, 15_000)) {
       await sleep(900);
       await clickText(page, 'Continue');

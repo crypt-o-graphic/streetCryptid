@@ -74,7 +74,7 @@ impl NamespaceBook {
     /// Load the book at `path`, or start an empty one if there is no file yet.
     pub fn load(path: impl Into<PathBuf>) -> Result<Self, BookError> {
         let path = path.into();
-        let data = match std::fs::read(&path) {
+        let data = match crate::disk::read(&path) {
             Ok(bytes) => {
                 let data: OnDisk =
                     serde_json::from_slice(&bytes).map_err(|e| BookError::Corrupt {
@@ -205,12 +205,12 @@ fn write_atomic(path: &Path, data: &OnDisk) -> Result<(), BookError> {
         source,
     };
     if let Some(dir) = path.parent() {
-        std::fs::create_dir_all(dir).map_err(io)?;
+        crate::disk::create_dir_all(dir).map_err(io)?;
     }
     let bytes = serde_json::to_vec_pretty(data).expect("the book always serializes");
     let tmp = path.with_extension("tmp");
-    std::fs::write(&tmp, bytes).map_err(io)?;
-    std::fs::rename(&tmp, path).map_err(io)?;
+    crate::disk::write(&tmp, bytes).map_err(io)?;
+    crate::disk::rename(&tmp, path).map_err(io)?;
     Ok(())
 }
 

@@ -29,6 +29,8 @@ import {
   createLiveExplorationSource,
 } from '../exploration/exploration-source';
 import { sharedExplorationStore } from '../exploration/exploration-store';
+import { registerMapMemory } from '../perf/map-memory';
+import { CachedGeometrySource } from '../tiles/tile-cache';
 import { DATA_ZOOM_FULL_DETAIL_ZOOM, type DataZoomRange } from '../tiles/tile-math';
 import { createLiveReadoutStore, quantizeCoverage, type LiveReadoutStore } from './live-readout';
 import { useMapTheme } from './use-map-theme';
@@ -126,6 +128,12 @@ export function useMapEngine(
   const sink = readouts ?? ownReadouts;
 
   const dataset = useMemo(() => createMapDataset(), []);
+  // `map.memory`: the decoded tiles this map holds (`map-memory.ts`).
+  useEffect(() => {
+    const source = dataset.source;
+    if (!(source instanceof CachedGeometrySource)) return;
+    return registerMapMemory('tiles', () => source.memoryReport());
+  }, [dataset]);
   const requestedHome = useMemo(
     () => (initialCenter ? latLonToWorld(initialCenter) : null),
     [initialCenter]

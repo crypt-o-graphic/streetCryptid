@@ -140,4 +140,17 @@ describe('native dev-command intent rewriting', () => {
       `/settings/repeaters/claim?claim=${encodeURIComponent(`streetcryptid-repeater:endpointabc#${secret}`)}`
     );
   });
+
+  // The QR code on a board's screen while it waits for setup opens Bluetooth setup for it.
+  it('routes a board setup QR code to Bluetooth setup, naming the board', () => {
+    expect(
+      redirectSystemPath({ path: 'https://streetcrypt.id/repeater/setup#id=2F89', initial: true })
+    ).toBe('/settings/repeaters/setup?board=2f89');
+    expect(
+      redirectSystemPath({ path: 'https://streetcrypt.id/repeater/setup', initial: true })
+    ).toBe('/settings/repeaters/setup');
+    expect(
+      redirectSystemPath({ path: 'https://streetcrypt.id/repeater/setup#id=zz', initial: false })
+    ).toBe('/settings/repeaters/setup');
+  });
 });

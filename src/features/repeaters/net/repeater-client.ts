@@ -2,6 +2,7 @@ import {
   tryGetIrohLocation,
   type NativeRepeaterClaim,
   type NativeRepeaterHealth,
+  type NativeRepeaterLiveness,
   type NativeRepeaterRoster,
 } from 'iroh-location';
 
@@ -125,5 +126,20 @@ export async function readRepeaterHealth(): Promise<NativeRepeaterHealth | null>
     return await mod.repeaterHealth();
   } catch {
     return null;
+  }
+}
+
+/**
+ * How each repeater and the official repeater have done for this phone over the last week, by
+ * endpoint id (lowercase), or an empty map on a binary without the call. A local read.
+ */
+export async function readRepeaterLiveness(): Promise<Map<string, NativeRepeaterLiveness>> {
+  const mod = tryGetIrohLocation();
+  if (!mod || typeof mod.repeaterLiveness !== 'function') return new Map();
+  try {
+    const list = await mod.repeaterLiveness();
+    return new Map(list.map((l) => [l.repeaterId.toLowerCase(), l]));
+  } catch {
+    return new Map();
   }
 }

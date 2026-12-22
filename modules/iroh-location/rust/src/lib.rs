@@ -18,10 +18,18 @@
 
 /// Rust's share of the native heap, counted by a wrapper around the system allocator.
 mod alloc_stats;
+/// The phone's half of the stash's `POST /v1/batch` (module docs).
+mod batch_client;
 mod ble;
+/// How each repeater (and the stash) has been doing for this phone, for its card (module docs).
+mod carrier_stats;
+/// QUIC bytes per (ALPN, remote) for `net.conns`, from an endpoint hook (see the module docs).
+mod conn_ledger;
 mod contact;
 pub mod crypto;
 pub mod delivery;
+/// Which friends are worth a dial, per data mode: the data budget's choke point (module docs).
+pub mod dial_gate;
 mod docs;
 mod durable;
 /// `friend.pull` spans: a native runtime's receive-side pull, with what it cost against the OS's
@@ -55,6 +63,8 @@ pub mod ratchet;
 pub mod recipients;
 /// Repeaters, the phone's half: rosters, claiming, enrolling, grants (docs/social/REPEATERS.md).
 pub mod repeater;
+/// The phone's half of setting a repeater board up over Bluetooth LE (module docs).
+pub mod repeater_setup;
 pub mod restart;
 pub mod seq_store;
 pub mod session_store;
@@ -71,6 +81,28 @@ pub mod transport;
 ///
 /// The docs-path key epoch is the per-wrap `i` in the v3 ratchet header (§4.7), not this.
 pub const DOCS_MESH_EPOCH: u32 = 0;
+
+/// Whether this pull may also refresh friends' profiles, and if so, mark it as having done so. A
+/// profile changes when its owner edits a name or a repeater card, not between two pulls. Every
+/// pull used to sync every friend's profile namespace with the stash as well as the trail: 14
+/// more connections at ~19 KB each, and the app on screen pulls every 20 to 90 s (2026-11-21).
+/// How often is the data mode's ([`dial_gate::DataMode::profile_refresh_floor`]).
+fn claim_profile_refresh() -> bool {
+    static LAST: std::sync::Mutex<Option<std::time::Instant>> = std::sync::Mutex::new(None);
+    let floor = dial_gate::mode().profile_refresh_floor();
+    let mut last = LAST.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let now = std::time::Instant::now();
+    if last.is_some_and(|at| now.saturating_duration_since(at) < floor) {
+        return false;
+    }
+    *last = Some(now);
+    true
+}
+
+/// Where [`LocationNode::set_data_mode`] keeps the mode, in `state_dir`, as its name.
+const DATA_MODE_FILE: &str = "data_mode";
+/// See [`LocationNode::set_sharing_limits`].
+const SHARING_LIMITS_FILE: &str = "sharing_limits";
 pub mod host;
 mod relay;
 /// iroh's DNS through the OS resolver on Apple and Android, never a nameserver list.
@@ -241,6 +273,17 @@ pub struct LocationFix {
     /// `ts + published_delta_s * 1000`, which is a different clock from `ts` itself: a parked phone
     /// republishes an hours-old position from a process that is alive right now.
     pub published_delta_s: Option<u32>,
+    /// What the SENDER knows is wrong on its side, as a set of `LIMIT_*` bits, stamped at seal
+    /// time: the app's permission read ([`LocationNode::set_sharing_limits`]) plus what the core
+    /// sees itself (a low battery). `None` means nothing, or a sender that predates the field; a
+    /// reader treats both the same way, and ignores bits it does not know.
+    ///
+    /// It exists so a friend's map can say "location only while the app is open" or "battery low"
+    /// instead of "out of contact", which was all it could say on 2026-11-29 about two iPhones
+    /// whose owners had answered iOS's background-location reminder with "While Using". Last on
+    /// purpose: the wire is append-only (see [`decode_fix_payload`]).
+    #[uniffi(default = None)]
+    pub limits: Option<u8>,
 }
 
 /// The frozen on-disk twin of [`LocationFix`].
@@ -288,9 +331,23 @@ impl From<&StoredFix> for LocationFix {
             ts: f.ts,
             state: None,
             published_delta_s: None,
+            limits: None,
         }
     }
 }
+
+/// `LocationFix::limits`: the sender may use location only while its app is open (iOS "While
+/// Using", Android "Only while using the app"). A silence after it is explained by the setting.
+pub const LIMIT_FOREGROUND_ONLY: u8 = 1 << 0;
+/// `LocationFix::limits`: the battery is low and not charging. Below
+/// [`gate::SUSPEND_BELOW_LEVEL`] the phone stops publishing outright, so this is the warning its
+/// last envelopes carry. Set by the core, never by the app.
+pub const LIMIT_LOW_BATTERY: u8 = 1 << 1;
+/// `LocationFix::limits`: the OS gives the app approximate location only, so positions are
+/// kilometres coarse and most are refused by the quality gate.
+pub const LIMIT_APPROXIMATE: u8 = 1 << 2;
+/// The bits the app may set through [`LocationNode::set_sharing_limits`].
+const APP_LIMITS: u8 = LIMIT_FOREGROUND_ONLY | LIMIT_APPROXIMATE;
 
 /// The position is fresh: it passed the confidence gate on this wake.
 pub const FIX_STATE_LIVE: u8 = 1;
@@ -373,6 +430,27 @@ pub struct RepeaterHealth {
     /// How many repeaters carry it, across those rosters.
     pub carriers: u32,
     /// Since this process last exchanged anything with a repeater; absent if it has not.
+    pub last_contact_age_ms: Option<u64>,
+}
+
+/// How one durable carrier (a repeater, or the stash) has done for this phone over the last
+/// seven days, for its card in the repeater settings (`carrier_stats`). Kept across restarts.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct RepeaterLiveness {
+    /// Its endpoint id, lowercase hex.
+    pub repeater_id: String,
+    /// It is the official repeater (the stash) rather than a machine in a roster.
+    pub stash: bool,
+    /// Pushes and repeater calls that dialled it and waited for an answer.
+    pub attempts: u32,
+    /// Of those, the ones it answered: `answered / attempts` is its reach rate.
+    pub answered: u32,
+    /// Friends' fixes it handed this phone.
+    pub fixes_delivered: u32,
+    /// Entries of this phone's own trail it took.
+    pub entries_carried: u32,
+    /// Since it last exchanged anything with this phone; absent if it never has (or not for a
+    /// month).
     pub last_contact_age_ms: Option<u64>,
 }
 
@@ -1190,15 +1268,185 @@ impl LocationNode {
         self.replica_listener.set(None);
     }
 
+    /// One request to the stash's batch endpoint: our entries written since the last batch that
+    /// stored them (when `publish`), and every friend namespace newer than what we hold. What comes
+    /// back is inserted into the replica as a sync would, delivered by the stash.
+    ///
+    /// `Err` means the batch did not do its job and the caller should use iroh as before: the
+    /// stash has no batch endpoint, could not be reached, or did not store everything published.
+    ///
+    /// A stash that restarted has forgotten our namespace and stores nothing until it is granted
+    /// again. The grant is WAITED for here and the batch sent once more, all inside `timeout`: on
+    /// 2026-12-13 the grant ran on its own task beside the iroh push, the push lost by 45 ms, and
+    /// the phone was suspended with a session restart its friend never received.
+    async fn stash_batch(
+        &self,
+        base_url: &str,
+        psk: Option<&str>,
+        publish: bool,
+        pull: bool,
+        timeout: std::time::Duration,
+    ) -> Result<(), batch_client::BatchFailure> {
+        static PUBLISHED_UNTIL_US: AtomicU64 = AtomicU64::new(0);
+        let deadline = n0_future::time::Instant::now() + timeout;
+        let since = publish.then(|| PUBLISHED_UNTIL_US.load(Ordering::Relaxed));
+        let mut outcome = self
+            .stash_batch_once(base_url, psk, since, pull, timeout)
+            .await;
+        if matches!(outcome, Err(batch_client::BatchFailure::Forgotten)) {
+            // Not floored: this is the stash naming our namespace as unknown, not the ambiguous
+            // `untracked`, and it stops as soon as one grant lands.
+            let grant = self
+                .start_stash_grant(StashGrant::All { floored: false }, "batch")
+                .await;
+            let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
+            // Giving up on the wait leaves the grant running; only this publish stops waiting.
+            let granted = match grant {
+                Some(grant) => matches!(
+                    n0_future::time::timeout(left.min(stash::REGRANT_WAIT), grant).await,
+                    Ok(Ok(report)) if report.registered > 0
+                ),
+                None => false,
+            };
+            let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
+            if granted && !left.is_zero() {
+                // From the beginning: it forgot what earlier batches stored as well, the control
+                // record that carries our restart requests included.
+                outcome = self
+                    .stash_batch_once(base_url, psk, Some(0), false, left)
+                    .await;
+            }
+        }
+        if let Some(newest) = outcome? {
+            PUBLISHED_UNTIL_US.fetch_max(newest, Ordering::Relaxed);
+        }
+        Ok(())
+    }
+
+    /// One exchange of [`Self::stash_batch`]. `publish_since` is the timestamp to publish our
+    /// entries from, `None` to publish nothing; returns the newest timestamp the stash now holds.
+    async fn stash_batch_once(
+        &self,
+        base_url: &str,
+        psk: Option<&str>,
+        publish_since: Option<u64>,
+        pull: bool,
+        timeout: std::time::Duration,
+    ) -> Result<Option<u64>, batch_client::BatchFailure> {
+        use streetcryptid_repeater::stash_batch::{BatchRequest, PublishStatus, BATCH_VERSION};
+        use tracing::Instrument;
+
+        let span = tracing::info_span!(
+            "stash.batch",
+            sc.author = %telemetry::short_hex(&self.author),
+            batch.publish = tracing::field::Empty,
+            batch.stored = tracing::field::Empty,
+            batch.pull = tracing::field::Empty,
+            batch.entries_in = tracing::field::Empty,
+            batch.inserted = tracing::field::Empty,
+            batch.refused = tracing::field::Empty,
+            batch.bytes_out = tracing::field::Empty,
+            batch.bytes_in = tracing::field::Empty,
+            batch.truncated = tracing::field::Empty,
+            batch.outcome = tracing::field::Empty,
+        );
+        async {
+            let current = tracing::Span::current();
+            let started = self
+                .live()
+                .await
+                .map_err(|e| batch_client::BatchFailure::Transport(e.to_string()))?;
+            let trail = started.trail.clone();
+            let (publish_entries, newest) = match publish_since {
+                Some(since) => {
+                    let (entries, newest) = trail
+                        .own_signed_since(since)
+                        .await
+                        .map_err(|e| batch_client::BatchFailure::Transport(e.to_string()))?;
+                    (entries, Some(newest))
+                }
+                None => (Vec::new(), None),
+            };
+            let cursors = if pull {
+                trail.pull_cursors().await
+            } else {
+                Vec::new()
+            };
+            current.record("batch.publish", publish_entries.len());
+            current.record("batch.pull", cursors.len());
+            let request = BatchRequest {
+                v: BATCH_VERSION,
+                publish: publish_entries,
+                pull: cursors,
+            };
+            let outcome = batch_client::post(base_url, psk, &request, timeout).await;
+            let (response, sent, received) = match outcome {
+                Ok(answer) => answer,
+                Err(failure) => {
+                    current.record(
+                        "batch.outcome",
+                        match failure {
+                            batch_client::BatchFailure::Unsupported => "unsupported",
+                            batch_client::BatchFailure::Status(_) => "status",
+                            batch_client::BatchFailure::Transport(_) => "transport",
+                            batch_client::BatchFailure::Decode(_) => "decode",
+                            batch_client::BatchFailure::Forgotten => "forgotten",
+                        },
+                    );
+                    return Err(failure);
+                }
+            };
+            current.record("batch.bytes_out", sent);
+            current.record("batch.bytes_in", received);
+            current.record("batch.truncated", response.truncated);
+            let stored = response
+                .published
+                .iter()
+                .filter(|status| **status == PublishStatus::Stored)
+                .count();
+            current.record("batch.stored", stored);
+            current.record("batch.entries_in", response.entries.len());
+            let stash = self.peer_roles().await.stash().copied().unwrap_or([0; 32]);
+            let (inserted, refused) = trail.import_batch(response.entries, stash).await;
+            current.record("batch.inserted", inserted);
+            current.record("batch.refused", refused);
+            if response
+                .published
+                .iter()
+                .any(|status| *status == PublishStatus::UnknownNamespace)
+            {
+                current.record("batch.outcome", "forgotten");
+                return Err(batch_client::BatchFailure::Forgotten);
+            }
+            if stored < request.publish.len() || response.published.len() < request.publish.len() {
+                current.record("batch.outcome", "partial");
+                return Err(batch_client::BatchFailure::Status(207));
+            }
+            current.record("batch.outcome", "ok");
+            Ok(newest)
+        }
+        .instrument(span)
+        .await
+    }
+
     /// Grant the trail stash replication of our trail namespace and every friend's (see
     /// [`stash`]). Does nothing when the stash is not opted into. The HTTP runs on its own task, so
     /// no caller ever waits on the stash; what this awaits is local (the delivery store and one
     /// docs ticket).
     async fn grant_stash(&self, scope: StashGrant, reason: &'static str) {
+        // Dropping the handle detaches the task; it does not cancel it.
+        drop(self.start_stash_grant(scope, reason).await);
+    }
+
+    /// [`Self::grant_stash`], handing back the running grant for a caller with something to send
+    /// that the stash refuses until it lands. `None` when there was nothing to grant.
+    async fn start_stash_grant(
+        &self,
+        scope: StashGrant,
+        reason: &'static str,
+    ) -> Option<tokio::task::JoinHandle<stash::GrantReport>> {
         use tracing::Instrument;
-        let Some(live) = self.live_opt().await else {
-            return;
-        };
+        let live = self.live_opt().await?;
         if matches!(scope, StashGrant::All { .. }) {
             // Every start and refresh: the stash releases what is older than its window, the
             // profile included, so keep ours sealed afresh (a no-op while it is recent).
@@ -1206,11 +1454,9 @@ impl LocationNode {
         }
         let config = match self.delivery_store().await {
             Ok(store) => store.get(),
-            Err(_) => return,
+            Err(_) => return None,
         };
-        let Some((base_url, psk)) = config.stash() else {
-            return;
-        };
+        let (base_url, psk) = config.stash()?;
         let base_url = base_url.to_string();
         let tickets = match scope {
             StashGrant::One(ticket) => vec![ticket],
@@ -1218,23 +1464,30 @@ impl LocationNode {
                 let now = now_ms();
                 if floored && !stash::regrant_due(self.stash_grant_at.load(Ordering::Relaxed), now)
                 {
-                    return;
+                    return None;
                 }
                 self.stash_grant_at.store(now, Ordering::Relaxed);
+                // A read-only stash is granted our friends' namespaces and never our own: it serves
+                // what our friends carry on it, and is not asked to carry us.
+                let carrying = config.stash_carrying().is_some();
                 let mut tickets = Vec::new();
-                match live.trail.read_ticket(live.trail.own_namespace()).await {
-                    Ok(own) => tickets.push(own),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "stash grant: no ticket for our trail")
+                if carrying {
+                    match live.trail.read_ticket(live.trail.own_namespace()).await {
+                        Ok(own) => tickets.push(own),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "stash grant: no ticket for our trail")
+                        }
                     }
                 }
                 tickets.extend(live.trail.friend_tickets());
                 // Profiles too: sealed, so the stash holds them blind and serves them while their
                 // owners' phones sleep (`profile_seal`).
-                match live.profile.ticket().await {
-                    Ok(own) => tickets.push(own),
-                    Err(err) => {
-                        tracing::warn!(error = %err, "stash grant: no ticket for our profile")
+                if carrying {
+                    match live.profile.ticket().await {
+                        Ok(own) => tickets.push(own),
+                        Err(err) => {
+                            tracing::warn!(error = %err, "stash grant: no ticket for our profile")
+                        }
                     }
                 }
                 tickets.extend(live.profile.friend_tickets());
@@ -1242,7 +1495,7 @@ impl LocationNode {
             }
         };
         if tickets.is_empty() {
-            return;
+            return None;
         }
         let span = tracing::info_span!(
             "stash.grant",
@@ -1252,15 +1505,16 @@ impl LocationNode {
             registered = tracing::field::Empty,
             failed = tracing::field::Empty,
         );
-        tokio::spawn(
+        Some(tokio::spawn(
             async move {
                 let report = stash::register(&base_url, psk.as_deref(), &tickets).await;
                 let current = tracing::Span::current();
                 current.record("registered", report.registered);
                 current.record("failed", report.failed);
+                report
             }
             .instrument(span),
-        );
+        ))
     }
 
     /// Wrap our profile key for every friend and seal our profile again when that changed or the
@@ -1366,7 +1620,7 @@ impl LocationNode {
         if !gate.begin() {
             return;
         }
-        let me = self.roster_key().verifying_key().to_bytes();
+        let key = self.roster_key();
         let endpoint = live.endpoint.clone();
         let span = tracing::info_span!(
             "repeater.deliver",
@@ -1381,7 +1635,7 @@ impl LocationNode {
                 let mut delivered = 0usize;
                 loop {
                     passes += 1;
-                    delivered += repeater::deliver(&endpoint, &me, &book).await;
+                    delivered += repeater::deliver(&endpoint, &key, &book).await;
                     if !gate.finish() {
                         break;
                     }
@@ -1447,8 +1701,8 @@ impl LocationNode {
                 // Publish before fetching: what we owe a repeater (an `Enroll` it never heard,
                 // a `Withdraw`, an owner's `Remove`) is what decides its answer to the fetch and
                 // to the grants below.
-                let delivered = repeater::deliver(&endpoint, &me, &book).await;
-                let refreshed = repeater::refresh(&endpoint, &me, &book).await;
+                let delivered = repeater::deliver(&endpoint, &key, &book).await;
+                let refreshed = repeater::refresh(&endpoint, &key, &book).await;
                 // After the refresh, so the card says what the repeaters say: a roster that has
                 // removed us drops off it.
                 publish_repeater_card(&profile, &key, &book).await;
@@ -1505,6 +1759,23 @@ impl LocationNode {
             return;
         };
         publish_repeater_card(&live.profile, &self.roster_key(), &book).await;
+    }
+
+    /// The stored app limits, 0 when none were set or the file is unreadable.
+    fn stored_sharing_limits(&self) -> u8 {
+        std::fs::read_to_string(self.state_dir.join(SHARING_LIMITS_FILE))
+            .ok()
+            .and_then(|raw| raw.trim().parse::<u8>().ok())
+            .map_or(0, |bits| bits & APP_LIMITS)
+    }
+
+    /// The stored [`dial_gate::DataMode`], `Balanced` when none was ever set or the file is
+    /// unreadable.
+    fn stored_data_mode(&self) -> dial_gate::DataMode {
+        std::fs::read_to_string(self.state_dir.join(DATA_MODE_FILE))
+            .ok()
+            .and_then(|raw| dial_gate::DataMode::parse(&raw))
+            .unwrap_or(dial_gate::DataMode::Balanced)
     }
 
     /// Every friend's endpoint id, recipients and watchers alike. Empty when the store is not
@@ -1940,11 +2211,24 @@ impl LocationNode {
     ) -> Result<(), LocationError> {
         use tracing::Instrument;
         let requested = peer_tickets.len();
-        let peers: Vec<EndpointAddr> = peer_tickets
+        let parsed: Vec<EndpointAddr> = peer_tickets
             .iter()
             .filter_map(|ticket| ticket.parse::<EndpointTicket>().ok())
             .map(|ticket| relay::scrub_addr(ticket.endpoint_addr().clone()))
             .collect();
+        // Friends' phones only on evidence that they are awake (`dial_gate`): the stash and the
+        // repeaters serve every friend whatever happens here, and 88 % of the pushes to friends'
+        // phones went unanswered at ~145 KB a time (2026-11-14..22).
+        let friends = self.known_friends().await;
+        let parsed_len = parsed.len();
+        let peers: Vec<EndpointAddr> = parsed
+            .into_iter()
+            .filter(|addr| {
+                let id = addr.id.as_bytes();
+                !friends.contains(id) || dial_gate::allow_friend(id)
+            })
+            .collect();
+        let gated = parsed_len - peers.len();
         // The repeaters carrying our trail (see [`repeater`]). Handed to the live engine with the
         // rest but never waited for: a laptop asleep in a bag must not cost every push the
         // deadline, and it reconciles whenever it wakes.
@@ -1960,6 +2244,7 @@ impl LocationNode {
             sc.author = %telemetry::short_hex(&self.author),
             sync.peers_requested = requested,
             sync.peers_dialed = peers.len(),
+            sync.peers_gated = gated,
             sync.repeaters_scheduled = carriers.len(),
             push.budget_ms = budget.as_millis() as u64,
             entries_sent = tracing::field::Empty,
@@ -1977,9 +2262,9 @@ impl LocationNode {
             push.friends_finished = tracing::field::Empty,
         );
         async move {
-            if peers.len() < requested {
+            if parsed_len < requested {
                 tracing::warn!(
-                    skipped = requested - peers.len(),
+                    skipped = requested - parsed_len,
                     "trail push: some peer tickets were unparseable and were skipped"
                 );
             }
@@ -2099,6 +2384,17 @@ impl LocationNode {
                         row.record("peer.held_at_cut", held);
                     }
                     row.in_scope(|| {});
+                    // A carrier's row is also its card's reach rate. `Unwaited` says nothing
+                    // either way (nobody waited), so it is not an attempt.
+                    if matches!(role, "repeater" | "stash")
+                        && peer.outcome != docs::PeerOutcome::Unwaited
+                    {
+                        carrier_stats::attempt(
+                            &peer.peer,
+                            peer.outcome == docs::PeerOutcome::Finished,
+                            peer.entries_sent,
+                        );
+                    }
                     if peer.outcome == docs::PeerOutcome::Finished {
                         let path = match EndpointId::from_bytes(&peer.peer) {
                             Ok(id) => delivery_label(&started.endpoint, id).await,
@@ -2197,6 +2493,11 @@ impl LocationNode {
     ///    runtime, which has nobody to hand a fix to, and opening the envelope would spend the only
     ///    key that decrypts it. On 2026-10-03 a Pixel whose app was not running sat on a broken
     ///    session for hours because only a JS read ever looked at what arrived.
+    ///    **Either role: keep alive.** The same envelopes are checked for a new ratchet key from
+    ///    the friend, and the session steps on it, again without consuming the fix
+    ///    ([`SessionManager::keep_alive`](sessions::SessionManager::keep_alive)). Without this a
+    ///    phone nobody opens takes in no key at all, and §4.5 drops every friend it has a day
+    ///    after its last read (2026-12-18).
     /// 2. **Decide.** A leader restarts on a request from the follower or on its own evidence; a
     ///    follower asks, repeats, or withdraws ([`restart::plan_leader`],
     ///    [`restart::plan_follower`]).
@@ -2215,6 +2516,7 @@ impl LocationNode {
             peers = peers.len(),
             desynced = tracing::field::Empty,
             primed = tracing::field::Empty,
+            advanced = tracing::field::Empty,
             restarted = tracing::field::Empty,
             requested = tracing::field::Empty,
             withdrawn = tracing::field::Empty,
@@ -2245,21 +2547,20 @@ impl LocationNode {
                 }
             }
 
-            // What the replica holds: our leaders' latest envelopes (a restart may ride on them),
-            // and the control records of the friends we lead.
-            let mut leader_envelopes = Vec::new();
+            // What the replica holds: every friend's latest envelopes (a leader's restart may
+            // ride on them, and anyone's may carry a new ratchet key to step on), and the
+            // control records of the friends we lead.
+            let mut friend_envelopes = Vec::new();
             let mut peer_controls = HashMap::new();
             if let Some(live) = live.as_ref() {
                 let leads_us = |peer: &[u8; 32]| manager.role(peer) == sessions::Role::Follower;
-                if friends.iter().any(leads_us) {
+                if !friends.is_empty() {
                     match live.trail.read_latest_sealed().await {
                         Ok(sealed) => {
-                            leader_envelopes = sealed
+                            friend_envelopes = sealed
                                 .iter()
                                 .filter_map(|bytes| crypto::verify_v3(bytes).ok())
-                                .filter(|verified| {
-                                    friends.contains(&verified.author) && leads_us(&verified.author)
-                                })
+                                .filter(|verified| friends.contains(&verified.author))
                                 .collect();
                         }
                         Err(err) => {
@@ -2275,7 +2576,7 @@ impl LocationNode {
             }
 
             let report =
-                restart::run_pass(&manager, &friends, &leader_envelopes, &peer_controls, now);
+                restart::run_pass(&manager, &friends, &friend_envelopes, &peer_controls, now);
             if let Some(err) = report.errors.first() {
                 span.record("error", tracing::field::display(err));
             }
@@ -2292,6 +2593,7 @@ impl LocationNode {
 
             span.record("desynced", report.desynced);
             span.record("primed", report.primed);
+            span.record("advanced", report.advanced);
             span.record("restarted", report.restarted);
             span.record("requested", report.requested);
             span.record("withdrawn", report.withdrawn);
@@ -2992,6 +3294,11 @@ impl LocationNode {
         let trail_book = open_book(ns_book::TRAIL_BOOK_FILE)?;
         let profile_book = open_book(ns_book::PROFILE_BOOK_FILE)?;
 
+        // The gate must know the mode and who the friends are before the first dial, and the live
+        // engine dials as soon as `TrailDocs::init` puts the namespaces live.
+        dial_gate::set_mode(self.stored_data_mode());
+        let _ = self.peer_roles().await;
+
         let relay_mode = if relay_enabled {
             relay::custom_relay_mode(&relay_urls, &relay_auth_token)
                 .map_err(LocationError::Network)?
@@ -3012,7 +3319,11 @@ impl LocationNode {
         #[allow(unused_mut)]
         let mut builder = Endpoint::builder(iroh::endpoint::presets::N0)
             .secret_key(secret)
-            .relay_mode(relay_mode);
+            .relay_mode(relay_mode)
+            // First: refuses dials to friends with no evidence of being awake, before a packet is
+            // sent (`dial_gate`). Then the ledger, so it books only dials that went out.
+            .hooks(dial_gate::hook())
+            .hooks(conn_ledger::hook());
         // iroh's default resolver sends its own queries to a nameserver list: Google's on Apple,
         // where it cannot read the system config, and on Android whatever list it read at build or
         // at the last network change, which can be the wrong network's. Some phones can never
@@ -3107,7 +3418,10 @@ impl LocationNode {
                 (*blobs).clone(),
                 self.data_dir.clone(),
                 Some(trail_book),
-                Some(self.replica_watch(endpoint.clone()).await?),
+                Some({
+                    carrier_stats::attach(&self.state_dir);
+                    self.replica_watch(endpoint.clone()).await?
+                }),
             )
             .await
             .map_err(|e| LocationError::Network(e.to_string()))?,
@@ -3203,6 +3517,7 @@ impl LocationNode {
         // This is not a new wait: holding `inner` across the build used to serialize these two for
         // free. Splitting the locks is what made it explicit, and the build is now bounded
         // (`ATTACH_TIMEOUT` + `ENDPOINT_BIND_TIMEOUT`), so the wait is finite where it was not.
+        carrier_stats::flush();
         tracing::info!("shutdown: taking starting lock");
         let _starting = self.starting.lock().await;
         tracing::info!("shutdown: taking inner lock");
@@ -3378,6 +3693,43 @@ impl LocationNode {
         .await
     }
 
+    /// How much mobile data to spend reaching friends' phones directly (see [`dial_gate`]).
+    /// Takes effect at once, and is remembered for every later start, the app's and the
+    /// background runtime's alike.
+    pub async fn set_data_mode(&self, mode: dial_gate::DataMode) -> Result<(), LocationError> {
+        let path = self.state_dir.join(DATA_MODE_FILE);
+        std::fs::write(&path, mode.as_str())
+            .map_err(|e| LocationError::Network(format!("data mode: {e}")))?;
+        dial_gate::set_mode(mode);
+        tracing::info!(data_mode = mode.as_str(), "data mode set");
+        Ok(())
+    }
+
+    /// What the app knows is wrong with this phone's sharing, as `LIMIT_*` bits (only
+    /// `LIMIT_FOREGROUND_ONLY` and `LIMIT_APPROXIMATE`; others are ignored), stamped onto every
+    /// envelope sealed from now on. Remembered in `state_dir`, so a node the background runtime
+    /// builds stamps it too. The app calls it whenever its read of the OS permission changes.
+    pub async fn set_sharing_limits(&self, bits: u8) -> Result<(), LocationError> {
+        let bits = bits & APP_LIMITS;
+        let path = self.state_dir.join(SHARING_LIMITS_FILE);
+        let written = if bits == 0 {
+            match std::fs::remove_file(&path) {
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
+                other => other,
+            }
+        } else {
+            std::fs::write(&path, bits.to_string())
+        };
+        written.map_err(|e| LocationError::Network(format!("sharing limits: {e}")))?;
+        tracing::info!(sharing_limits = bits, "sharing limits set");
+        Ok(())
+    }
+
+    /// The data mode in force (see [`Self::set_data_mode`]).
+    pub fn data_mode(&self) -> dial_gate::DataMode {
+        self.stored_data_mode()
+    }
+
     /// Remember the transport settings, so a background bootstrap can `start` without JS.
     ///
     /// Push it whenever the app changes a transport toggle. The relay URLs and token are build-time
@@ -3494,7 +3846,9 @@ impl LocationNode {
         config: delivery::DeliveryConfig,
     ) -> Result<(), LocationError> {
         let store = self.delivery_store().await?;
-        let stash_changed = store.get().stash_base_url != config.stash_base_url;
+        let before = store.get();
+        let stash_changed = before.stash_base_url != config.stash_base_url
+            || before.stash_receive_only != config.stash_receive_only;
         store
             .set(config)
             .map_err(|e| LocationError::Network(e.to_string()))?;
@@ -3799,6 +4153,26 @@ impl LocationNode {
         })
     }
 
+    /// How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+    /// it delivered, when it last talked. A local read that dials nothing; empty until the node
+    /// has started once in this process (that is when the book is read from `state_dir`).
+    pub async fn repeater_liveness(&self) -> Vec<RepeaterLiveness> {
+        let stash = self.peer_roles().await.stash().copied();
+        let now = now_ms();
+        carrier_stats::summaries()
+            .into_iter()
+            .map(|s| RepeaterLiveness {
+                repeater_id: encode_hex(&s.peer),
+                stash: stash == Some(s.peer),
+                attempts: s.attempts,
+                answered: s.answered,
+                fixes_delivered: s.fixes_delivered,
+                entries_carried: s.entries_carried,
+                last_contact_age_ms: s.last_contact_at.map(|at| now.saturating_sub(at)),
+            })
+            .collect()
+    }
+
     /// Where the native drain path will push right now. For diagnostics and `device.health`.
     pub async fn delivery_config(&self) -> Result<delivery::DeliveryConfig, LocationError> {
         Ok(self.delivery_store().await?.get())
@@ -3830,6 +4204,71 @@ impl LocationNode {
             .ok_or(LocationError::NotStarted)?;
         log.take()
             .map_err(|e| LocationError::Network(e.to_string()))
+    }
+
+    /// The first accepted fix in each exploration hex since the app last asked, oldest first, and
+    /// forget them. Published positions are one per slot; these fill the hexes between them. See
+    /// [`own_log`] ("Visited hexes"). Never leaves the device.
+    pub async fn take_own_visited(&self) -> Result<Vec<LocationFix>, LocationError> {
+        let log = self
+            .own_log
+            .lock()
+            .await
+            .clone()
+            .ok_or(LocationError::NotStarted)?;
+        log.take_visited()
+            .map_err(|e| LocationError::Network(e.to_string()))
+    }
+
+    /// Record the exploration hexes of positions that will never be ingested, and return how many
+    /// new hexes that was. Never publishes, never moves the gate or the slot grid.
+    ///
+    /// Core Location delivers locations in batches — after a suspension, and while a resident
+    /// process is in the background — and the runtime ingests only the newest of each, because
+    /// one capture per delivery is what the drain, the stop detection and the publish budget are
+    /// built around. Every earlier position in the batch was thrown away, hexes included, which is
+    /// how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+    /// the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+    /// the survivors go to the visited log exactly as an ingested fix's would.
+    pub async fn record_visited(&self, fixes: Vec<LocationFix>) -> Result<u32, LocationError> {
+        let log = self
+            .own_log
+            .lock()
+            .await
+            .clone()
+            .ok_or(LocationError::NotStarted)?;
+        let last_known = self
+            .gate_store()
+            .await?
+            .get()
+            .last_known_fix
+            .as_ref()
+            .map(LocationFix::from);
+        let accepted = gate::accept_batch(
+            &fixes,
+            last_known.as_ref(),
+            &gate::FixQualityConfig::default(),
+        );
+        let recorded = accepted
+            .iter()
+            .filter(|fix| log.record_visited(fix))
+            .count() as u32;
+        // Spans, not events: Loki keeps an event's message and drops its fields.
+        let _span = tracing::info_span!(
+            "own_log.visited_batch",
+            batch = fixes.len(),
+            accepted = accepted.len(),
+            recorded,
+        )
+        .entered();
+        Ok(recorded)
+    }
+
+    /// Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+    async fn record_own_visited(&self, fix: &LocationFix) {
+        if let Some(log) = self.own_log.lock().await.clone() {
+            log.record_visited(fix);
+        }
     }
 
     /// Record a published position locally. Best-effort: a node without the log (not started) and
@@ -4736,6 +5175,13 @@ impl LocationNode {
             sc.author = %telemetry::short_hex(&self.author),
             sync.peers_requested = requested,
             sync.peers_dialed = dialed,
+            // Friends left out because nothing says they are awake (`dial_gate`), and why a
+            // background pull did not run at all (`floor`: the data mode's pull floor).
+            sync.peers_gated = tracing::field::Empty,
+            sync.gated = tracing::field::Empty,
+            // The stash answered this pull through its batch endpoint (`stash_batch`), so it was
+            // not synced over QUIC.
+            sync.via_batch = tracing::field::Empty,
             sync.repeater_peers = tracing::field::Empty,
             // Peers that delivered at least one entry this pass — each is a `peer.contact`.
             sync.peers_delivered = tracing::field::Empty,
@@ -4769,6 +5215,12 @@ impl LocationNode {
         }
         telemetry::set_parent(&span, traceparent.as_deref());
         async move {
+            // A budgeted pull is a background one (the native runtimes'); the app on screen pulls
+            // unbudgeted and is never floored.
+            if budget.is_some() && !dial_gate::claim_background_pull() {
+                tracing::Span::current().record("sync.gated", "floor");
+                return Ok(PullReport::default());
+            }
             if dialed < requested {
                 tracing::warn!(
                     skipped = requested - dialed,
@@ -4825,6 +5277,66 @@ impl LocationNode {
                 .collect();
             tracing::Span::current().record("sync.repeater_peers", repeater_count.len());
 
+            // A friend's phone is asked only for its OWN namespace, and only when something says it
+            // is awake (`dial_gate`). It used to be handed every namespace: one dial per namespace
+            // per friend, ~250 a pull with 14 friends, nearly all to phones asleep in a pocket,
+            // at ~145 KB of unanswered handshake each (2026-11-21). The stash and the repeaters
+            // hold every namespace and are asked for all of them.
+            let owners: HashMap<[u8; 32], [u8; 32]> = friend_namespaces.iter().copied().collect();
+            let mut shared = Vec::new();
+            let mut gated = 0usize;
+            for addr in peers {
+                let id = *addr.id.as_bytes();
+                if !friends.contains(&id) {
+                    shared.push(addr);
+                } else if !dial_gate::allow_friend(&id) {
+                    gated += 1;
+                } else if let Some(namespace) = owners.get(&id) {
+                    repeater_peers.entry(*namespace).or_default().push(addr);
+                }
+            }
+            tracing::Span::current().record("sync.peers_gated", gated);
+            // Every friend's trail from the stash in one HTTPS request when it can (see
+            // `stash_batch`), and then no QUIC sync with the stash at all: 18 namespace syncs
+            // and a blob fetch per changed friend, about 1 MB a pull (2026-11-21).
+            let mut shared = shared;
+            if let Ok(config) = self.delivery_config().await {
+                if let Some((base_url, psk)) = config.stash() {
+                    let timeout = deadline
+                        .map(|end| end.saturating_duration_since(n0_future::time::Instant::now()))
+                        .unwrap_or(std::time::Duration::from_secs(15))
+                        .min(std::time::Duration::from_secs(15));
+                    let answered = self
+                        .stash_batch(base_url, psk.as_deref(), false, true, timeout)
+                        .await
+                        .is_ok();
+                    // Tell the app now, not when the pass ends: the rest of it is spent on friends'
+                    // phones (p90 25 s), and an app being opened is holding its map back for this.
+                    // No authors means "the stash has had its say, read the replica". It is said for
+                    // a failure too, because then there is nothing left worth holding a map for. A
+                    // budgeted pull is a background one, whose caller reports it by itself.
+                    if budget.is_none() {
+                        if let Some(listener) = self.replica_listener.get() {
+                            listener.on_friend_entries(Vec::new());
+                        }
+                    }
+                    if answered {
+                        if let Some(stash) = self.peer_roles().await.stash().copied() {
+                            shared.retain(|addr| addr.id.as_bytes() != &stash);
+                        }
+                        tracing::Span::current().record("sync.via_batch", true);
+                    }
+                }
+            }
+            let peers = shared;
+            let dialed_endpoints: Vec<EndpointId> = dialed_endpoints
+                .into_iter()
+                .filter(|id| {
+                    let id = id.as_bytes();
+                    !friends.contains(id) || dial_gate::allow_friend(id)
+                })
+                .collect();
+
             // A friend's profile, card included, is held sealed by the stash and by the repeaters
             // that carry them, so it is taken from those as well as from their phone.
             let profile_relays = self.profile_relays(&friends).await;
@@ -4847,7 +5359,10 @@ impl LocationNode {
 
             // Reopened profile replicas are not syncing. Wait for known friends' cards alongside
             // the trail pass, then persist what arrived before a native-only node can shut down.
-            let profile_budget = if friend_namespaces.is_empty() {
+            // Floored only when a stash or repeater is there to carry a missed edit later.
+            let profile_budget = if friend_namespaces.is_empty()
+                || (dial_gate::active() && !claim_profile_refresh())
+            {
                 std::time::Duration::ZERO
             } else {
                 deadline
@@ -4873,8 +5388,19 @@ impl LocationNode {
                     let _ = tokio::time::timeout(remaining, self.read_repeater_cards()).await;
                 }
             };
+            // A read-only stash is read from and never handed our own namespace.
+            let withhold_own: Vec<EndpointId> = match self.delivery_config().await {
+                Ok(config) if config.stash_carrying().is_none() => self
+                    .peer_roles()
+                    .await
+                    .stash()
+                    .and_then(|stash| EndpointId::from_bytes(stash).ok())
+                    .into_iter()
+                    .collect(),
+                _ => Vec::new(),
+            };
             let (pass, ()) = tokio::join!(
-                trail.sync_all_until(peers, repeater_peers, deadline),
+                trail.sync_all_until(peers, repeater_peers, deadline, &withhold_own),
                 profile_refresh
             );
             let pass = pass.map_err(|e| {
@@ -5343,8 +5869,8 @@ fn peer_roles_from(
     };
     // The stash goes FIRST in the delivery list when it is opted into (`DeliveryConfig`), and
     // only then; `PeerRoles::new` still lets a friend's recipient record win that position.
-    let stash = delivery.and_then(|store| {
-        let config = store.get();
+    let config = delivery.map(|store| store.get());
+    let stash = config.as_ref().and_then(|config| {
         config
             .stash_base_url
             .as_ref()
@@ -5352,6 +5878,12 @@ fn peer_roles_from(
             .and_then(|ticket| ticket.parse::<EndpointTicket>().ok())
             .map(|ticket| *ticket.endpoint_addr().id.as_bytes())
     });
+    // Only a stash that carries our trail lets the gate hold back pushes to friends' phones; a
+    // read-only one serves THEIR trails and does nothing for ours.
+    let stash_carries = stash.is_some()
+        && config
+            .as_ref()
+            .is_some_and(|config| config.stash_carrying().is_some());
     // Every repeater in every roster this phone knows, with its roster's owner, so a fix a
     // repeater handed over can say whose repeater it was.
     let repeaters: Vec<([u8; 32], [u8; 32])> = rosters
@@ -5362,6 +5894,11 @@ fn peer_roles_from(
                 .collect()
         })
         .unwrap_or_default();
+    // The gate needs the same answer, and this is where it is computed.
+    dial_gate::set_friends(
+        friends.iter().copied(),
+        stash_carries || !repeaters.is_empty(),
+    );
     contact::PeerRoles::new(friends, stash).with_repeaters(repeaters)
 }
 
@@ -5414,6 +5951,9 @@ impl docs::ReplicaObserver for ReplicaWatch {
                     .collect();
                 for author in &authors {
                     contact::record_provenance(&roles, author, &peer, &path);
+                }
+                if matches!(roles.role(&peer), "repeater" | "stash") {
+                    carrier_stats::delivered(&peer, authors.len() as u32);
                 }
             }
         });
@@ -5938,6 +6478,10 @@ impl publish::PublishSink for NodeSink<'_> {
     /// Reads the peer set from [`crate::delivery`] rather than taking it as an argument, because
     /// the caller that most needs this — an OS location callback with no JS context alive — has
     /// nowhere to get it from. `set_delivery_config` is what keeps it current.
+    async fn visited(&self, fix: &LocationFix) {
+        self.node.record_own_visited(fix).await;
+    }
+
     async fn flush(&self) -> Result<publish::FlushOutcome, publish::PublishError> {
         let node = self.node;
         let config = node
@@ -5968,18 +6512,64 @@ impl publish::PublishSink for NodeSink<'_> {
         };
         // Under a caller's deadline, a push that cannot fit is not started. Recorded as a span of
         // its own: a deferred push leaves no `trail.push`, and an absence is not evidence.
-        let budget = self.push_budget();
-        if budget < PUSH_MIN_BUDGET {
+        let deferred = |budget: std::time::Duration| {
             tracing::info_span!(
                 "trail.push.deferred",
                 push.budget_ms = budget.as_millis() as u64,
-                sync.peers_requested = config.peer_tickets.len(),
+                sync.peers_requested = config.push_tickets().len(),
             )
             .in_scope(|| {});
-            return Ok(publish::FlushOutcome::Deferred);
+            publish::FlushOutcome::Deferred
+        };
+        let budget = self.push_budget();
+        if budget < PUSH_MIN_BUDGET {
+            return Ok(deferred(budget));
+        }
+        // The stash first, through its batch endpoint when it has one: the entries and their bytes
+        // in one HTTPS request, instead of a QUIC sync and a QUIC fetch-back (~60 KB a publish,
+        // 2026-11-21). It answers with whatever friends published since, for free. Friends that
+        // look awake and our repeaters are still reached by the push below, without the stash.
+        let mut tickets = config.push_tickets();
+        let mut batched = false;
+        if let Some((base_url, psk)) = config.stash_carrying() {
+            let timeout = budget.min(std::time::Duration::from_secs(15));
+            if node
+                // Friends' news rides along only when a background pull is due anyway: every
+                // friend heartbeats every five minutes, and reading all of them on every publish
+                // is ~14 MB a day with 14 friends. Taking the floor here also means the platform's
+                // own background pull skips this hour.
+                .stash_batch(
+                    base_url,
+                    psk.as_deref(),
+                    true,
+                    dial_gate::claim_background_pull(),
+                    timeout,
+                )
+                .await
+                .is_ok()
+            {
+                batched = true;
+                if let Some(stash) = node.peer_roles().await.stash().copied() {
+                    tickets.retain(|ticket| {
+                        ticket
+                            .parse::<EndpointTicket>()
+                            .map_or(true, |t| t.endpoint_addr().id.as_bytes() != &stash)
+                    });
+                }
+            }
+        }
+        // The batch spent some of the caller's time, a re-grant more of it. What is left bounds the
+        // push; with too little, the entries have either reached the stash already or are owed.
+        let budget = self.push_budget();
+        if budget < PUSH_MIN_BUDGET {
+            return Ok(if batched {
+                publish::FlushOutcome::Pushed
+            } else {
+                deferred(budget)
+            });
         }
         // This is the push. Its success or failure is the whole of whether the entries left.
-        node.push_trail_within(config.peer_tickets.clone(), budget)
+        node.push_trail_within(tickets, budget)
             .await
             .map_err(|e| publish::PublishError::Send(e.to_string()))?;
         if let Some(carriers) = carriers_only {
@@ -6005,7 +6595,7 @@ impl publish::PublishSink for NodeSink<'_> {
         //
         // Under a deadline it gets whatever the push left, and is skipped when that is nothing:
         // the push is what the friend's map reads, and the stash reports a missing blob itself.
-        if let Some((base_url, psk)) = config.stash() {
+        if let Some((base_url, psk)) = config.stash_carrying().filter(|_| !batched) {
             let upload = node.upload_trail_content(base_url.to_string(), psk);
             let result = match self.deadline {
                 None => Some(upload.await),
@@ -6066,6 +6656,7 @@ impl DrainPorts {
             quality: gate::FixQualityConfig::default(),
             lock: &node.drain_lock,
             clock: &publish::SystemClock,
+            app_limits: node.stored_sharing_limits(),
         }
     }
 }
@@ -6283,7 +6874,7 @@ async fn resolve_bump_with(handle: &BleHandle, timeout: std::time::Duration) -> 
 mod null_fix_tests {
     use super::{
         decode_fix_payload, encode_fix_payload, pad, LocationFix, FIX_STATE_LIVE, FIX_STATE_NO_FIX,
-        FIX_STATE_PARKED,
+        FIX_STATE_PARKED, LIMIT_FOREGROUND_ONLY, LIMIT_LOW_BATTERY,
     };
     use crate::crypto;
     use crate::docs::{encode_key, encode_nul_key, encode_rsy_key};
@@ -6297,6 +6888,7 @@ mod null_fix_tests {
             ts: 1_786_000_000_000,
             state: None,
             published_delta_s: None,
+            limits: None,
         }
     }
 
@@ -6354,6 +6946,7 @@ mod null_fix_tests {
         let stamped = LocationFix {
             state: Some(FIX_STATE_PARKED),
             published_delta_s: Some(3_600),
+            limits: None,
             ..fix()
         };
         let frame = encode_fix_payload(Some(&stamped)).unwrap();
@@ -6362,6 +6955,31 @@ mod null_fix_tests {
             postcard::from_bytes(pad::unpad(&frame).unwrap()).expect("must still decode");
         assert_eq!(seen_by_old_build.ts, stamped.ts);
         assert_eq!(seen_by_old_build.lat, stamped.lat);
+    }
+
+    /// `limits` is appended after the stamps, so it reads as `None` from a sender that predates it
+    /// and round-trips from one that sets it.
+    #[test]
+    fn the_limits_bits_survive_the_padded_round_trip() {
+        let limited = LocationFix {
+            state: Some(FIX_STATE_LIVE),
+            published_delta_s: Some(0),
+            limits: Some(LIMIT_FOREGROUND_ONLY | LIMIT_LOW_BATTERY),
+            ..fix()
+        };
+        let back = decode_fix_payload(&encode_fix_payload(Some(&limited)).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.limits, Some(LIMIT_FOREGROUND_ONLY | LIMIT_LOW_BATTERY));
+
+        let older = LocationFix {
+            limits: None,
+            ..limited
+        };
+        let back = decode_fix_payload(&encode_fix_payload(Some(&older)).unwrap())
+            .unwrap()
+            .unwrap();
+        assert_eq!(back.limits, None);
     }
 
     /// The stamps survive a real seal/open round trip, not just an encode.
@@ -6376,6 +6994,7 @@ mod null_fix_tests {
             let sent = LocationFix {
                 state,
                 published_delta_s: delta,
+                limits: None,
                 ..fix()
             };
             let frame = encode_fix_payload(Some(&sent)).unwrap();

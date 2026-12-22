@@ -855,6 +855,62 @@ impl SessionManager {
         Ok(false)
     }
 
+    /// Either role: step the session in use onto a **new ratchet key** `verified` carries for us,
+    /// without consuming the fix inside. Returns whether the ratchet stepped.
+    ///
+    /// This is what keeps a session alive on a phone nobody opens. §4.5 drops a peer whose last
+    /// fresh ratchet key is older than `T_lapse`, and until this existed the only thing that
+    /// took a peer's key in was [`open`](Self::open) — a read, which only a mounted app performs.
+    /// A phone that published and pulled natively for a day therefore dropped every friend it
+    /// had, each of whom dropped it back, and the pair waited on a restart that needs both
+    /// phones awake in turn. On 2026-12-18 an iPhone unopened for 38 h was sealing for 5 of its
+    /// 11 friends, and exactly those 5 had restarted within the day.
+    ///
+    /// Stepping here is the same DH ratchet a read performs ([`RatchetState::prime`]), so the
+    /// next envelope we seal carries a fresh key of ours, the peer's process steps on that, and
+    /// the two keep each other inside `T_lapse` for as long as both are running — which is the
+    /// property §4.5 asks for: a device that has stopped stops contributing.
+    ///
+    /// Only the session in use, and only a wrap whose locator our own derivation reproduces
+    /// (`matches`), so another recipient's wrap or a header from a session we replaced moves
+    /// nothing. A leader's unanswered restart is answered by it: the follower sealed under the
+    /// restarted session, so it has it.
+    pub fn keep_alive(
+        &self,
+        author: &[u8],
+        verified: &VerifiedEnvelope,
+        now_ms: u64,
+    ) -> Result<bool, SessionError> {
+        let _guard = self.lock()?;
+        // A damaged record is recovery's to replace, not ours to step.
+        let Ok(Some(mut record)) = self.store.load_record(author) else {
+            return Ok(false);
+        };
+        let window = self.window();
+        let Some(entry) = record.current.as_mut() else {
+            return Ok(false);
+        };
+        let mut keys = OsRatchetKeys;
+        for loc in verified.locators() {
+            if entry.state.holds_peer_key(&loc.header)
+                || !entry.state.matches(&loc.header, &loc.kid, window)
+            {
+                continue;
+            }
+            entry.state.prime(&loc.header, now_ms, window, &mut keys)?;
+            let answered = entry.pending_boot.take().is_some();
+            self.store.save_record(author, &record)?;
+            tracing::debug!(
+                sc.peer = %crate::telemetry::short_hex(author),
+                ratchet.epoch = loc.header.epoch,
+                restart_answered = answered,
+                "stepped the ratchet on the peer's new key without reading the envelope"
+            );
+            return Ok(true);
+        }
+        Ok(false)
+    }
+
     /// Install `state` as a follower's session in use and persist it. Caller holds `critical`.
     fn adopt(
         &self,

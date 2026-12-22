@@ -45,8 +45,8 @@ use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, Result};
+#[cfg(feature = "live")]
 use axum::{
-    body::Bytes,
     extract::{Path, Request, State},
     http::StatusCode,
     middleware::{self, Next},
@@ -54,18 +54,20 @@ use axum::{
     routing::{delete, get, post},
     Json, Router as AxumRouter,
 };
+use bytes::Bytes;
 use iroh::{protocol::Router, Endpoint, RelayMap, RelayMode, SecretKey};
-use iroh_blobs::{
-    store::{fs::FsStore, mem::MemStore},
-    BlobsProtocol, Hash,
-};
+#[cfg(feature = "persistent")]
+use iroh_blobs::store::fs::FsStore;
+use iroh_blobs::{store::mem::MemStore, BlobsProtocol, Hash};
 use iroh_docs::{api::Doc, engine::LiveEvent, protocol::Docs, store::Query, DocTicket};
 use iroh_gossip::net::Gossip;
 use iroh_tickets::endpoint::EndpointTicket;
 use n0_future::StreamExt;
 use tokio::sync::Mutex;
 
+#[cfg(feature = "live")]
 use crate::api::{parse_namespace_hex, parse_platform, validate_register, RegisterRequest};
+#[cfg(feature = "live")]
 use crate::auth::{authorize, bearer_token};
 use crate::book::NamespaceBook;
 use crate::content::ContentIndex;
@@ -74,6 +76,13 @@ use crate::repeater::{Repeater, RepeaterProtocol};
 use crate::retention::{release_decisions, RetentionEntry, RetentionPolicy};
 use crate::subscriptions::{NamespaceId as NsBytes, NamespaceRegistry, PushSubscription};
 use crate::waker::{NoopWaker, Waker};
+#[cfg(feature = "live")]
+use streetcryptid_repeater::stash_batch::{
+    decode_request, encode_response, BATCH_CONTENT_TYPE, BATCH_PATH,
+};
+use streetcryptid_repeater::stash_batch::{
+    entry_cost, BatchEntry, BatchRequest, BatchResponse, PublishStatus, MAX_RESPONSE_BYTES,
+};
 
 /// How often the settle loop re-checks whether pushed/downloaded bytes have landed.
 const SETTLE_INTERVAL_MS: u64 = 250;
@@ -152,6 +161,220 @@ pub enum PutOutcome {
     HashMismatch,
 }
 
+/// See [`StashNode::set_admission`].
+static ADMISSION: std::sync::OnceLock<Arc<dyn Fn(ConnAdmission, usize) -> bool + Send + Sync>> =
+    std::sync::OnceLock::new();
+
+/// Where [`StashNode::set_admission`]'s check is being asked.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ConnAdmission {
+    /// A peer's first packet, before any handshake work: refusing here costs one Initial close,
+    /// and nothing the handshake would have allocated (connection ids, TLS state) is ever made.
+    Incoming,
+    /// One of our own dials, before it starts.
+    Dial,
+    /// A connection either way whose handshake just finished: the last chance to refuse it
+    /// before a protocol handler holds it.
+    Handshaken,
+}
+
+/// Connections this process's nodes hold that passed the handshake and have not closed, counted
+/// by [`AdmissionHook`] (so only while an admission check is set). See
+/// [`StashNode::live_connections`].
+static LIVE_CONNECTIONS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
+
+/// See [`StashNode::set_reaper`].
+static REAPER: std::sync::OnceLock<Reaper> = std::sync::OnceLock::new();
+
+/// When to close idle connections, and which: [`StashNode::set_reaper`].
+struct Reaper {
+    /// Given how many connections are live, whether the node is short of room for more.
+    short: Arc<dyn Fn(usize) -> bool + Send + Sync>,
+    /// A connection is a candidate once it has carried no stream data for this long.
+    idle: std::time::Duration,
+}
+
+/// How often the reaper looks.
+const REAP_EVERY: std::time::Duration = std::time::Duration::from_secs(5);
+/// The close code of a connection the reaper closed.
+pub const REAPED_IDLE: u32 = 0x5c_b6;
+
+/// A connection [`AdmissionHook`] let through and has not seen close, for the reaper.
+struct Tracked {
+    id: usize,
+    conn: iroh::endpoint::WeakConnectionHandle,
+    /// Stream frames sent and received when last looked at, and since when that count has held.
+    frames: u64,
+    quiet_since: std::time::Instant,
+}
+
+/// Every [`Tracked`] connection, while a reaper is set.
+static TRACKED: std::sync::Mutex<Vec<Tracked>> = std::sync::Mutex::new(Vec::new());
+
+/// Stream frames either way: application data. Keep-alive pings and path probing are other
+/// frames, so a connection that only keeps itself alive counts as quiet.
+fn stream_frames(conn: &iroh::endpoint::Connection) -> u64 {
+    let stats = conn.stats();
+    stats.frame_rx.stream + stats.frame_tx.stream
+}
+
+/// One look: refresh every tracked connection's quiet time and, while the node is short of room,
+/// close the connection that has been quiet longest, if longer than the reaper's `idle`. Returns
+/// how many it closed.
+fn reap_once(reaper: &Reaper, now: std::time::Instant) -> usize {
+    let mut tracked = TRACKED.lock().expect("tracked connections poisoned");
+    tracked.retain_mut(|t| match t.conn.upgrade() {
+        Some(conn) => {
+            let frames = stream_frames(&conn);
+            if frames != t.frames {
+                t.frames = frames;
+                t.quiet_since = now;
+            }
+            true
+        }
+        None => false,
+    });
+    let mut closed = 0;
+    // `live` counts down as we close: a closed connection takes a moment to let go of its memory,
+    // and asking `short` again with the old count would close the next one for nothing.
+    let mut live = LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    while (reaper.short)(live) {
+        let Some(at) = tracked
+            .iter()
+            .enumerate()
+            .filter(|(_, t)| now.duration_since(t.quiet_since) >= reaper.idle)
+            .min_by_key(|(_, t)| t.quiet_since)
+            .map(|(i, _)| i)
+        else {
+            break;
+        };
+        let t = tracked.swap_remove(at);
+        if let Some(conn) = t.conn.upgrade() {
+            tracing::info!(
+                remote = %conn.remote_id().fmt_short(),
+                alpn = %String::from_utf8_lossy(conn.alpn()),
+                quiet_secs = now.duration_since(t.quiet_since).as_secs(),
+                live,
+                "stash: closing an idle connection to make room"
+            );
+            conn.close(iroh::endpoint::VarInt::from_u32(REAPED_IDLE), b"idle");
+            closed += 1;
+        }
+        live = live.saturating_sub(1);
+        // One at a time per look, unless the node is far over: memory is given back as the
+        // closed connection drains, and the next look sees it.
+        if closed >= 4 {
+            break;
+        }
+    }
+    closed
+}
+
+/// Run [`reap_once`] every [`REAP_EVERY`], for the life of the process.
+fn start_reaper() {
+    static STARTED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+    let Some(reaper) = REAPER.get() else {
+        return;
+    };
+    if STARTED.swap(true, std::sync::atomic::Ordering::Relaxed) {
+        return;
+    }
+    tokio::spawn(async move {
+        let mut tick = tokio::time::interval(REAP_EVERY);
+        tick.set_missed_tick_behavior(tokio::time::MissedTickBehavior::Delay);
+        loop {
+            tick.tick().await;
+            reap_once(reaper, std::time::Instant::now());
+        }
+    });
+}
+
+fn admitted(at: ConnAdmission) -> bool {
+    let live = LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed);
+    ADMISSION.get().is_none_or(|admit| admit(at, live))
+}
+
+/// Refuses connections, both ways, while [`StashNode::set_admission`]'s check says no, and counts
+/// the ones it lets through until they close.
+#[derive(Debug)]
+struct AdmissionHook;
+
+impl iroh::endpoint::EndpointHooks for AdmissionHook {
+    fn before_connect<'a>(
+        &'a self,
+        _remote_addr: &'a iroh::EndpointAddr,
+        _alpn: &'a [u8],
+    ) -> impl std::future::Future<Output = iroh::endpoint::BeforeConnectOutcome> + Send + 'a {
+        async {
+            if admitted(ConnAdmission::Dial) {
+                iroh::endpoint::BeforeConnectOutcome::Accept
+            } else {
+                iroh::endpoint::BeforeConnectOutcome::Reject
+            }
+        }
+    }
+
+    fn after_handshake<'a>(
+        &'a self,
+        conn: &'a iroh::endpoint::Connection,
+    ) -> impl std::future::Future<Output = iroh::endpoint::AfterHandshakeOutcome> + Send + 'a {
+        async move {
+            if !admitted(ConnAdmission::Handshaken) {
+                return iroh::endpoint::AfterHandshakeOutcome::Reject {
+                    error_code: iroh::endpoint::VarInt::from_u32(ADMISSION_REFUSED),
+                    reason: b"busy".to_vec(),
+                };
+            }
+            // Registered while the hook's caller still holds the connection, so `closed`
+            // is guaranteed to resolve (iroh's `WeakConnectionHandle::closed`); the weak
+            // handle does not keep it open.
+            let weak = conn.weak_handle();
+            let closed = weak.closed();
+            LIVE_CONNECTIONS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            let id = REAPER.get().map(|_| {
+                static NEXT: std::sync::atomic::AtomicUsize =
+                    std::sync::atomic::AtomicUsize::new(0);
+                let id = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                TRACKED
+                    .lock()
+                    .expect("tracked connections poisoned")
+                    .push(Tracked {
+                        id,
+                        conn: weak,
+                        frames: stream_frames(conn),
+                        quiet_since: std::time::Instant::now(),
+                    });
+                start_reaper();
+                id
+            });
+            tokio::spawn(async move {
+                let _ = closed.await;
+                LIVE_CONNECTIONS.fetch_sub(1, std::sync::atomic::Ordering::Relaxed);
+                if let Some(id) = id {
+                    TRACKED
+                        .lock()
+                        .expect("tracked connections poisoned")
+                        .retain(|t| t.id != id);
+                }
+            });
+            iroh::endpoint::AfterHandshakeOutcome::Accept
+        }
+    }
+}
+
+/// The close code a connection refused by [`StashNode::set_admission`] carries.
+pub const ADMISSION_REFUSED: u32 = 0x5c_b5;
+
+/// See [`StashNode::set_crypto_provider`].
+static CRYPTO_PROVIDER: std::sync::OnceLock<Arc<rustls::crypto::CryptoProvider>> =
+    std::sync::OnceLock::new();
+
+/// See [`StashNode::set_ca_tls_config`].
+static CA_TLS_CONFIG: std::sync::OnceLock<iroh::tls::CaTlsConfig> = std::sync::OnceLock::new();
+
+/// See [`StashNode::set_dns_resolver`].
+static DNS_RESOLVER: std::sync::OnceLock<iroh::dns::DnsResolver> = std::sync::OnceLock::new();
+
 /// Where a node keeps its replica.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Storage {
@@ -159,6 +382,7 @@ pub enum Storage {
     Memory,
     /// On disk under this directory: `docs/` holds the replica, `blobs/` the ciphertext, and
     /// `namespaces.json` the [`NamespaceBook`] of every grant.
+    #[cfg(feature = "persistent")]
     Persistent(PathBuf),
     /// A repeater (streetCryptid `docs/social/REPEATERS.md` §5.1): the replica and the ciphertext
     /// in RAM, exactly as [`Storage::Memory`], and only what makes it the same repeater on disk
@@ -173,6 +397,11 @@ pub struct StashNode {
     endpoint: Endpoint,
     docs: Docs,
     blobs: iroh_blobs::api::Store,
+    /// One blob downloader for the node's life ([`Self::fetch_content`]). Each `Downloader` owns a
+    /// connection-pool actor that holds a sender to itself, so dropping the handle never stops
+    /// it: one per fetch leaked a pool (about 64 KiB of channels and preallocated futures) per
+    /// fetch for the life of the process, which on the ESP32 was most of what a load left behind.
+    downloader: iroh_blobs::api::downloader::Downloader,
     registry: Arc<NamespaceRegistry>,
     delivery: Arc<dyn DeliveryService>,
     waker: Arc<dyn Waker>,
@@ -186,7 +415,7 @@ pub struct StashNode {
     /// keys may reference the same bytes and can be released independently.
     tracked: Mutex<HashMap<(NsBytes, Vec<u8>, Hash), TrackedEntry>>,
     arrivals: tokio::sync::broadcast::Sender<u64>,
-    arrival_count: std::sync::atomic::AtomicU64,
+    arrival_count: portable_atomic::AtomicU64,
     namespace_watchers: std::sync::Mutex<HashMap<NsBytes, tokio::task::AbortHandle>>,
     /// Every grant, on disk — `Some` only for a node with a directory. See [`crate::book`].
     book: Option<std::sync::Mutex<NamespaceBook>>,
@@ -293,6 +522,84 @@ impl StashNode {
         Self::spawn_with_relays(storage, secret, retention, relays, delivery, waker).await
     }
 
+    /// Hand every node this process builds afterwards `resolver` for iroh's DNS (relay hosts,
+    /// endpoint lookups). The ESP32 repeater sets one that asks lwIP, the board's own resolver:
+    /// iroh's default reads `/etc/resolv.conf`, which ESP-IDF has not got, and falls back to a
+    /// fixed public nameserver list (root `AGENTS.md`: iroh's DNS is the OS resolver). First call
+    /// wins; elsewhere nothing is set and iroh keeps its own.
+    pub fn set_dns_resolver(resolver: iroh::dns::DnsResolver) {
+        let _ = DNS_RESOLVER.set(resolver);
+    }
+
+    /// Before every connection this process's nodes make or accept, ask `admit` where it is
+    /// being asked ([`ConnAdmission`]) and how many connections are already live; a `false` refuses
+    /// it. An incoming one is asked twice: on its first packet, and after its handshake. The ESP32 repeater says no past a connection cap and while its PSRAM is short: under
+    /// ten clients' worth of syncs it ran out of all 8 MiB in a minute and aborted, where a
+    /// refused phone simply retries later or goes to another carrier. Set before the node is
+    /// built. First call wins; elsewhere nothing is set and every connection is admitted.
+    pub fn set_admission(admit: impl Fn(ConnAdmission, usize) -> bool + Send + Sync + 'static) {
+        let _ = ADMISSION.set(Arc::new(admit));
+    }
+
+    /// While `short(live connections)` says the node is short of room, close the connection that
+    /// has carried no stream data for longest, once it has been quiet for `idle`; one a look,
+    /// every few seconds. Needs [`Self::set_admission`] (it watches the connections that lets
+    /// through). The ESP32 repeater sets it: iroh keeps every connection alive with pings, so
+    /// a connection a peer is not using is never closed for idleness, and each holds ~80 KiB of
+    /// its 8 MiB. On 2026-12-15 thirty-four held it all night and the board turned its owner's
+    /// phone away (about a thousand refusals) instead. A peer whose connection was closed dials
+    /// again when it has something to say. First call wins; elsewhere nothing is closed.
+    pub fn set_reaper(
+        short: impl Fn(usize) -> bool + Send + Sync + 'static,
+        idle: std::time::Duration,
+    ) {
+        let _ = REAPER.set(Reaper {
+            short: Arc::new(short),
+            idle,
+        });
+    }
+
+    /// What the reaper watches: each live connection's ALPN and how long it has carried no stream
+    /// data, quietest first. Empty unless [`Self::set_reaper`] is set.
+    pub fn connection_quiet_times() -> Vec<(String, std::time::Duration)> {
+        let now = std::time::Instant::now();
+        let mut out: Vec<(String, std::time::Duration)> = TRACKED
+            .lock()
+            .expect("tracked connections poisoned")
+            .iter()
+            .filter_map(|t| {
+                let conn = t.conn.upgrade()?;
+                Some((
+                    String::from_utf8_lossy(conn.alpn()).into_owned(),
+                    now.duration_since(t.quiet_since),
+                ))
+            })
+            .collect();
+        out.sort_by(|a, b| b.1.cmp(&a.1));
+        out
+    }
+
+    /// Connections past the handshake and not yet closed, across this process's nodes. Counted
+    /// only while [`Self::set_admission`] is set; 0 otherwise.
+    pub fn live_connections() -> usize {
+        LIVE_CONNECTIONS.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// Build every node's endpoint over `provider` instead of iroh's default. The ESP32 repeater
+    /// passes one with AES-128-GCM alone, in hardware: ring's is 0.35 MB/s on that core, and its
+    /// ChaCha20-Poly1305 corrupts the heap there. First call wins; elsewhere iroh's default.
+    pub fn set_crypto_provider(provider: Arc<rustls::crypto::CryptoProvider>) {
+        let _ = CRYPTO_PROVIDER.set(provider);
+    }
+
+    /// Verify relay (and other HTTPS) certificates with `config` instead of iroh's embedded
+    /// webpki roots. The ESP32 repeater passes one that remembers chains it already verified:
+    /// relay reconnects otherwise redo the chain's P-384 signatures, a third of that core's CPU.
+    /// First call wins; elsewhere iroh's default.
+    pub fn set_ca_tls_config(config: iroh::tls::CaTlsConfig) {
+        let _ = CA_TLS_CONFIG.set(config);
+    }
+
     /// [`Self::spawn_with`] with independently authenticated relay entries. `None` preserves
     /// the N0 preset; desktop settings supply a map without changing the server's env contract.
     pub async fn spawn_with_relays(
@@ -308,6 +615,18 @@ impl StashNode {
             Endpoint::builder(iroh::endpoint::presets::N0).secret_key(secret);
         if let Some(relays) = relays {
             endpoint_builder = endpoint_builder.relay_mode(RelayMode::Custom(relays));
+        }
+        if let Some(resolver) = DNS_RESOLVER.get() {
+            endpoint_builder = endpoint_builder.dns_resolver(resolver.clone());
+        }
+        if let Some(config) = CA_TLS_CONFIG.get() {
+            endpoint_builder = endpoint_builder.ca_tls_config(config.clone());
+        }
+        if let Some(provider) = CRYPTO_PROVIDER.get() {
+            endpoint_builder = endpoint_builder.crypto_provider(provider.clone());
+        }
+        if ADMISSION.get().is_some() {
+            endpoint_builder = endpoint_builder.hooks(AdmissionHook);
         }
         let endpoint = endpoint_builder
             .bind()
@@ -330,7 +649,7 @@ impl StashNode {
             Storage::Memory | Storage::MemoryRepeater(_) => {
                 let (book, repeater) = match &storage {
                     Storage::MemoryRepeater(dir) => {
-                        std::fs::create_dir_all(dir)
+                        crate::disk::create_dir_all(dir)
                             .map_err(|e| anyhow!("create {}: {e}", dir.display()))?;
                         let book = NamespaceBook::load(dir.join("namespaces.json"))
                             .map_err(|e| anyhow!("{e}"))?;
@@ -366,6 +685,7 @@ impl StashNode {
                     .map_err(|e| anyhow!("spawn docs: {e}"))?;
                 ((*mem).clone(), docs, book, repeater)
             }
+            #[cfg(feature = "persistent")]
             Storage::Persistent(dir) => {
                 // The same stores the phones use (`modules/iroh-location/rust/src/lib.rs`). No GC
                 // config yet: the content ledger only learns what the replica holds in `restore`
@@ -404,6 +724,15 @@ impl StashNode {
             .accept(iroh_gossip::ALPN, gossip.clone())
             .accept(iroh_blobs::ALPN, BlobsProtocol::new(&blobs, None))
             .accept(iroh_docs::ALPN, docs.clone());
+        if ADMISSION.get().is_some() {
+            router = router.incoming_filter(Arc::new(|_| {
+                if admitted(ConnAdmission::Incoming) {
+                    iroh::protocol::IncomingFilterOutcome::Accept
+                } else {
+                    iroh::protocol::IncomingFilterOutcome::Reject
+                }
+            }));
+        }
         if let Some(repeater) = &repeater {
             router = router.accept(
                 streetcryptid_repeater::wire::ALPN,
@@ -413,6 +742,7 @@ impl StashNode {
         let router = router.spawn();
 
         let node = Arc::new(Self {
+            downloader: blobs.downloader(&endpoint),
             endpoint,
             docs,
             blobs,
@@ -424,7 +754,7 @@ impl StashNode {
             content,
             tracked: Mutex::new(HashMap::new()),
             arrivals: tokio::sync::broadcast::channel(64).0,
-            arrival_count: std::sync::atomic::AtomicU64::new(0),
+            arrival_count: portable_atomic::AtomicU64::new(0),
             namespace_watchers: std::sync::Mutex::new(HashMap::new()),
             book,
             repeater,
@@ -1142,6 +1472,129 @@ impl StashNode {
         self.handles.lock().await.get(&ns).cloned()
     }
 
+    /// `POST /v1/batch`: take a phone's publishes and answer its whole pull in one request (see
+    /// `streetcryptid_repeater::stash_batch`). Entries go into the replica through the same insert
+    /// a sync uses, so the namespace watcher tracks and wakes for them as for any other arrival;
+    /// their bytes go into the blob store first, so nothing is fetched back.
+    #[tracing::instrument(
+        name = "stash.batch",
+        skip_all,
+        fields(
+            batch.publish = request.publish.len(),
+            batch.pull = request.pull.len(),
+            batch.stored = tracing::field::Empty,
+            batch.entries_out = tracing::field::Empty,
+            batch.bytes_out = tracing::field::Empty,
+            batch.truncated = tracing::field::Empty,
+        )
+    )]
+    pub async fn batch(&self, request: BatchRequest) -> BatchResponse {
+        let mut response = BatchResponse::default();
+        for item in request.publish {
+            let status = self.batch_publish(item).await;
+            response.published.push(status);
+        }
+        let mut budget = MAX_RESPONSE_BYTES;
+        'namespaces: for cursor in request.pull {
+            if !self.registry.is_known(&cursor.namespace) {
+                continue;
+            }
+            let Some(doc) = self.handle(cursor.namespace).await else {
+                continue;
+            };
+            let Ok(stream) = doc
+                .get_many_signed(Query::single_latest_per_key().build())
+                .await
+            else {
+                continue;
+            };
+            tokio::pin!(stream);
+            while let Some(Ok(signed)) = stream.next().await {
+                let entry = signed.entry();
+                if entry.timestamp() <= cursor.since_us || entry.content_len() == 0 {
+                    continue;
+                }
+                let Some(content) = self
+                    .content_bytes(&cursor.namespace, entry.content_hash())
+                    .await
+                else {
+                    continue;
+                };
+                let Ok(encoded) = postcard::to_allocvec(&signed) else {
+                    continue;
+                };
+                let item = BatchEntry {
+                    namespace: cursor.namespace,
+                    entry: encoded,
+                    content,
+                };
+                let cost = entry_cost(&item);
+                if cost > budget {
+                    response.truncated = true;
+                    break 'namespaces;
+                }
+                budget -= cost;
+                response.entries.push(item);
+            }
+        }
+        let current = tracing::Span::current();
+        current.record(
+            "batch.stored",
+            response
+                .published
+                .iter()
+                .filter(|s| **s == PublishStatus::Stored)
+                .count(),
+        );
+        current.record("batch.entries_out", response.entries.len());
+        current.record("batch.bytes_out", MAX_RESPONSE_BYTES - budget);
+        current.record("batch.truncated", response.truncated);
+        response
+    }
+
+    async fn batch_publish(&self, item: BatchEntry) -> PublishStatus {
+        if !self.registry.is_known(&item.namespace) {
+            return PublishStatus::UnknownNamespace;
+        }
+        let Ok(signed) = postcard::from_bytes::<iroh_docs::SignedEntry>(&item.entry) else {
+            return PublishStatus::Invalid;
+        };
+        let entry = signed.entry();
+        if entry.namespace().to_bytes() != item.namespace
+            || entry.content_len() != item.content.len() as u64
+            || Hash::new(&item.content) != entry.content_hash()
+        {
+            return PublishStatus::Invalid;
+        }
+        let Some(doc) = self.handle(item.namespace).await else {
+            return PublishStatus::UnknownNamespace;
+        };
+        let hash = entry.content_hash();
+        match self.blobs.blobs().add_bytes(item.content).await {
+            Ok(tag) if tag.hash == hash => {}
+            Ok(_) => return PublishStatus::Invalid,
+            Err(_) => return PublishStatus::Failed,
+        }
+        // Delivered by nobody we can name: the caller is an HTTP client, not an endpoint. Our own
+        // id keeps the replica's bookkeeping valid, and with the bytes already here nothing is
+        // ever fetched from it.
+        match doc
+            .insert_remote(signed, *self.endpoint.id().as_bytes(), true)
+            .await
+        {
+            Ok(()) => PublishStatus::Stored,
+            Err(error) => {
+                let message = error.to_string();
+                tracing::debug!(%message, "stash.batch: entry refused");
+                if message.contains("validation") || message.contains("signature") {
+                    PublishStatus::Invalid
+                } else {
+                    PublishStatus::Failed
+                }
+            }
+        }
+    }
+
     /// Watch for the bytes behind replicated entries to land — whether pushed by the writer or
     /// pulled by the docs engine's downloader — and wake subscribers once the stash can actually
     /// serve the entry.
@@ -1387,10 +1840,10 @@ impl StashNode {
                 }
             }
         }
-        let downloader = self.blobs.downloader(&self.endpoint);
         let attempt = tokio::time::timeout(
             tokio::time::Duration::from_secs(FETCH_TIMEOUT_SECS),
-            downloader.download(iroh_blobs::HashAndFormat::raw(hash), sources),
+            self.downloader
+                .download(iroh_blobs::HashAndFormat::raw(hash), sources),
         )
         .await;
         match attempt {
@@ -1626,6 +2079,7 @@ impl StashNode {
 
     /// Serve the HTTP control API until shutdown. `psk`, when set, is required as
     /// `Authorization: Bearer <psk>` on the `/v1/*` routes (anti-abuse gate; `/healthz` is open).
+    #[cfg(feature = "live")]
     pub async fn serve_control_api(self: Arc<Self>, port: u16, psk: Option<String>) -> Result<()> {
         let psk = Arc::new(psk);
         let app = AxumRouter::new()
@@ -1638,6 +2092,7 @@ impl StashNode {
                 "/v1/namespaces/:id/content/:hash",
                 get(content_handler).put(put_content_handler),
             )
+            .route(BATCH_PATH, post(batch_handler))
             // route_layer applies ONLY to the routes above, not to /healthz added after.
             .route_layer(middleware::from_fn_with_state(psk, psk_guard))
             .route("/healthz", get(healthz))
@@ -1654,6 +2109,7 @@ impl StashNode {
     }
 }
 
+#[cfg(feature = "live")]
 /// Anti-abuse gate: require a matching pre-shared key on protected routes (no-op when unset).
 async fn psk_guard(State(psk): State<Arc<Option<String>>>, req: Request, next: Next) -> Response {
     let provided = req
@@ -1681,6 +2137,7 @@ pub fn default_waker() -> Arc<dyn Waker> {
 
 // ── HTTP handlers ────────────────────────────────────────────────────────────────────────
 
+#[cfg(feature = "live")]
 /// Liveness **and** the content-invariant readout.
 ///
 /// `content_missing` is the number the stash never used to report — replicated entries whose bytes
@@ -1696,6 +2153,7 @@ async fn healthz(State(node): State<Arc<StashNode>>) -> impl IntoResponse {
     }))
 }
 
+#[cfg(feature = "live")]
 async fn register_handler(
     State(node): State<Arc<StashNode>>,
     Json(req): Json<RegisterRequest>,
@@ -1719,6 +2177,7 @@ async fn register_handler(
     }
 }
 
+#[cfg(feature = "live")]
 async fn content_handler(
     State(node): State<Arc<StashNode>>,
     Path((id, hash)): Path<(String, String)>,
@@ -1745,6 +2204,7 @@ async fn content_handler(
     }
 }
 
+#[cfg(feature = "live")]
 async fn put_content_handler(
     State(node): State<Arc<StashNode>>,
     Path((id, hash)): Path<(String, String)>,
@@ -1777,6 +2237,22 @@ async fn put_content_handler(
     }
 }
 
+#[cfg(feature = "live")]
+async fn batch_handler(State(node): State<Arc<StashNode>>, body: Bytes) -> impl IntoResponse {
+    let request = match decode_request(&body) {
+        Ok(request) => request,
+        Err(error) => return (StatusCode::BAD_REQUEST, error.to_string()).into_response(),
+    };
+    let response = node.batch(request).await;
+    (
+        StatusCode::OK,
+        [(axum::http::header::CONTENT_TYPE, BATCH_CONTENT_TYPE)],
+        encode_response(&response),
+    )
+        .into_response()
+}
+
+#[cfg(feature = "live")]
 #[derive(serde::Deserialize)]
 #[serde(deny_unknown_fields)]
 struct UnsubscribeRequest {
@@ -1784,6 +2260,7 @@ struct UnsubscribeRequest {
     platform: String,
 }
 
+#[cfg(feature = "live")]
 async fn unsubscribe_handler(
     State(node): State<Arc<StashNode>>,
     Path(id): Path<String>,
@@ -2139,6 +2616,92 @@ mod live_tests {
             .await?
             .to_string();
         Ok((ticket, endpoint, router))
+    }
+
+    /// A writer's entry goes in through `POST /v1/batch` and comes back out of it to a reader,
+    /// with no QUIC between the stash and either phone, and an entry whose bytes do not match its
+    /// hash is refused.
+    #[tokio::test]
+    async fn the_batch_takes_a_publish_and_serves_it_to_a_pull() -> anyhow::Result<()> {
+        use streetcryptid_repeater::stash_batch::{
+            BatchEntry, BatchRequest, PublishStatus, PullCursor, BATCH_VERSION,
+        };
+        let writer = spawn_writer_node(61).await?;
+        let stash = StashNode::spawn(
+            SecretKey::from_bytes(&[62u8; 32]),
+            RetentionPolicy::from_hours(48),
+            &[],
+            None,
+            default_delivery(),
+            default_waker(),
+        )
+        .await?;
+        let ns = stash.register(&writer.ticket, None).await?;
+
+        let stream = writer.doc.get_many_signed(Query::all().build()).await?;
+        tokio::pin!(stream);
+        let signed = stream.next().await.expect("the writer holds one entry")?;
+        let content = b"opaque-sealed-envelope".to_vec();
+        let good = BatchEntry {
+            namespace: ns,
+            entry: postcard::to_allocvec(&signed)?,
+            content,
+        };
+        let mut tampered = good.clone();
+        tampered.content = b"not what the hash says".to_vec();
+        let mut elsewhere = good.clone();
+        elsewhere.namespace = [9u8; 32];
+
+        let answer = stash
+            .batch(BatchRequest {
+                v: BATCH_VERSION,
+                publish: vec![tampered, elsewhere, good.clone()],
+                pull: Vec::new(),
+            })
+            .await;
+        assert_eq!(
+            answer.published,
+            vec![
+                PublishStatus::Invalid,
+                PublishStatus::UnknownNamespace,
+                PublishStatus::Stored
+            ]
+        );
+
+        // The watcher marks the bytes servable as the insert lands; give it a moment.
+        let mut served = Vec::new();
+        for _ in 0..100 {
+            served = stash
+                .batch(BatchRequest {
+                    v: BATCH_VERSION,
+                    publish: Vec::new(),
+                    pull: vec![PullCursor {
+                        namespace: ns,
+                        since_us: 0,
+                    }],
+                })
+                .await
+                .entries;
+            if !served.is_empty() {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        assert_eq!(served, vec![good]);
+
+        // A reader that already holds it is sent nothing.
+        let caught_up = stash
+            .batch(BatchRequest {
+                v: BATCH_VERSION,
+                publish: Vec::new(),
+                pull: vec![PullCursor {
+                    namespace: ns,
+                    since_us: signed.entry().timestamp(),
+                }],
+            })
+            .await;
+        assert!(caught_up.entries.is_empty());
+        Ok(())
     }
 
     #[tokio::test]

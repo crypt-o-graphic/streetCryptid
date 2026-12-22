@@ -8,6 +8,7 @@ jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
 jest.mock('@/global.css', () => ({}));
+jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 
 describe('IslandTabs', () => {
   let renderer: ReactTestRenderer;
@@ -40,6 +41,25 @@ describe('IslandTabs', () => {
     expect(
       renderer.root.findByProps({ accessibilityLabel: 'FRIENDS' }).props.accessibilityState
     ).toEqual({ selected: false });
+  });
+
+  it('shimmers on FRIENDS alone while their positions are on the way', () => {
+    act(() => {
+      renderer = create(
+        <IslandTabs
+          active="me"
+          friendsUpdating
+          onSelect={jest.fn()}
+          signal={SIGNAL}
+          theme={CryptidThemes.daybreak}
+        />
+      );
+    });
+
+    const tab = (label: string) => renderer.root.findByProps({ accessibilityLabel: label });
+    expect(tab('FRIENDS').findAllByType('HexShimmer' as never)).toHaveLength(1);
+    expect(tab('FRIENDS').props.accessibilityState).toEqual({ busy: true, selected: false });
+    expect(tab('ME').findAllByType('HexShimmer' as never)).toHaveLength(0);
   });
 
   it('reports the tab it was asked for', () => {

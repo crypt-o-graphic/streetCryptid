@@ -1,16 +1,18 @@
 import { useCallback, useMemo, useRef, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
-import type { NativeRepeaterRoster } from 'iroh-location';
+import type { NativeRepeaterLiveness, NativeRepeaterRoster } from 'iroh-location';
 
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
 
 import {
+  combineLiveness,
   repeaterErrorCopy,
   rosterSections,
+  type CarrierLiveness,
   type FriendName,
   type RosterSections,
 } from '../core/repeaters';
-import { getRepeaterClient } from '../net/repeater-client';
+import { getRepeaterClient, readRepeaterLiveness } from '../net/repeater-client';
 
 export type RepeatersStatus = 'loading' | 'ready' | 'unsupported' | 'error';
 
@@ -30,6 +32,13 @@ export interface UseRepeaters {
   readonly ownerControls: boolean;
   /** Whether this binary can invite and grant `inviter`. */
   readonly inviteControls: boolean;
+  /**
+   * How these machines, together, have done for this phone over the last week; `null` when the
+   * phone has no record of any of them (or the binary keeps none).
+   */
+  livenessOf(machineIds: readonly string[]): CarrierLiveness | null;
+  /** The same for the official repeater. */
+  readonly officialLiveness: CarrierLiveness | null;
   refresh(): Promise<void>;
   claim(link: string, open: boolean, carryMe: boolean): Outcome;
   setCarried(rosterId: string, carry: boolean): Outcome;
@@ -69,12 +78,19 @@ export function useRepeaters({
   const [status, setStatus] = useState<RepeatersStatus>(client ? 'loading' : 'unsupported');
   const [error, setError] = useState<string | null>(null);
   const [busyRoster, setBusyRoster] = useState<string | null>(null);
+  const [liveness, setLiveness] = useState<ReadonlyMap<string, NativeRepeaterLiveness>>(
+    () => new Map()
+  );
   const reads = useRef(0);
   const invites = client?.invites ?? null;
 
   const refresh = useCallback(async () => {
     if (!client) return;
     const read = ++reads.current;
+    // Its own read, so a binary without it (or a failure) leaves the rosters alone.
+    void readRepeaterLiveness().then((next) => {
+      if (read === reads.current) setLiveness(next);
+    });
     try {
       const next = await client.rosters();
       if (read !== reads.current) return;
@@ -167,6 +183,15 @@ export function useRepeaters({
     [friendList]
   );
   const sections = useMemo(() => rosterSections(rosters, friends, self), [rosters, friends, self]);
+  const livenessOf = useCallback(
+    (machineIds: readonly string[]) =>
+      combineLiveness(machineIds.map((id) => liveness.get(id.toLowerCase()))),
+    [liveness]
+  );
+  const officialLiveness = useMemo(
+    () => combineLiveness([...liveness.values()].filter((l) => l.stash)),
+    [liveness]
+  );
 
   return {
     status,
@@ -176,6 +201,8 @@ export function useRepeaters({
     busyRoster,
     ownerControls: owner !== null,
     inviteControls: invites !== null && setInviterCall !== null,
+    livenessOf,
+    officialLiveness,
     refresh,
     ...actions,
   };
