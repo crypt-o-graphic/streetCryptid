@@ -211,12 +211,53 @@ enum PushWake {
 /// ends asks here, requests within a second and a half become one mint, and the wait and the mint
 /// run under a background task of their own.
 ///
+/// ## It must not keep the app awake
+///
+/// "Every place a publish ends" includes every fix the gate refuses, and those can arrive once a
+/// second for as long as iOS cares to deliver them. Each used to extend the wait, so the task was
+/// held without a gap until iOS's allowance ran out, and iOS ends a process that has background
+/// tasks open then. On 2026-12-21 an iPhone in the air was relaunched 28 times in 28 minutes, nearly
+/// every process ending 30 s after it began; the same day a phone without this code took the same
+/// refused fixes in bursts of ten seconds, suspended in between, in one process. So:
+///
+/// - A refused fix leaves the kit where it was, and with a kit on disk there is nothing to hold the
+///   app awake for (`isDue`). Its age and its spent tickets are looked at now and then.
+/// - A mint that left no kit (nobody to seal for) is not tried again for `retrySeconds`.
+/// - One hold lasts `maxHoldSeconds` at most, whatever keeps arriving.
+/// - With little of iOS's allowance left it mints at once and lets go, without the wait.
+///
 /// Minting when a good kit is already there costs two file reads (`refreshWakeKit`).
 enum WakeKitMinter {
   private static let settleNanos: UInt64 = 1_500_000_000
+  /// The longest one background task here is kept for more requests to settle.
+  static let maxHoldSeconds: TimeInterval = 5
+  /// What must be left of iOS's allowance for the wait. iOS calls expiry handlers with four or five
+  /// seconds still on the clock.
+  static let settleRemainingSeconds: TimeInterval = 8
+  /// How often a kit that is on disk is looked at for its age and its spent tickets.
+  static let recheckSeconds: TimeInterval = 10 * 60
+  /// How soon to try again after a mint that left nothing on disk.
+  static let retrySeconds: TimeInterval = 60
+
   // Main only.
   private static var running = false
   private static var again = false
+  /// When the last mint here finished, and whether there was a kit afterwards.
+  private static var last: (at: Date, leftKit: Bool)?
+
+  private static var kitOnDisk: Bool {
+    WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+  }
+
+  /// Whether a request is worth a background task. `sinceLast` is how long ago this process last
+  /// minted or looked, `nil` if it has not, and `leftKit` whether there was a kit afterwards.
+  static func isDue(kitOnDisk: Bool, sinceLast: TimeInterval?, leftKit: Bool) -> Bool {
+    // A clock set back must not stop the checks.
+    guard let sinceLast, sinceLast >= 0 else { return true }
+    if kitOnDisk { return sinceLast >= recheckSeconds }
+    // Missing after a mint that worked: something was published since.
+    return leftKit || sinceLast >= retrySeconds
+  }
 
   /// Safe from any thread.
   static func request() {
@@ -227,37 +268,69 @@ enum WakeKitMinter {
         again = true
         return
       }
-      running = true
-      var task = UIBackgroundTaskIdentifier.invalid
-      let end = {
-        running = false
-        if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
-        task = .invalid
-      }
-      task = UIApplication.shared.beginBackgroundTask(withName: "sc.wake-kit") { end() }
-      Task {
-        var more = true
-        while more {
-          await MainActor.run { again = false }
-          try? await Task.sleep(nanoseconds: settleNanos)
-          await mint()
-          more = await MainActor.run { again && running }
-        }
-        await MainActor.run { end() }
-      }
+      let sinceLast = last.map { Date().timeIntervalSince($0.at) }
+      guard isDue(kitOnDisk: kitOnDisk, sinceLast: sinceLast, leftKit: last?.leftKit ?? false)
+      else { return }
+      hold()
     }
   }
 
-  private static func mint() async {
+  /// One background task, let go once: after an expiry the loop in `hold` is still unwinding, and
+  /// must not clear `running` under a hold that began since. Main only.
+  private final class Hold {
+    let began = Date()
+    var task = UIBackgroundTaskIdentifier.invalid
+    private(set) var ended = false
+
+    func end() {
+      guard !ended else { return }
+      ended = true
+      WakeKitMinter.running = false
+      if task != .invalid { UIApplication.shared.endBackgroundTask(task) }
+      task = .invalid
+    }
+  }
+
+  /// Settle and mint under one background task. Main only.
+  private static func hold() {
+    running = true
+    let hold = Hold()
+    hold.task = UIApplication.shared.beginBackgroundTask(withName: "sc.wake-kit") {
+      BackgroundWakeLedger.noteKitHoldExpired()
+      hold.end()
+    }
+    // Read once the task is held: before that iOS reports what is left without one.
+    let settles = UIApplication.shared.backgroundTimeRemaining >= settleRemainingSeconds
+    Task {
+      var more = true
+      while more {
+        await MainActor.run { again = false }
+        if settles { try? await Task.sleep(nanoseconds: settleNanos) }
+        let left = await mint()
+        more = await MainActor.run {
+          last = (Date(), left)
+          // Only a publish since that mint is worth another: one that took the kit away again.
+          return settles && again && left && !kitOnDisk && !hold.ended
+            && Date().timeIntervalSince(hold.began) < maxHoldSeconds
+        }
+      }
+      await MainActor.run { hold.end() }
+    }
+  }
+
+  /// Whether there was a kit to spend afterwards.
+  private static func mint() async -> Bool {
     // Whatever node the process has: the app's and the background runtime's are the same one.
-    guard let node = nodeHost().current() else { return }
+    guard let node = nodeHost().current() else { return false }
     do {
       let status = try await node.refreshWakeKit()
       if status.minted {
         BackgroundWakeLedger.noteKitMint(recipients: Int(status.recipients), error: nil)
       }
+      return status.tickets > 0
     } catch {
       BackgroundWakeLedger.noteKitMint(recipients: nil, error: error.localizedDescription)
+      return false
     }
   }
 
