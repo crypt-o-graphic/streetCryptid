@@ -1,4 +1,4 @@
-import { FillType, Skia, type SkCanvas, type SkPath } from '@shopify/react-native-skia';
+import { ClipOp, FillType, Skia, type SkCanvas, type SkPath } from '@shopify/react-native-skia';
 
 import { AERO_AREA_KINDS, AERO_LINE_KINDS, GROUND_KINDS, TRANSIT_MODES } from '../core/types';
 import type { PackedTile } from '../tiles/packed-geometry';
@@ -120,22 +120,56 @@ export function buildingBins(tile: PackedTile): readonly BuildingBin[] {
 }
 
 /**
+ * Clip to the part of the world `tile` owns, in the canvas units of
+ * {@link drawTileLayers}. The caller saves and restores.
+ *
+ * Neighbouring MVT tiles share a clip buffer, so a polygon near an edge arrives
+ * twice: once from each tile, with the copy that runs out of buffer cut off flat.
+ * A union fill hides that, but an OUTLINE strokes the cut as a wall. Anything that
+ * strokes area features must draw tile by tile under this clip.
+ *
+ * Not anti-aliased: two soft edges meeting on a tile boundary leave a faint gap.
+ */
+export function clipToTile(
+  canvas: SkCanvas,
+  tile: PackedTile,
+  origin: readonly [number, number],
+  scale: number
+): void {
+  if (!tile.rect) return;
+  const { minX, minY, maxX, maxY } = tile.rect;
+  canvas.clipRect(
+    Skia.XYWHRect(
+      (minX - origin[0]) * scale,
+      (minY - origin[1]) * scale,
+      (maxX - minX) * scale,
+      (maxY - minY) * scale
+    ),
+    ClipOp.Intersect,
+    false
+  );
+}
+
+/**
  * Draw tile paths into a canvas whose units are `scale` per world unit, with
  * world point `origin` at canvas (0, 0). `draw` is called once per tile under
  * that tile's transform, with `k`: canvas units per tile-path unit. Anything
  * drawn in canvas units (a stroke width, a dash interval) must be divided by
- * `k`, because the transform scales it too.
+ * `k`, because the transform scales it too. `clip` limits each tile to its own
+ * ground ({@link clipToTile}), which outlined areas need.
  */
 export function drawTileLayers(
   canvas: SkCanvas,
   tiles: readonly PackedTile[],
   origin: readonly [number, number],
   scale: number,
-  draw: (tile: PackedTile, k: number) => void
+  draw: (tile: PackedTile, k: number) => void,
+  { clip = false }: { clip?: boolean } = {}
 ): void {
   const k = scale / TILE_PATH_UNITS;
   for (const tile of tiles) {
     canvas.save();
+    if (clip) clipToTile(canvas, tile, origin, scale);
     canvas.translate((tile.originX - origin[0]) * scale, (tile.originY - origin[1]) * scale);
     canvas.scale(k, k);
     draw(tile, k);
