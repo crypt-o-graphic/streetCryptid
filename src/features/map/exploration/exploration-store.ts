@@ -56,6 +56,12 @@ export interface ExplorationStore {
    */
   recordFix(fix: LocationFix): Promise<CellIndex | null>;
   /**
+   * Fold a batch of fixes in and tell {@link subscribe} listeners about the cells they newly
+   * explored — for fixes that arrive from outside the map (the native drain's visited hexes), so
+   * an open map lights them without waiting for a backfill. Resolves the new cells.
+   */
+  recordFixes(fixes: Iterable<LocationFix>): Promise<CellIndex[]>;
+  /**
    * Fold in every `self` trail point newer than the persisted cursor.
    * Idempotent; resolves the number of newly explored cells.
    */
@@ -72,8 +78,8 @@ export interface ExplorationStore {
    */
   importCells(cells: Iterable<CellIndex>): Promise<ExplorationImportResult>;
   /**
-   * Observe cells added by something other than the caller — restore, in
-   * practice. Lets the map fold a restored history in without a reload.
+   * Observe cells added by something other than the caller — a restore, or
+   * {@link recordFixes}. Lets the map fold them in without a reload.
    */
   subscribe(listener: (added: readonly CellIndex[]) => void): () => void;
 }
@@ -166,6 +172,16 @@ class DbExplorationStore implements ExplorationStore {
     known.add(cell);
     await db.insertCell(cell, fix.ts).catch(() => {});
     return cell;
+  }
+
+  async recordFixes(fixes: Iterable<LocationFix>): Promise<CellIndex[]> {
+    const added: CellIndex[] = [];
+    for (const fix of fixes) {
+      const cell = await this.recordFix(fix);
+      if (cell) added.push(cell);
+    }
+    if (added.length) this.notify(added);
+    return added;
   }
 
   async backfillFromTrail(storage: TrailStorage): Promise<CellIndex[]> {

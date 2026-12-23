@@ -26,7 +26,9 @@ import {
   useLiveReadout,
   type LiveReadout,
   type LiveReadoutStore,
+  FriendsHeader,
   FriendsIsland,
+  FriendsList,
   IslandColumn,
   hexToRgb,
   LocateMeControl,
@@ -48,6 +50,7 @@ import {
 } from '@/features/map';
 import { resolveMapBackAction } from '@/features/map/core/back-action';
 import { islandLayout } from '@/features/map/core/island-layout';
+import { useMapReleased } from '@/features/map/perf/map-release';
 import { useSystemRail } from '@/hooks/use-system-rail';
 import { sampleTrailForMap } from '@/features/map/core/trail-sampling';
 import { friendPlaceName } from '@/features/map/core/readout';
@@ -112,6 +115,7 @@ export default function MapScreenBody() {
     trail,
     friends,
     locationStatus,
+    catchingUp,
     snapshot,
     locateNow,
     toggleShare,
@@ -243,6 +247,23 @@ export default function MapScreenBody() {
   // Selecting a locator highlights it (and draws OUR trail when it is us).
   const rosterOpen = islandTab === 'friends';
 
+  // Anchored on a stored position, the first live fix may say the user has since
+  // travelled. Then fly there — a camera move, not a remount. (Derived during
+  // render, below, like `selfCenterSeen`.)
+  const [storedAnchor, setStoredAnchor] = useState<{
+    fix: LocationFix | null;
+    settled: boolean;
+  }>({ fix: null, settled: false });
+  // Someone who has taken hold of the map, or picked a friend, is not flown home from it.
+  const keepCamera = useCallback(
+    () => setStoredAnchor((current) => (current.settled ? current : { ...current, settled: true })),
+    []
+  );
+  const onMapInteraction = useCallback(() => {
+    closeLayers();
+    keepCamera();
+  }, [closeLayers, keepCamera]);
+
   const closeHistory = useCallback(() => {
     setSelection((current) => ({ ...current, selectedId: null }));
     if (requestedFriendId) router.setParams({ friend: undefined });
@@ -282,15 +303,6 @@ export default function MapScreenBody() {
     [toggleSelection]
   );
   const selectSelf = useCallback(() => toggleSelection(SELF_AUTHOR), [toggleSelection]);
-  // Ask where the user is as soon as the map exists, so their own marker and the opening camera
-  // stop waiting on the sharing pipeline too — `initialCenter` and `selfLocation` below are gated
-  // on `hasLiveSelfFix`, which nothing but a publish used to set. `prompt: false` keeps this
-  // silent when permission has not been granted yet: the OS dialog must never precede the in-app
-  // disclosure screen, and the locate button is the user-initiated path that may ask.
-  useEffect(() => {
-    void locateNow({ prompt: false });
-  }, [locateNow]);
-
   const [locating, setLocating] = useState(false);
   /**
    * Take the user to where they are. Always — this is a map control, not a sharing control.
@@ -356,6 +368,7 @@ export default function MapScreenBody() {
   const focusRosterFriend = useCallback(
     (friendId: string, openAt: DrawerDetent = 'peek') => {
       closeLayers();
+      keepCamera();
       setIslandTab('friends');
       setSelection((current) => ({ ...current, selectedId: friendId }));
       setDetent(openAt);
@@ -368,7 +381,7 @@ export default function MapScreenBody() {
         location: target.location,
       }));
     },
-    [closeLayers, mapFriends]
+    [closeLayers, keepCamera, mapFriends]
   );
 
   // The friend whose pane the drawer is showing. Selecting a locator on the map and tapping a
@@ -498,20 +511,28 @@ export default function MapScreenBody() {
     return () => clearTimeout(timer);
   }, []);
   const mapReady = sessionFocus !== null || selfCenterSeen || anchorWaitOver;
-  // Anchored on a stored position, the first live fix may say the user has since
-  // travelled. Then fly there — a camera move, not a remount. (Derived during
-  // render, like `selfCenterSeen`.)
-  const [storedAnchor, setStoredAnchor] = useState<{
-    fix: LocationFix | null;
-    settled: boolean;
-  }>({ fix: null, settled: false });
-  // Not when the session opened on a friend: that camera belongs to them.
-  if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+  // Off screen for 20 s, or under memory pressure off screen, the map unmounts and gives its
+  // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
+  // background process first, and a killed one stops sharing. It remounts on the way back.
+  const mapReleased = useMapReleased();
+  // What we hold about friends is from before this open. Already true while the map is released,
+  // so coming back starts shimmering instead of flashing the old roster first.
+  const updating = friends.length > 0 && (catchingUp || mapReleased);
+  // Not settled during a catch-up: after a resume the first "live" fix is the one from before
+  // the app left, and the read that says otherwise has not landed.
+  if (mapReleased) {
+    // The next session opens afresh: no anchor, and no flight to whatever was last tapped.
+    if (storedAnchor.fix || storedAnchor.settled) setStoredAnchor({ fix: null, settled: false });
+    if (locateTarget) setLocateTarget(null);
+  } else if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
+    // (Not when the session opened on a friend: that camera belongs to them.)
+    const settled = hasLiveSelfFix && !catchingUp;
     if (!storedAnchor.fix) {
-      setStoredAnchor({ fix: hasLiveSelfFix ? null : selfFix, settled: hasLiveSelfFix });
+      setStoredAnchor({ fix: selfFix, settled });
     } else if (hasLiveSelfFix) {
-      setStoredAnchor({ fix: storedAnchor.fix, settled: true });
-      if (distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M) {
+      const moved = distanceBetweenFixes(storedAnchor.fix, selfFix) >= MAP_REANCHOR_DISTANCE_M;
+      if (moved || settled) setStoredAnchor({ fix: moved ? selfFix : storedAnchor.fix, settled });
+      if (moved) {
         setLocateTarget((current) => ({
           requestId: (current?.requestId ?? 0) + 1,
           location: { lat: selfFix.lat, lon: selfFix.lon },
@@ -586,6 +607,20 @@ export default function MapScreenBody() {
     </View>
   );
 
+  const rosterProps = (rosterMinimized: boolean) => ({
+    friends: rosterFriends,
+    minimized: rosterMinimized,
+    onOpenPairing: () => {
+      closeLayers();
+      router.push('/pairing' as Href);
+    },
+    onOpenProfile: (friendId: string) => focusRosterFriend(friendId, 'mid'),
+    onSelect: focusRosterFriend,
+    theme,
+    updating,
+  });
+  // In the drawer the roster's title row floats over its list (see `MapDrawer`'s `header`).
+  const drawerRoster = !detailPresence && rosterOpen;
   // The bodies, shared by the drawer (one at a time, behind the tabs) and the wide column (both).
   const meBody = () => <MeIsland readouts={readouts} signal={selfSignal} theme={theme} />;
   const friendsBody = (bodyDetent: DrawerDetent, bodyMinimized: boolean) =>
@@ -612,19 +647,10 @@ export default function MapScreenBody() {
         sharing={detailSharing}
         stashEndpointId={snapshot?.stash.endpointId ?? null}
         theme={theme}
+        updating={updating}
       />
     ) : (
-      <FriendsIsland
-        friends={rosterFriends}
-        minimized={bodyMinimized}
-        onOpenPairing={() => {
-          closeLayers();
-          router.push('/pairing' as Href);
-        }}
-        onOpenProfile={(friendId) => focusRosterFriend(friendId, 'mid')}
-        onSelect={focusRosterFriend}
-        theme={theme}
-      />
+      <FriendsIsland {...rosterProps(bodyMinimized)} />
     );
 
   return (
@@ -633,7 +659,7 @@ export default function MapScreenBody() {
       style={[styles.container, { backgroundColor: theme.chrome.bg }]}
     >
       <View style={styles.mapLayer}>
-        {mapReady && (
+        {mapReady && !mapReleased && (
           <MapSession
             accessibilityLabel={mapAccessibilityLabel}
             explorationEnabled={explorationEnabled}
@@ -649,7 +675,7 @@ export default function MapScreenBody() {
             obscuredLeft={island.obscuredLeft}
             onSelectFriend={selectFriend}
             onSelectSelf={selectSelf}
-            onInteraction={closeLayers}
+            onInteraction={onMapInteraction}
             friends={mapFriends}
             selectedFriendId={selectedEndpoint === SELF_AUTHOR ? null : selectedEndpoint}
             selfHistory={selfHistory}
@@ -692,6 +718,7 @@ export default function MapScreenBody() {
         visible={
           repeatersIntro.visible &&
           focused &&
+          !catchingUp &&
           locationStatus !== 'starting' &&
           locationStatus !== 'permission-denied'
         }
@@ -729,6 +756,8 @@ export default function MapScreenBody() {
           <MapDrawer
             activeTab={islandTab}
             detent={detent}
+            header={drawerRoster ? <FriendsHeader {...rosterProps(minimized)} /> : undefined}
+            friendsUpdating={updating}
             insetBottom={insets.bottom}
             insetTop={insets.top}
             maxDetent={drawerMax}
@@ -745,7 +774,13 @@ export default function MapScreenBody() {
             signal={selfSignal}
             theme={theme}
           >
-            {detailPresence || rosterOpen ? friendsBody(detent, minimized) : meBody()}
+            {drawerRoster ? (
+              <FriendsList {...rosterProps(minimized)} />
+            ) : detailPresence || rosterOpen ? (
+              friendsBody(detent, minimized)
+            ) : (
+              meBody()
+            )}
           </MapDrawer>
         </View>
       )}

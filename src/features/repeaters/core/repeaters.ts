@@ -39,6 +39,29 @@ export function isWebClaimLink(s: string): boolean {
   return rest === '' || rest.startsWith('?') || rest.startsWith('#');
 }
 
+/**
+ * What a repeater board's screen shows as a QR code while it waits for setup:
+ * `https://streetcrypt.id/repeater/setup#id=<short id>` (`repeater/esp32/src/display/mod.rs`),
+ * the short id being the four hex characters its Bluetooth name ends with. Claimed as a Universal
+ * Link / App Link like `/repeater/claim`, so the phone's camera opens Bluetooth setup; without the
+ * app it is the setup guide.
+ */
+const SETUP_WEB_PREFIX = `${CLAIM_WEB_PREFIX}/setup`;
+
+/** True when `s` is a board's setup QR link (with or without its fragment). */
+export function isWebSetupLink(s: string): boolean {
+  if (!s.startsWith(SETUP_WEB_PREFIX)) return false;
+  const rest = s.slice(SETUP_WEB_PREFIX.length).replace(/^\//, '');
+  return rest === '' || rest.startsWith('?') || rest.startsWith('#');
+}
+
+/** The board a setup QR link names (its short id, lower case), or `null` if it names none. */
+export function setupLinkBoard(s: string): string | null {
+  if (!isWebSetupLink(s)) return null;
+  const id = /[#?&]id=([0-9a-fA-F]{4})(?:$|&)/.exec(s)?.[1];
+  return id ? id.toLowerCase() : null;
+}
+
 const CUT_SHORT = 'That link is cut short. Copy the whole line from the console.';
 
 function shaped(ticket: string, secret: string): ClaimLinkCheck {
@@ -442,6 +465,12 @@ export function retentionWords(ms: number): string {
  * inside the error text (`the repeater refused: AlreadyClaimed`), and the native bridges pass that
  * text through, so this matches on the names the shared crate defines.
  */
+/**
+ * What a claim (or any call) that never reached the repeater says. The one failure worth trying
+ * again unasked: a board that has only just come online can take a few seconds to be reachable.
+ */
+export const NO_ANSWER = 'The repeater did not answer. Is it running, and online?';
+
 export function repeaterErrorCopy(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const cases: [RegExp, string][] = [
@@ -469,10 +498,74 @@ export function repeaterErrorCopy(error: unknown): string {
     [/not a repeater claim link/, 'That is not a repeater link.'],
     [/no such roster/, 'This phone does not know that roster any more.'],
     [/NoNode|createNode first|NotStarted/, 'Sharing has not started yet. Try again in a moment.'],
-    [/timed out|timeout|Timeout/, 'The repeater did not answer. Is it running, and online?'],
+    [/timed out|timeout|Timeout|dial repeater/, NO_ANSWER],
   ];
   for (const [pattern, copy] of cases) {
     if (pattern.test(text)) return copy;
   }
   return 'Could not reach the repeater. Try again.';
+}
+
+/**
+ * How a carrier (a machine, a roster's machines together, or the official repeater) has done for
+ * this phone over the last seven days. Mirrors `NativeRepeaterLiveness` without the id.
+ */
+export interface CarrierLiveness {
+  readonly attempts: number;
+  readonly answered: number;
+  readonly fixesDelivered: number;
+  readonly entriesCarried: number;
+  readonly lastContactAgeMs: number | null;
+}
+
+export interface LivenessStatus {
+  /** "answered 18 of 20 · 142 fixes delivered · heard from 3 min ago" */
+  readonly line: string;
+  /** Worth a second look: it mostly did not answer, or has not been heard from in a day. */
+  readonly warn: boolean;
+}
+
+const DAY_MS = 86_400_000;
+
+/** Several machines as one carrier: counts add up, the freshest contact wins. */
+export function combineLiveness(
+  parts: readonly (CarrierLiveness | null | undefined)[]
+): CarrierLiveness | null {
+  const known = parts.filter((p): p is CarrierLiveness => p != null);
+  if (known.length === 0) return null;
+  const ages = known.map((p) => p.lastContactAgeMs).filter((a): a is number => a !== null);
+  return {
+    attempts: known.reduce((n, p) => n + p.attempts, 0),
+    answered: known.reduce((n, p) => n + p.answered, 0),
+    fixesDelivered: known.reduce((n, p) => n + p.fixesDelivered, 0),
+    entriesCarried: known.reduce((n, p) => n + p.entriesCarried, 0),
+    lastContactAgeMs: ages.length > 0 ? Math.min(...ages) : null,
+  };
+}
+
+/**
+ * A carrier's last week in one mono line, or `null` when this phone has nothing to say about it
+ * (never dialled it, never heard from it). Counts, not a percentage: "answered 1 of 1" and
+ * "100%" are different amounts of evidence.
+ */
+export function livenessStatus(
+  liveness: CarrierLiveness | null,
+  formatAge: (ageMs: number) => string
+): LivenessStatus | null {
+  if (!liveness) return null;
+  const { attempts, answered, fixesDelivered, lastContactAgeMs } = liveness;
+  if (attempts === 0 && fixesDelivered === 0 && lastContactAgeMs === null) return null;
+  const parts: string[] = [];
+  if (attempts > 0) parts.push(`answered ${answered} of ${attempts}`);
+  if (fixesDelivered > 0) parts.push(`${count(fixesDelivered, 'fix', 'fixes')} delivered`);
+  parts.push(
+    lastContactAgeMs === null
+      ? 'never heard from'
+      : lastContactAgeMs < 60_000
+        ? 'heard from just now'
+        : `heard from ${formatAge(lastContactAgeMs)} ago`
+  );
+  const mostlySilent = attempts >= 3 && answered * 2 < attempts;
+  const stale = lastContactAgeMs === null || lastContactAgeMs > DAY_MS;
+  return { line: parts.join(' · '), warn: mostlySilent || (attempts > 0 && stale) };
 }

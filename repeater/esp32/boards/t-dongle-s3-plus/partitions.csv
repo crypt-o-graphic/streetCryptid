@@ -1,0 +1,10 @@
+# LilyGO T-Dongle-S3 Plus: 16 MB of flash, so two 7.25 MB update slots (src/update.rs) and 1.4 MB
+# for the repeater's state. Only an image built with boards/t-dongle-s3-plus/sdkconfig.defaults
+# (size over speed, quiet logs) fits a slot; see repeater/esp32/README.md, "Boards".
+# Name,   Type, SubType, Offset,   Size,
+nvs,      data, nvs,     0x9000,   0x4000,
+otadata,  data, ota,     0xd000,   0x2000,
+phy_init, data, phy,     0xf000,   0x1000,
+ota_0,    app,  ota_0,   0x10000,  0x740000,
+ota_1,    app,  ota_1,   0x750000, 0x740000,
+storage,  data, spiffs,  0xe90000, 0x170000,

@@ -16,6 +16,10 @@
 
     <uses-feature android:name="android.hardware.bluetooth_le"
         android:required="true" />
+    <!-- Setting a repeater board up (RepeaterSetup.kt) uses the companion device picker; a phone
+         without it still installs and simply cannot set boards up. -->
+    <uses-feature android:name="android.software.companion_device_setup"
+        android:required="false" />
 
     <!-- The native background publish path (BackgroundLocationService). Sharing has to survive the
          app being closed, which is the whole point: the JS pipeline stopped publishing for eleven

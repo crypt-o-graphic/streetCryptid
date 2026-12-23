@@ -45,6 +45,7 @@ eas_ci_verify_access
 #
 # A failed build is the one you most want the profile for, so the sampler is stopped on every path.
 sc_profile_reset
+sc_failure_begin || true
 sc_profile_sampler_start
 sc_resource_monitor_start
 trap 'sc_resource_monitor_stop; sc_profile_sampler_stop' EXIT
@@ -73,6 +74,9 @@ fi
 
 if ((build_status != 0)); then
   echo "EAS local $platform build failed. Expo output was withheld because it can contain signing credentials." >&2
+  # What can be said without that output: OOM kills, Gradle memory errors, JVM crashes and the
+  # failed task, each reduced to a word or a checked task path (scripts/build-profile.sh).
+  sc_failure_collect || true
   exit 1
 fi
 

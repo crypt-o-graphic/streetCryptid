@@ -14,12 +14,12 @@ import {
   type WorldPoint,
 } from '../../core/types';
 import type { MapRegion } from '../../engine/map-engine';
-import { packGeometry } from '../../tiles/packed-geometry';
+import { mergePacked, packGeometry, withTileRect } from '../../tiles/packed-geometry';
 import { buildMaskPaths } from '../mask-paths';
 import { getDotFieldEffect, getDotMaterialEffect } from '../dot-field-shader';
 import { renderRegionImage } from '../region-shader';
 import { buildHatchPath } from '../structure-paths';
-import { linesSvg, TILE_PATH_UNITS } from '../tile-path-svg';
+import { areasSvg, linesSvg, TILE_PATH_UNITS } from '../tile-path-svg';
 
 const mockResources: { dispose: jest.Mock }[] = [];
 let mockAtlasFails = false;
@@ -69,6 +69,7 @@ jest.mock('@shopify/react-native-skia', () => {
     scale: jest.fn(),
     translate: jest.fn(),
     clipPath: jest.fn(),
+    clipRect: jest.fn(),
   };
   return {
     ClipOp: { Intersect: 'intersect', Difference: 'difference' },
@@ -82,7 +83,12 @@ jest.mock('@shopify/react-native-skia', () => {
     drawAsImageFromPicture: () => canvas,
     Skia: {
       Color: (color: string) => color,
-      XYWHRect: jest.fn(),
+      XYWHRect: jest.fn((x: number, y: number, width: number, height: number) => ({
+        x,
+        y,
+        width,
+        height,
+      })),
       Paint: () => {
         const state: Record<string, unknown> = {};
         return mockResource({
@@ -199,8 +205,13 @@ interface Draw {
   cap?: string;
   intervals?: number[];
 }
-function draw(transitEnabled = true, structuresEnabled = true, at: MapRegion = region): Draw[] {
-  const canvas = renderRegionImage({
+type RecordingCanvas = Record<'drawPath' | 'clipRect', jest.Mock>;
+function render(
+  transitEnabled: boolean,
+  structuresEnabled: boolean,
+  at: MapRegion
+): RecordingCanvas {
+  return renderRegionImage({
     region: at,
     palette: CryptidThemes.daybreak.canvas,
     maskImage: image,
@@ -211,7 +222,10 @@ function draw(transitEnabled = true, structuresEnabled = true, at: MapRegion = r
     explorationEnabled: false,
     transitEnabled,
     structuresEnabled,
-  }) as unknown as { drawPath: jest.Mock };
+  }) as unknown as RecordingCanvas;
+}
+function draw(transitEnabled = true, structuresEnabled = true, at: MapRegion = region): Draw[] {
+  const canvas = render(transitEnabled, structuresEnabled, at);
   return canvas.drawPath.mock.calls.map(([path, paint]) => ({ svg: path.svg, ...paint.state }));
 }
 
@@ -338,6 +352,33 @@ describe('dotted region overlays', () => {
     expect(coarse.find((entry) => entry.svg === buildHatchPath(spec))).toBeUndefined();
     // Only the apron fill is left.
     expect(coarse.filter((entry) => entry.style === 'fill')).toHaveLength(1);
+  });
+
+  // Neighbouring tiles share a clip buffer, so a house near the edge arrives twice, one copy cut
+  // off flat. Stroked in one region path, that cut was a line through every house in the row.
+  it('outlines each tile of buildings and aeroway areas inside the ground that tile owns', () => {
+    const { minX, minY, maxX, maxY } = spec.rect;
+    const midY = (minY + maxY) / 2;
+    const tiles = [
+      withTileRect(geometry, { minX, minY, maxX, maxY: midY }),
+      withTileRect(geometry, { minX, minY: midY, maxX, maxY }),
+    ];
+    const canvas = render(false, true, { ...region, geometry: mergePacked(tiles) });
+    const scale = scaleFor(spec.zoom);
+    const half = (midY - minY) * scale;
+    const rects = canvas.clipRect.mock.calls;
+    // Apron, aerodrome and buildings, each once per tile.
+    expect(rects).toHaveLength(6);
+    rects.forEach(([rect, op, antiAlias], i) => {
+      expect(rect.y).toBeCloseTo(i % 2 ? half : 0, 6);
+      expect(rect.height).toBeCloseTo(half, 6);
+      expect([op, antiAlias]).toEqual(['intersect', false]);
+    });
+    // No outline may hold both tiles' copies.
+    const footprint = areasSvg(geometry.parts[0].buildings);
+    const outlines = canvas.drawPath.mock.calls.filter(([path]) => path.svg.includes(footprint));
+    expect(outlines.length).toBeGreaterThan(0);
+    for (const [path] of outlines) expect(path.svg).toBe(footprint);
   });
 
   it('keeps both overlay toggles effective', () => {

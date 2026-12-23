@@ -1,7 +1,7 @@
 import * as Clipboard from 'expo-clipboard';
 import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import * as WebBrowser from 'expo-web-browser';
-import { type ReactNode, useState } from 'react';
+import { type ReactNode, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Keyboard,
   Pressable,
@@ -30,8 +30,10 @@ import {
   ToggleRow,
   useRepeaterChrome,
 } from '../components/repeater-chrome';
+import { claimUntilAnswered } from '../core/board-setup';
 import { checkClaimLink, claimLinkMachineId, shortId } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
+import { getBoardSetupClient } from '../net/board-setup-client';
 
 /** Where someone without a repeater yet learns to run one. The claim page itself, by design. */
 export const REPEATER_SETUP_URL = 'https://streetcrypt.id/repeater';
@@ -62,6 +64,11 @@ export type ClaimStep =
  * carries your own location. REACHING is the claim in flight, bounded at 20 s by the protocol, so
  * there is nothing to cancel. The core refuses any cert that does not name this phone and the
  * machine that answered, which is what CLAIMED means by "cert checked".
+ *
+ * From Bluetooth setup (`?auto=1`, setup-board-screen.tsx) there is no SCANNED: setting a board up
+ * is asking to own it, so the claim starts at once with the defaults (invite-only, carrying you),
+ * both of which Settings → Repeaters can change later. A board that has only just come online can
+ * take a few seconds to answer, so that claim tries again for a minute before it gives up.
  */
 export default function ClaimRepeaterScreen() {
   const { chrome } = useRepeaterChrome();
@@ -70,12 +77,17 @@ export default function ClaimRepeaterScreen() {
   const reducedMotion = useReducedMotion();
   const router = useRouter();
   const repeaters = useRepeaters();
-  const params = useLocalSearchParams<{ claim?: string }>();
+  // A board with no Wi-Fi yet is set up over Bluetooth instead (setup-board-screen.tsx).
+  const bluetoothSetup = useMemo(() => getBoardSetupClient() !== null, []);
+  const params = useLocalSearchParams<{ claim?: string; auto?: string }>();
   const scanned = typeof params.claim === 'string' ? checkClaimLink(params.claim) : null;
+  const autoLink = params.auto === '1' && scanned?.ok ? scanned.link : null;
   const [state, setState] = useState<ClaimStep>(() =>
-    scanned?.ok
-      ? { step: 'scanned', link: scanned.link }
-      : { step: 'add', error: scanned && !scanned.ok ? scanned.reason : null }
+    autoLink
+      ? { step: 'reaching', link: autoLink }
+      : scanned?.ok
+        ? { step: 'scanned', link: scanned.link }
+        : { step: 'add', error: scanned && !scanned.ok ? scanned.reason : null }
   );
   // A second scan while the screen is open replaces what the first one filled in.
   const [seenClaim, setSeenClaim] = useState(params.claim);
@@ -123,9 +135,30 @@ export default function ClaimRepeaterScreen() {
     takeLink(clip.trim());
   }
 
-  async function claim(link: string) {
+  const alive = useRef(true);
+  useEffect(() => {
+    alive.current = true;
+    return () => {
+      alive.current = false;
+    };
+  }, []);
+
+  // Straight from setup: claim now, once.
+  const autoClaimed = useRef(false);
+  useEffect(() => {
+    if (!autoLink || autoClaimed.current) return;
+    autoClaimed.current = true;
+    void claim(autoLink, true);
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per screen, on arrival
+  }, [autoLink]);
+
+  async function claim(link: string, retry = false) {
     setState({ step: 'reaching', link });
-    const failure = await repeaters.claim(link, firstRepeater && open, carry);
+    const attempt = () => repeaters.claim(link, firstRepeater && open, carry);
+    const failure = retry
+      ? await claimUntilAnswered(attempt, { cancelled: () => !alive.current })
+      : await attempt();
+    if (!alive.current) return;
     if (failure) {
       void warningHaptic();
       setState({ step: 'refused', link, reason: failure });
@@ -189,6 +222,17 @@ export default function ClaimRepeaterScreen() {
                   <Text style={[styles.inlineLabel, { color: chrome.green }]}>USE</Text>
                 </PressableAction>
               </View>
+              {bluetoothSetup ? (
+                <PanelActions>
+                  <PanelButton
+                    chrome={chrome}
+                    kind="outline"
+                    label="NEW BOARD OVER BLUETOOTH"
+                    accessibilityLabel="Set up a new repeater board over Bluetooth"
+                    onPress={() => router.push('/settings/repeaters/setup' as Href)}
+                  />
+                </PanelActions>
+              ) : null}
               <PanelActions>
                 <PanelButton
                   chrome={chrome}

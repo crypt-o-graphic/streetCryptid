@@ -5,6 +5,12 @@ import type {
   NativeIngestOutcome,
   NativeRepeaterClaim,
   NativeRepeaterHealth,
+  NativeRepeaterLiveness,
+  NativeRepeaterSetupAccessory,
+  NativeRepeaterSetupClaim,
+  NativeRepeaterSetupInfo,
+  NativeRepeaterSetupJoin,
+  NativeRepeaterSetupNetwork,
   NativeRepeaterRoster,
   NativeTelemetryPush,
   IrohLocationEvents,
@@ -270,6 +276,12 @@ export declare class IrohLocationNativeModule
    * the own trail; the replica keeps only the latest fix per author. OPTIONAL: older binaries.
    */
   takeOwnPublished?(): Promise<{ seq: number; fix: NativeLocationFix }[]>;
+  /**
+   * The first accepted fix in each exploration hex the drain saw since the last call, oldest first
+   * — published or not — and forget them. Publishes are one per slot; these are the hexes a walk
+   * crossed between them. Never leaves the device. OPTIONAL: older binaries.
+   */
+  takeOwnVisited?(): Promise<NativeLocationFix[]>;
   /** Fixes captured but not yet sealed, in the native queue. OPTIONAL. */
   outboxPending?(): Promise<number>;
   /** Drop every queued fix (sign-out, or sharing off for good). OPTIONAL. */
@@ -469,6 +481,33 @@ export declare class IrohLocationNativeModule
   setRepeaterInviter?(rosterId: string, member: string, inviter: boolean): Promise<void>;
   /** What `device.health` reports about repeaters. A local read. */
   repeaterHealth?(): Promise<NativeRepeaterHealth>;
+  /** How each repeater and the stash has done for this phone lately. A local read. */
+  repeaterLiveness?(): Promise<NativeRepeaterLiveness[]>;
+
+  // ── Setting a repeater board up over Bluetooth (repeater_setup.rs) ─────────────────────────
+  // iOS 18+ (AccessorySetupKit) and Android 8+ (CompanionDeviceManager). One conversation at a
+  // time; none of these needs a started node. Rejections carry a code: RepeaterSetupUnsupported,
+  // RepeaterSetupNotConnected, RepeaterSetupTimeout, RepeaterSetupDisconnected, RepeaterSetupBoard
+  // (the board's own reason, as the message) or RepeaterSetupFailed.
+  /** Whether this phone can set a board up: the OS has the accessory picker and Bluetooth is on. */
+  repeaterSetupSupported?(): Promise<boolean>;
+  /** Show the system accessory picker; `null` when the person dismissed it. */
+  repeaterSetupPick?(): Promise<NativeRepeaterSetupAccessory | null>;
+  /** Connect to a picked board, agree keys, and ask what it is. */
+  repeaterSetupConnect?(accessoryId: string): Promise<NativeRepeaterSetupInfo>;
+  /** The Wi-Fi networks the board can see, strongest first. */
+  repeaterSetupScan?(): Promise<NativeRepeaterSetupNetwork[]>;
+  /** Have the board join a network (an empty password is an open one). Takes up to a minute. */
+  repeaterSetupJoin?(ssid: string, password: string): Promise<NativeRepeaterSetupJoin>;
+  /**
+   * Name the board (`null` clears it): the name friends' apps show, signed into its cert. Resolves
+   * with the name as the board kept it (tidied); an unusable name rejects with `RepeaterSetupBoard`.
+   */
+  repeaterSetupName?(name: string | null): Promise<{ name: string | null }>;
+  /** The board's claim link, once it is online. Poll while `url` is null and not `claimed`. */
+  repeaterSetupClaim?(): Promise<NativeRepeaterSetupClaim>;
+  /** Say goodbye and disconnect; `forget` also drops the accessory pairing. Never rejects. */
+  repeaterSetupEnd?(forget: boolean): Promise<void>;
 
   // Optional for compatibility with installed iOS binaries built before the telemetry API.
   configureTelemetry?(endpoint: string, instanceId: string): Promise<boolean>;

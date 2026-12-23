@@ -865,6 +865,13 @@ public final class IrohLocationModule: Module {
       return try await node.takeOwnPublished().map { ["seq": Double($0.seq), "fix": fixToDict($0.fix)] }
     }
 
+    // The first accepted fix in each exploration hex since the app last asked: the hexes a walk
+    // crossed between publishes. Local only. See `own_log.rs` ("Visited hexes").
+    AsyncFunction("takeOwnVisited") { () async throws -> [[String: Any]] in
+      guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
+      return try await node.takeOwnVisited().map { fixToDict($0) }
+    }
+
     AsyncFunction("outboxPending") { () async throws -> Double in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
       return Double(try await node.outboxPending())
@@ -1041,6 +1048,46 @@ public final class IrohLocationModule: Module {
         "enrolled": Double(h.enrolled), "carriers": Double(h.carriers),
         "lastContactAgeMs": h.lastContactAgeMs.map { Double($0) as Any } ?? NSNull(),
       ]
+    }
+
+    // How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") { () async throws -> [[String: Any]] in
+      guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
+      let list = await node.repeaterLiveness()
+      return list.map { l in
+        [
+          "repeaterId": l.repeaterId, "stash": l.stash, "attempts": Double(l.attempts), "answered": Double(l.answered),
+          "fixesDelivered": Double(l.fixesDelivered), "entriesCarried": Double(l.entriesCarried),
+          "lastContactAgeMs": l.lastContactAgeMs.map { Double($0) as Any } ?? NSNull(),
+        ]
+      }
+    }
+
+    // Setting a repeater board up over Bluetooth: a CoreBluetooth scan finds it, the Rust
+    // `RepeaterSetupSession` speaks to it. The logic is in RepeaterSetup.swift; none needs a node.
+    AsyncFunction("repeaterSetupSupported") { () async -> Bool in
+      await RepeaterSetup.supported()
+    }
+    AsyncFunction("repeaterSetupPick") { () async throws -> [String: Any]? in
+      try await RepeaterSetup.pick()
+    }
+    AsyncFunction("repeaterSetupConnect") { (accessoryId: String) async throws -> [String: Any] in
+      try await RepeaterSetup.connect(accessoryId: accessoryId)
+    }
+    AsyncFunction("repeaterSetupScan") { () async throws -> [[String: Any]] in
+      try await RepeaterSetup.scan()
+    }
+    AsyncFunction("repeaterSetupJoin") { (ssid: String, password: String) async throws -> [String: Any] in
+      try await RepeaterSetup.join(ssid: ssid, password: password)
+    }
+    AsyncFunction("repeaterSetupName") { (name: String?) async throws -> [String: Any] in
+      try await RepeaterSetup.name(name)
+    }
+    AsyncFunction("repeaterSetupClaim") { () async throws -> [String: Any] in
+      try await RepeaterSetup.claim()
+    }
+    AsyncFunction("repeaterSetupEnd") { (forget: Bool) async in
+      await RepeaterSetup.end(forget: forget)
     }
 
     // Have a roster carry our trail, or stop. Resolves whether it carries us now.

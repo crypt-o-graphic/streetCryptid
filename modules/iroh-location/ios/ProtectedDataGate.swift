@@ -343,8 +343,11 @@ enum BootReport {
 
   /// Any thread (`start()` may run on the JS thread), data available (it reads and writes
   /// `UserDefaults`).
-  static func detail(background: Bool, unlock: String?, armedMismatch: Bool) -> String {
+  static func detail(
+    background: Bool, via: String? = nil, unlock: String?, armedMismatch: Bool
+  ) -> String {
     var parts: [String] = ["bg=\(background ? 1 : 0)"]
+    if let via { parts.append("launch=\(via)") }
     if let boot = bootTime {
       parts.append("boot_age_s=\(Int(Date().timeIntervalSince1970) - boot)")
       let defaults = UserDefaults.standard

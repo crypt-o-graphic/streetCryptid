@@ -180,6 +180,15 @@ Conventions when changing that code:
   on 2026-09-29 an iPhone reported 88 s in one window and nothing could say whether that was 88 s
   in a minute (an exception) or across twenty (7%), or whose it was. `rust` is ONE thread: UniFFI's
   tokio runtime is async-compat's current-thread `async-compat/tokio-1`, iroh's endpoint included.
+- **The native refresh is measured too, because it barely runs.** Over the week to 2026-12-03
+  eleven iPhones, each asking `NativeRefreshTask` for a wake every 15 minutes, got about 60
+  between them, 44 on the field-soak SE (on a charger); seven got one or none. Process starts were
+  hours apart, so replacement was not the cause, and nothing could say whether `submit` failed or
+  iOS simply never chose the task. Now every submit, refusal, fire and ending is a `wake.refresh_*`
+  counter (with `refresh_overdue_ms` for the pending request, and `refresh_os_*` from
+  `getPendingTaskRequests` at foreground), and each run is `location.runtime{event=refresh}` with
+  `delay_ms`. Read those before deciding the task class (`BGProcessingTask` vs `BGAppRefreshTask`).
+  A run's ending waits at most 2 s for main to build its span, then completes the task regardless.
 - **A pocketed app pulls friends natively, under a deadline, and every pull is watched.** On
   2026-10-09 the fleet showed a foreground-launched iPhone, backgrounded and resident, taking 4892
   wakes and 0 pulls in six hours: `pullFriendFixes` ran only when the native runtime owned the node,
@@ -249,7 +258,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   lengthening the interval stopped publishing for good. The interval is no longer a setting at all
   (`SHARE_INTERVAL_MS`). (2) The replica keeps one slot per author, so `own_log.rs` records every
   published position and JS drains it (`takeOwnPublished`) into the own trail; without it a stretch
-  published with no JS alive reached the trail and the exploration map as one point.
+  published with no JS alive reached the trail and the exploration map as one point. It also keeps
+  the first ACCEPTED fix in each res-9 hex (`takeOwnVisited`, straight into the exploration store),
+  because one publish per slot lit every other hex of a walk; those never enter the trail, which is
+  keyed on wire `seq`.
   (3) `lastSealReport().droppedPeers` + `isDesynced`/`resyncCount` feed the per-friend health
   badges (`refreshSessionHealth`); they were written only by the JS publish path. (4)
   `engine.ingest` / `engine.heartbeat` are emitted by `DrainEngine` itself, with the JS
@@ -458,6 +470,9 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   unregistered. The node grants on every start, on a stash opt-in change, per imported friend, and
   (floored, 10 min) when an upload reports `untracked` slots — what a stash that forgot us looks
   like. JS's `syncStashGrants` calls `grantStash()` and keeps its HTTP only for older binaries.
+  **A publish the stash refuses as an unknown namespace waits for its re-grant and sends again, from
+  the beginning** (`stash_batch`, `REGRANT_WAIT`): on 2026-12-13 the grant ran beside the iroh push,
+  the push lost by 45 ms, and an iPhone was suspended with a session restart its friend never got.
 - **`IrohBackgroundBootstrap.swift` runs before React, and must return `true`.**
   `ExpoAppDelegateSubscriberManager` reduces `willFinishLaunchingWithOptions` with
   `?? false || result` and short-circuits to `true` only when NO subscriber implements it; once ours
@@ -465,24 +480,28 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   is live. `willFinishLaunching` is the only usable hook — `subscriberDidRegister` runs from `+load`
   before `main()`. It arms the Core Location ladder but deliberately does NOT take ownership, so a
   foreground launch is byte-for-byte unchanged.
-- **Since SDK 58 the scene starts React, and the scene classifies the launch.** The iOS 27 SDK
-  requires the UIKit scene life cycle: `ExpoAppSceneDelegate.scene(_:willConnectTo:)` builds the
-  window and starts React, and `applicationState` before a scene connects says nothing about
-  whether the launch is a background one. So `IrohLaunchClassifier` decides once per process from
-  the `.location` launch key, else the first connecting scene's `activationState` (the generated
-  `SceneDelegate` posts `IrohLocationSceneWillConnect` synchronously before it reads
-  `sc.bg.rn_deferred`), else "no scene by the first main-queue turn" = background.
-  `withDeferredReactNativeStart` rewrites the template `SceneDelegate` to hold a background
-  connection back and replay it into `super` only when the scene comes to the foreground — replaying
-  the ORIGINAL options is what keeps `Linking.getInitialURL()` working for a cold-start link. **React
-  starts only for a scene on its way to the screen**; everything else is native. A URL or user
-  activity delivered to a held-back scene still in `.background` is queued and replayed after the
-  foreground starts React — it is never a reason to start it. Do not add a start path; the plugin
-  test counts the callers of `startReactNativeIfNeeded`. The
-  bootstrap NSLog's `via=` (`location` / `scene` / `no-scene`) says which evidence decided; a
-  `no-scene` on a launch someone opened means the ladder was armed before JS. UIKit no longer calls
-  the app delegate's foreground/background methods; `ExpoAppSceneDelegate` forwards the scene's to
-  every subscriber.
+- **Since SDK 58 the scene starts React, and a CONNECTING scene does not say why it was launched.** The
+  iOS 27 SDK requires the UIKit scene life cycle: `ExpoAppSceneDelegate.scene(_:willConnectTo:)`
+  builds the window and starts React. UIKit connects every scene `.unattached`, with
+  `applicationState == .background` and no launch options, whether a person tapped the icon or Core
+  Location relaunched us (measured on iOS 27.2). The classifier read that as "opened" from the SDK 58
+  migration to v4.17.1, so every background relaunch booted React and drew the map in a pocket: 38
+  of 38 on two iPhones over 2026-12-11..15, at 100-380 MB, each killed for memory ~10 times a day.
+  Now `withDeferredReactNativeStart` holds EVERY Release connection back and replays it into
+  `super` from `sceneWillEnterForeground`, ~20 ms later on a real open; replaying the ORIGINAL
+  options is what keeps `Linking.getInitialURL()` working for a cold-start link. `IrohLaunchClassifier`
+  decides once per process: that same callback (`IrohLocationSceneWillShow`, posted before React
+  starts) is a foreground launch; a connected scene that settles in `.background`, or no scene for a
+  second, is a background one. Core Location events that arrive first are held and replayed
+  (`IrohLaunchClassifier.hold`), because `guard running` would drop the visit or exit that launched
+  us. **React starts only for a scene on its way to the screen**; everything else is native. A URL
+  or user activity delivered to a held-back scene off screen is queued and replayed. Do not add
+  a start path; the plugin test counts the callers of `startReactNativeIfNeeded`. Check
+  `location.runtime{event=started}`: `launch=scene:foreground` must be `bg=0` and everything else
+  `bg=1`. Only a Release build exercises any of this (DEBUG starts React at once). To test
+  it on a simulator, `kill -9` the backgrounded app and `simctl location start` a route. UIKit no
+  longer calls the app delegate's foreground/background methods; `ExpoAppSceneDelegate` forwards the
+  scene's to every subscriber.
 - **`BackgroundLocationRuntime.shared` is built by the launch bootstrap, on main, on every launch.**
   Core Location delivers to the run loop of the thread that created the manager, and a thread
   without one receives nothing and says nothing. Left to JS, the first touch was
@@ -674,6 +693,18 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   An envelope with every recipient dropped is not a publish: it does not stamp
   `last_published_at` or count as `reached`. `publishResync`/`pollResync`/`clearResync` survive
   only as binding-compatible shims.
+- **A session stays alive without anyone opening the app, and only because recovery steps it.**
+  §4.5 drops a friend whose last fresh ratchet key is older than `T_lapse` (24 h), and a key is
+  taken in only when the ratchet steps on it. A read did that and nothing else, and a read needs
+  a mounted app; once capture, publishing and pulling were native (and v4.17.2 stopped iOS
+  booting React on background relaunches) a phone nobody opened dropped every friend a day after
+  its last read. On 2026-12-18 an iPhone unopened for 38 h sealed for 5 of 11 friends, exactly
+  the 5 restarted that day, and its owner's friends read "no signal for 1 day" about a phone
+  publishing every 30 minutes; the fleet had been making 200-350 restart requests a day for
+  weeks. `restart::run_pass` now calls `SessionManager::keep_alive` on every friend's newest
+  envelopes: the DH step a read performs, without consuming the fix. `session.recover{advanced}`
+  counts it. Do not gate it on role or on the app being absent, and do not "tidy" it into the
+  read: a read never runs on the phones that need it.
 - **The ratchet acceptance window is sized by how long a READER can stay away.** A sender's
   chain resets only when the reader opens something (on iOS, only while the app is mounted), and
   every tick spent two positions while a gossip lane and the docs lane each called `next_wraps`
@@ -922,6 +953,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   slots missed; `publish.rs`, `dial_gate::parked_heartbeat_floor`). That deliberately trades
   away the uniform-cadence rule above while parked: the stash can now tell a parked phone from a
   moving one by how often it publishes.
+- **Android samples by speed, because it asks by time and iOS asks by distance** (`MovingCadence.kt`).
+  The moving request was one position a minute at any speed, which skips four ~350 m hexes in five
+  in a car: on 2026-12-21, on one plane, a Pixel 10 took 4 deliveries in the five minutes an iPhone
+  took 175. The interval now runs from 60 s (walking) to 1 s (airliner), up at once and down after
+  2 min slower or a slot with no delivery. Fast requests are batched up to 60 s, so the CPU is not
+  woken per position: the newest is the capture and the rest go to `recordVisited`. Ending a
+  batched request flushes it first, and a flushed position from before the stop re-centres the stop
+  instead of reading as a departure. The gate's 100 m/s jump test still refuses most cruise-altitude
+  positions on both platforms. **Batching is for a pocket only**: while the app is on screen
+  (`setOnScreen`) nothing is held, the interval is at most 5 s and the distance filter is iOS's
+  (20 m walking, 30 cycling, 50 driving; 50 off screen), because the marker and the hexes
+  are drawn from each delivery and a batch is a map that stands still for a minute. JS collects
+  the visited hexes after each capture (`handleNativeCapture`) and at once on foreground, not only
+  when a friend's entry lands.
 - Guard newly added native exports anyway (`typeof mod.configureTelemetry === 'function'`). Not
   because of bindgen now, but because a phone can be running an older binary than the JS bundle.
 
@@ -942,7 +987,10 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   into SVG text and having Skia parse it back, for every layer of every publication, was 43% of
   region render time on the 2026-10-18 profile. A stroke width or dash interval drawn under
   `drawTileLayers` must be divided by `k`. A blur must see one path for the whole region
-  (`assembleRegionPath`), or it draws a false park edge on every tile seam.
+  (`assembleRegionPath`), or it draws a false park edge on every tile seam. An OUTLINED area is
+  the opposite: it must draw tile by tile under `clipToTile`, or the flat cut where a neighbour's
+  clip buffer ends is stroked as a wall through every house it crosses
+  (`bun scripts/map-shot.ts --places tileseam --zooms 17`).
 - **Say who consumes an offscreen image** (`render/offscreen.ts`). `same-thread` stays a GPU
   texture; `ui` is read back to CPU memory because Skia's GPU contexts are per thread. RN Skia's
   `drawAsImageFromPicture` always reads back, which stalled the JS thread on the GPU three extra
@@ -971,6 +1019,14 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   position, a live fix, or a friend, for at most `MAP_ANCHOR_WAIT_MS`. A re-anchor is a remount
   (new engine, empty caches), and opening on the dataset's fallback home meant every launch fetched
   and drew Seattle first, wherever the user was.
+- **An open never states old positions as current, and never blocks the map for the new ones**
+  (`social/core/catch-up.ts`, `HexShimmer`, span `app.catch_up`). At launch and after 20 s away the
+  FRIENDS tab, the roster's count, statuses and distances, and an open friend's status line shimmer
+  until friends' newest positions are in, 3 s at most. It was a full-screen cover first, which
+  blocked a map that can be used meanwhile. What it waits for is the STASH's answer
+  (p90 under 1 s), which the node announces as an `onReplicaChanged` with no authors, and not the end
+  of `syncLatest`, which waits on friends' sleeping phones (p90 25 s). Do not raise the limit or wait
+  for anything else there. `syncAfterAway` never joins a pull from before the app left: iOS froze it.
 - **Buildings come from z14 tiles only** (`BUILDING_TILE_ZOOM`). OpenMapTiles merges z13 buildings
   into simplified block-sized unions; drawn as footprints (the z13 overview stage of a z14 stream)
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms
@@ -1005,6 +1061,23 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   Seattle-anchored session, it is thousands of px. That error is the "big jump" on a
   double-tap or locate. Anything else that writes the transform calls `stop` (or `stopMotion`)
   first, because assigning a shared value does not cancel that loop.
+- **The map unmounts off screen** (`perf/map-release.ts`): 20 s in the background, or a memory
+  warning there, and `MapScreenBody` drops `MapSession`; `useRegionBundle` disposes every bitmap
+  it holds on unmount rather than leaving them to Hermes' GC, which barely runs in an idle
+  background app. On 2026-12-01..03 an iPhone sat at 0.5-1.1 GB in a pocket with the map mounted
+  and was jetsammed 7-11 times a day while its own limit had 2.8 GB to spare (the phone was short,
+  and the biggest background process goes first), and a killed process stops sharing. Do not
+  shorten the delay to "at once": a remount is a new engine and empty caches, reopening on the user.
+  Do not lengthen it past iOS's hold either: a parked iPhone is suspended within seconds off
+  screen, and a suspended process runs no JS timer and gets no memory warning, so
+  `ProcessFootprintSampler` holds it awake 25 s under a background task for the release to run.
+  **Disposing is not freeing**: Skia keeps the textures in a per-thread GPU cache (256 MB each on JS
+  and main), so v4.16.0's release left 577 of 581 MB of Metal memory behind and the kills did not
+  change. **Unmounting is not freeing either**: the `runOnJS` callbacks a map's worklets captured are
+  held from Reanimated's UI runtime, an idle heap that never collects, and one kept every unmounted
+  map whole (+40 MB a trip on a simulator). `release-gpu-memory.ts` collects the UI runtime, then
+  JS, then calls `Skia.purgeGpuResources()` (our patch to RN Skia, iOS only), in that order. A new
+  GPU context on another thread needs the same purge.
 - **Nothing live reaches the map's props, and the map screen must stay compiled.** The island's
   readouts change mid-gesture, so they live in `LiveReadoutStore`. A prop on the map, such as its
   accessibility label, reads the `settled*` copies, and only `MeIsland` subscribes to the live

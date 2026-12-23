@@ -116,7 +116,12 @@ impl Store {
     }
 
     fn memory_impl() -> Result<Self> {
-        let db = Database::builder().create_with_backend(redb::backends::InMemoryBackend::new())?;
+        #[cfg_attr(not(target_os = "espidf"), allow(unused_mut))]
+        let mut builder = Database::builder();
+        // The backend already is memory: redb's page cache over it only holds second copies.
+        #[cfg(target_os = "espidf")]
+        builder.set_cache_size(256 * 1024);
+        let db = builder.create_with_backend(redb::backends::InMemoryBackend::new())?;
         Self::new_impl(db)
     }
 

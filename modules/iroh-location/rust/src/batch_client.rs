@@ -26,6 +26,9 @@ pub(crate) enum BatchFailure {
     Transport(String),
     #[error("the stash's answer does not decode: {0}")]
     Decode(String),
+    /// The stash does not carry our namespace (it restarted): grant it again, then ask again.
+    #[error("the stash no longer carries our namespace")]
+    Forgotten,
 }
 
 fn client() -> Option<&'static reqwest::Client> {

@@ -1,0 +1,13 @@
+# 32 MB flash (reTerminal E1002 and any ESP32-S3 module with as much).
+#
+# Two app slots for updates (src/update.rs). nvs, phy_init and storage keep the offsets they had
+# when this was one 12M `factory` slot, so a board flashed before keeps its identity, Wi-Fi and
+# claim; ota_0 is where `factory` was, and otadata (which slot boots) goes after ota_1. A board
+# moving to this table is flashed over USB once (README).
+# Name,   Type, SubType, Offset,    Size
+nvs,      data, nvs,     0x9000,    0x6000,
+phy_init, data, phy,     0xf000,    0x1000,
+ota_0,    app,  ota_0,   0x10000,   12M,
+storage,  data, spiffs,  0xc10000,  4M,
+ota_1,    app,  ota_1,   0x1010000, 12M,
+otadata,  data, ota,     0x1c10000, 0x2000,

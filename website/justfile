@@ -9,6 +9,10 @@ check: test
     cd .. && bunx prettier --check website
     helm lint --strict charts/streetcrypt-id
 
+# Fetch the newest ESP32 firmware for the browser flasher (/repeater/esp32), as the release does.
+firmware:
+    bash fetch-esp32-firmware.sh
+
 # Build the image exactly as the release does.
 image tag="streetcrypt-id:dev":
     docker build -f Dockerfile -t {{tag}} .

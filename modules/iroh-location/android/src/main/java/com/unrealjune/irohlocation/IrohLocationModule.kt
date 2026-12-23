@@ -320,6 +320,10 @@ class IrohLocationModule : Module() {
    * restart or replacement builds a new `LocationNode` that knows no listener. Guarded by `nodeLock`.
    */
   private var replicaBridge: ReplicaBridge? = null
+
+  /** Setting a repeater board up over Bluetooth (RepeaterSetup.kt); needs no node. */
+  private val repeaterSetup =
+    RepeaterSetup({ appContext.reactContext?.applicationContext }, { appContext.currentActivity })
   private var multicastLock: WifiManager.MulticastLock? = null
   private var secretsStore: KeystoreDeviceSecrets? = null
 
@@ -526,12 +530,20 @@ class IrohLocationModule : Module() {
       IrohAndroidBootstrap.install(context)
     }
 
+    // On screen the service delivers positions as they happen; off screen it may batch them.
+    OnActivityEntersForeground { BackgroundLocationService.setOnScreen(true) }
+    OnActivityEntersBackground { BackgroundLocationService.setOnScreen(false) }
+
     // A sink is a promise that someone will publish the capture, so it must not outlive the module
     // that made it. `appIsWired()` gates the service's own node on it, and a dead module left in the
     // sink would hand every capture to nobody while forbidding the service to publish them itself.
     // `WeakReference` only covers a module that has also been collected.
     OnDestroy {
-      if (sink?.get() === this@IrohLocationModule) sink = null
+      if (sink?.get() === this@IrohLocationModule) {
+        sink = null
+        BackgroundLocationService.setOnScreen(false)
+      }
+      repeaterSetup.close()
       // A module torn down without its JS calling `shutdown` (a reload, a crashed context) would
       // otherwise hold its leases for the life of the process: the node would never be shut down
       // and, worse, never have this module's listeners detached. Return them, off this thread.
@@ -815,6 +827,8 @@ class IrohLocationModule : Module() {
       // Take the handoff BEFORE starting the service, or the first captures of a mounted session
       // are sent to nobody — and on a fresh install those are the only captures there are.
       sink = WeakReference(this@IrohLocationModule)
+      // This module can be built after its activity resumed, and then never hears that it did.
+      BackgroundLocationService.setOnScreen(NativeBackgroundRuntime.appInForeground())
       BackgroundLocationService.start(
         checkNotNull(appContext.reactContext?.applicationContext) {
           "IrohLocation needs an application context to start the background service"
@@ -962,6 +976,11 @@ class IrohLocationModule : Module() {
           mapOf("seq" to it.seq.toDouble(), "fix" to fixToMap(it.fix))
         }
       }
+
+    // The first accepted fix in each exploration hex since the app last asked: the hexes a walk
+    // crossed between publishes. Local only. See `own_log.rs` ("Visited hexes").
+    AsyncFunction("takeOwnVisited") Coroutine
+      { -> requireNode().takeOwnVisited().map { fixToMap(it) } }
 
     AsyncFunction("outboxPending") Coroutine
       { -> requireNode().outboxPending().toDouble() }
@@ -1200,6 +1219,40 @@ class IrohLocationModule : Module() {
           "lastContactAgeMs" to h.lastContactAgeMs?.toLong(),
         )
       }
+
+    /// How each repeater and the stash has done for us over the last week. A local read.
+    AsyncFunction("repeaterLiveness") Coroutine
+      { ->
+        val n = node ?: throw IllegalStateException("call createNode first")
+        n.repeaterLiveness().map { l ->
+          mapOf(
+            "repeaterId" to l.repeaterId,
+            "stash" to l.stash,
+            "attempts" to l.attempts.toLong(),
+            "answered" to l.answered.toLong(),
+            "fixesDelivered" to l.fixesDelivered.toLong(),
+            "entriesCarried" to l.entriesCarried.toLong(),
+            "lastContactAgeMs" to l.lastContactAgeMs?.toLong(),
+          )
+        }
+      }
+
+    // Setting a repeater board up over Bluetooth: the CompanionDeviceManager picker and one GATT
+    // conversation at a time (RepeaterSetup.kt). Rejections carry RepeaterSetup* codes.
+    AsyncFunction("repeaterSetupSupported") { -> repeaterSetup.supported() }
+    AsyncFunction("repeaterSetupPick") Coroutine { -> repeaterSetup.pick() }
+    AsyncFunction("repeaterSetupConnect") Coroutine
+      { accessoryId: String -> repeaterSetup.connect(accessoryId) }
+    AsyncFunction("repeaterSetupScan") Coroutine { -> repeaterSetup.scan() }
+    AsyncFunction("repeaterSetupJoin") Coroutine
+      { ssid: String, password: String -> repeaterSetup.join(ssid, password) }
+    AsyncFunction("repeaterSetupName") Coroutine { name: String? -> repeaterSetup.name(name) }
+    AsyncFunction("repeaterSetupClaim") Coroutine { -> repeaterSetup.claim() }
+    AsyncFunction("repeaterSetupEnd") Coroutine { forget: Boolean -> repeaterSetup.end(forget) }
+    // The picker's IntentSender answers through the activity.
+    OnActivityResult { _, payload ->
+      repeaterSetup.onActivityResult(payload.requestCode, payload.resultCode, payload.data)
+    }
 
     /// Have a roster carry our trail, or stop. Resolves whether it carries us now.
     AsyncFunction("setRepeaterCarried") Coroutine

@@ -69,6 +69,66 @@ export interface NativeRepeaterHealth {
   lastContactAgeMs: number | null;
 }
 
+/**
+ * How one repeater (or the stash) has done for this phone over the last seven days. Mirrors Rust's
+ * `RepeaterLiveness`; kept across restarts.
+ */
+export interface NativeRepeaterLiveness {
+  /** Its endpoint id, lowercase hex. */
+  repeaterId: string;
+  /** It is the official repeater (the stash), not a machine in a roster. */
+  stash: boolean;
+  /** Pushes and repeater calls that dialled it and waited for an answer. */
+  attempts: number;
+  /** Of those, the ones it answered. */
+  answered: number;
+  /** Friends' fixes it handed this phone. */
+  fixesDelivered: number;
+  /** Entries of this phone's own trail it took. */
+  entriesCarried: number;
+  /** Since it last exchanged anything with this phone; null if never (or not for a month). */
+  lastContactAgeMs: number | null;
+}
+
+/** A repeater board the person picked in the system's accessory picker. */
+export interface NativeRepeaterSetupAccessory {
+  /** Opaque, for {@link IrohLocationApi.repeaterSetupConnect}. */
+  accessoryId: string;
+  name: string | null;
+}
+
+/** What a board in Bluetooth setup says about itself. Mirrors Rust's `RepeaterSetupReply::Info`. */
+export interface NativeRepeaterSetupInfo {
+  /** Its endpoint id, lowercase hex. */
+  endpointId: string;
+  name: string | null;
+  firmware: string;
+  /** The Wi-Fi network it is on, if any. */
+  wifi: string | null;
+  claimed: boolean;
+}
+
+/** One Wi-Fi network a board can see. */
+export interface NativeRepeaterSetupNetwork {
+  ssid: string;
+  /** dBm. */
+  rssi: number;
+  /** Needs no password. */
+  open: boolean;
+}
+
+/** How joining a network went: `address` when it joined, `error` (for a person) when not. */
+export interface NativeRepeaterSetupJoin {
+  address: string | null;
+  error: string | null;
+}
+
+/** A board's claim: `url` once its node is up and unclaimed; neither while still starting. */
+export interface NativeRepeaterSetupClaim {
+  url: string | null;
+  claimed: boolean;
+}
+
 /** What one {@link IrohLocationApi.pushTelemetryNow} did. Mirrors Rust's `TelemetryPush`. */
 export interface NativeTelemetryPush {
   /** An exporter is configured; `false` in a build without telemetry. */
@@ -568,7 +628,12 @@ export interface OnFriendsPulledEvent {
  * `watchReplica` and `unwatchReplica`, and only for namespaces this device imported as a friend's.
  */
 export interface OnReplicaChangedEvent {
-  /** Lowercase hex endpoint ids, one per author, deduplicated within the batch. */
+  /**
+   * Lowercase hex endpoint ids, one per author, deduplicated within the batch.
+   *
+   * EMPTY means something else: the stash has answered (or failed) the `syncLatest` in flight, for
+   * every friend at once, well before that call resolves. Older binaries never send it.
+   */
   authors: string[];
 }
 
@@ -854,6 +919,12 @@ export interface IrohLocationApi {
    * the own trail; the replica keeps only the latest fix per author. OPTIONAL: older binaries.
    */
   takeOwnPublished?(): Promise<{ seq: number; fix: NativeLocationFix }[]>;
+  /**
+   * The first accepted fix in each exploration hex the drain saw since the last call, oldest first
+   * — published or not — and forget them. Publishes are one per slot; these are the hexes a walk
+   * crossed between them. Never leaves the device. OPTIONAL: older binaries.
+   */
+  takeOwnVisited?(): Promise<NativeLocationFix[]>;
   /** Fixes captured but not yet sealed, in the native queue. OPTIONAL. */
   outboxPending?(): Promise<number>;
   /** Drop every queued fix (sign-out, or sharing off for good). OPTIONAL. */
@@ -1122,6 +1193,33 @@ export interface IrohLocationApi {
   setRepeaterInviter?(rosterId: string, member: string, inviter: boolean): Promise<void>;
   /** What `device.health` reports about repeaters. A local read. */
   repeaterHealth?(): Promise<NativeRepeaterHealth>;
+  /** How each repeater and the stash has done for this phone lately. A local read. */
+  repeaterLiveness?(): Promise<NativeRepeaterLiveness[]>;
+
+  // ── Setting a repeater board up over Bluetooth (repeater_setup.rs) ─────────────────────────
+  // iOS 18+ (AccessorySetupKit) and Android 8+ (CompanionDeviceManager). One conversation at a
+  // time; none of these needs a started node. Rejections carry a code: RepeaterSetupUnsupported,
+  // RepeaterSetupNotConnected, RepeaterSetupTimeout, RepeaterSetupDisconnected, RepeaterSetupBoard
+  // (the board's own reason, as the message) or RepeaterSetupFailed.
+  /** Whether this phone can set a board up: the OS has the accessory picker and Bluetooth is on. */
+  repeaterSetupSupported?(): Promise<boolean>;
+  /** Show the system accessory picker; `null` when the person dismissed it. */
+  repeaterSetupPick?(): Promise<NativeRepeaterSetupAccessory | null>;
+  /** Connect to a picked board, agree keys, and ask what it is. */
+  repeaterSetupConnect?(accessoryId: string): Promise<NativeRepeaterSetupInfo>;
+  /** The Wi-Fi networks the board can see, strongest first. */
+  repeaterSetupScan?(): Promise<NativeRepeaterSetupNetwork[]>;
+  /** Have the board join a network (an empty password is an open one). Takes up to a minute. */
+  repeaterSetupJoin?(ssid: string, password: string): Promise<NativeRepeaterSetupJoin>;
+  /**
+   * Name the board (`null` clears it): the name friends' apps show, signed into its cert. Resolves
+   * with the name as the board kept it (tidied); an unusable name rejects with `RepeaterSetupBoard`.
+   */
+  repeaterSetupName?(name: string | null): Promise<{ name: string | null }>;
+  /** The board's claim link, once it is online. Poll while `url` is null and not `claimed`. */
+  repeaterSetupClaim?(): Promise<NativeRepeaterSetupClaim>;
+  /** Say goodbye and disconnect; `forget` also drops the accessory pairing. Never rejects. */
+  repeaterSetupEnd?(forget: boolean): Promise<void>;
 
   // ── Developer telemetry (dev/preview builds; see src/features/dev/telemetry in the app) ─────
   /**

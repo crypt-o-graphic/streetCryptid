@@ -1,7 +1,8 @@
-import { ScrollView, Text, View } from 'react-native';
+import { ScrollView, StyleSheet, Text, View } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { CryptidThemes } from '@/constants/cryptid-theme';
+import { GRIP_HEIGHT, TAB_BAR_HEIGHT } from '../../core/drawer-detents';
 import { MapDrawer } from '../map-drawer';
 
 type PanEvent = { translationY: number; velocityY: number };
@@ -13,6 +14,8 @@ type TestGesture = {
   isEnabled: boolean;
 };
 const mockPans: TestGesture[] = [];
+const mockScrollTo = jest.fn();
+const mockWithSpring = jest.fn((value: number) => value);
 
 jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
@@ -53,17 +56,21 @@ jest.mock('react-native-gesture-handler', () => ({
   },
 }));
 jest.mock('react-native-reanimated', () => {
-  const { View } = jest.requireActual('react-native');
+  const { ScrollView, View } = jest.requireActual('react-native');
   const { useRef } = jest.requireActual('react');
   return {
     __esModule: true,
-    default: { View },
+    default: { ScrollView, View },
+    scrollTo: (...args: unknown[]) => mockScrollTo(...args),
+    useAnimatedRef: () => useRef(null),
+    // The handler object itself, so a test can drive the list's offset through its callbacks.
+    useAnimatedScrollHandler: (handlers: object) => handlers,
     useSharedValue: (value: number) => useRef({ value }).current,
     useAnimatedStyle: (factory: () => object) => factory(),
     useDerivedValue: (factory: () => number) => ({ value: factory() }),
     interpolate: () => 0,
     runOnJS: (fn: () => void) => fn,
-    withSpring: (value: number) => value,
+    withSpring: (value: number) => mockWithSpring(value),
     withTiming: (value: number) => value,
   };
 });
@@ -83,6 +90,7 @@ describe('MapDrawer grip', () => {
   afterEach(() => {
     act(() => renderer?.unmount());
     mockPans.length = 0;
+    mockScrollTo.mockClear();
   });
 
   function render(detent: 'collapsed' | 'full', bodyHeight?: number) {
@@ -114,12 +122,11 @@ describe('MapDrawer grip', () => {
     return onDetentChange;
   }
 
-  // A roster taller than the screen owns every drag on its own rows, so the grip is the only way
-  // back down. It must therefore ignore the rule the body follows.
+  // The grip is a plain handle whatever the body is doing: it ignores the rules a list drag follows.
   it('lets the grip collapse fully even from a list that owns its own drags', () => {
     const onDetentChange = render('full', 900);
     act(() => {
-      const grip = mockPans[mockPans.length - 2];
+      const grip = mockPans[mockPans.length - 3];
       grip.start?.();
       grip.update?.({ translationY: 700, velocityY: 0 });
       grip.end?.({ translationY: 700, velocityY: 0 });
@@ -127,7 +134,8 @@ describe('MapDrawer grip', () => {
     expect(onDetentChange).toHaveBeenCalledWith('collapsed');
   });
 
-  it('leaves body drags to a list with somewhere to scroll', () => {
+  // Find My's rule: a pull down past the top of the list shrinks the sheet from where it is.
+  it('shrinks the drawer when a list at its top is pulled down', () => {
     const onDetentChange = render('full', 900);
     act(() => {
       const body = mockPans[mockPans.length - 1];
@@ -135,7 +143,57 @@ describe('MapDrawer grip', () => {
       body.update?.({ translationY: 700, velocityY: 0 });
       body.end?.({ translationY: 700, velocityY: 0 });
     });
+    expect(onDetentChange).toHaveBeenCalledWith('collapsed');
+  });
+
+  it('leaves a downward drag to a list that is scrolled down', () => {
+    const onDetentChange = render('full', 900);
+    act(() => {
+      renderer.root.findByType(ScrollView).props.onScroll.onScroll({
+        contentOffset: { y: 300 },
+        contentSize: { height: 900 },
+        layoutMeasurement: { height: 600 },
+      });
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: 200, velocityY: 0 });
+      body.end?.({ translationY: 200, velocityY: 0 });
+    });
     expect(onDetentChange).not.toHaveBeenCalled();
+  });
+
+  // A scroll that runs into the top stops there; only a fresh drag from the top shrinks.
+  it('does not turn a scroll that reaches the top into a resize', () => {
+    const onDetentChange = render('full', 900);
+    const scroll = (y: number) =>
+      renderer.root.findByType(ScrollView).props.onScroll.onScroll({
+        contentOffset: { y },
+        contentSize: { height: 900 },
+        layoutMeasurement: { height: 600 },
+      });
+    act(() => {
+      scroll(100);
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: 100, velocityY: 0 });
+      scroll(-20);
+      body.update?.({ translationY: 300, velocityY: 0 });
+      body.end?.({ translationY: 300, velocityY: 900 });
+    });
+    expect(onDetentChange).not.toHaveBeenCalled();
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: 300, velocityY: 0 });
+      body.end?.({ translationY: 300, velocityY: 900 });
+    });
+    expect(onDetentChange).toHaveBeenCalled();
+  });
+
+  it('expands one stop when the grip is tapped', () => {
+    const onDetentChange = render('collapsed');
+    act(() => renderer.root.findByProps({ accessibilityLabel: 'Panel size' }).props.onPress());
+    expect(onDetentChange).toHaveBeenCalledWith('peek');
   });
 
   it('will not scroll a body that fits the detent it is in', () => {
@@ -143,8 +201,35 @@ describe('MapDrawer grip', () => {
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
   });
 
-  it('scrolls a body that does not fit', () => {
+  it('leaves an upward drag to the list', () => {
+    const onDetentChange = render('full', 900);
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: -300, velocityY: 0 });
+      body.end?.({ translationY: -300, velocityY: 0 });
+    });
+    expect(onDetentChange).not.toHaveBeenCalled();
+  });
+
+  // Once the drawer has a drag, an upward frame raises the drawer; the list must not scroll too.
+  it('holds the list at its top while the drawer has the drag', () => {
     render('full', 900);
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: 300, velocityY: 0 });
+      body.update?.({ translationY: 260, velocityY: 0 });
+    });
+    expect(mockScrollTo).toHaveBeenCalled();
+  });
+
+  // The roster reported at full on iPhone: the docked sheet's tab row takes the 34pt bottom inset
+  // back as padding inside the drawer, and a list overflowing by less than that was judged to fit,
+  // so every drag on it resized the panel instead of scrolling.
+  it('scrolls at full a list that overflows only into the docked tab row', () => {
+    const full = 844 - 59 - 16;
+    render('full', full - TAB_BAR_HEIGHT - GRIP_HEIGHT - 10);
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(true);
   });
 
@@ -210,12 +295,51 @@ describe('MapDrawer body drags', () => {
     });
   }
 
-  // The bug this rule exists for: the drawer resized the very ScrollView the finger was reading,
-  // so the list overscrolled and a friend's pane swapped to its shorter summary mid-drag.
-  it('leaves a downward drag to a body that still has somewhere to scroll', () => {
+  it('shrinks a scrollable body pulled down from the top of its list', () => {
     const onDetentChange = render({ detent: 'mid', maxDetent: 'mid', bodyHeight: 500 });
     dragBodyDown();
+    expect(onDetentChange).toHaveBeenCalledWith('peek');
+  });
+
+  // The roster reported on iOS: full of friends, resting below its top stop, and not scrolling.
+  it('scrolls a list that does not fit, below the top detent too', () => {
+    render({ detent: 'peek', maxDetent: 'mid', bodyHeight: 500 });
+    expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(true);
+  });
+
+  // Growing is the grip's and the header's job once the body is a list; a drag up reads it.
+  it('never grows the drawer from an upward drag on a list', () => {
+    const onDetentChange = render({ detent: 'peek', maxDetent: 'mid', bodyHeight: 500 });
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: -400, velocityY: -2000 });
+      body.end?.({ translationY: -400, velocityY: -2000 });
+    });
     expect(onDetentChange).not.toHaveBeenCalled();
+  });
+
+  it('gives a drag back up only as far as where it started', () => {
+    const onDetentChange = render({ detent: 'mid', maxDetent: 'mid', bodyHeight: 500 });
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: 60, velocityY: 0 });
+      body.update?.({ translationY: -300, velocityY: 0 });
+      body.end?.({ translationY: -300, velocityY: -2000 });
+    });
+    expect(onDetentChange).not.toHaveBeenCalled();
+  });
+
+  it('still grows from a body drag when the body has nothing to scroll', () => {
+    const onDetentChange = render({ detent: 'peek', maxDetent: 'mid', bodyHeight: 100 });
+    act(() => {
+      const body = mockPans[mockPans.length - 1];
+      body.start?.();
+      body.update?.({ translationY: -400, velocityY: 0 });
+      body.end?.({ translationY: -400, velocityY: 0 });
+    });
+    expect(onDetentChange).toHaveBeenCalledWith('mid');
   });
 
   it('still closes on a downward drag when the body has nothing to scroll', () => {
@@ -291,7 +415,16 @@ describe('MapDrawer — the allowed range moving under a resting drawer', () => 
     act(() => {
       measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 46 } } });
     });
-    expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
+    // The mocked animated style is read at render and the height is written by an effect after it,
+    // so it takes one more render to show. A second measurement is that render.
+    act(() => {
+      measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 60 } } });
+    });
+    // Peek is the measured body plus the tab bar (one stop, so no grip strip).
+    const heights = renderer.root
+      .findAllByType(View)
+      .map((node) => StyleSheet.flatten(node.props.style)?.height);
+    expect(heights).toContain(46 + 52);
   });
 });
 
@@ -345,6 +478,186 @@ describe('MapDrawer — pinned at collapsed', () => {
       measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 92 } } });
     });
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
+  });
+});
+
+describe('MapDrawer header', () => {
+  let renderer: ReactTestRenderer;
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    mockPans.length = 0;
+  });
+
+  function render(detent: 'peek' | 'full') {
+    const onDetentChange = jest.fn();
+    act(() => {
+      renderer = create(
+        <MapDrawer
+          activeTab="friends"
+          detent={detent}
+          header={<Text>3 NEARBY</Text>}
+          minDetent="collapsed"
+          maxDetent="full"
+          insetBottom={34}
+          insetTop={59}
+          screenHeight={844}
+          signal="#2f9e6a"
+          theme={CryptidThemes.daybreak}
+          onDetentChange={onDetentChange}
+          onSelectTab={jest.fn()}
+        >
+          <Text>Roster</Text>
+        </MapDrawer>
+      );
+    });
+    act(() => {
+      headerHost(renderer).props.onLayout({ nativeEvent: { layout: { height: 34 } } });
+    });
+    act(() => {
+      measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 500 } } });
+    });
+    return onDetentChange;
+  }
+
+  // The body and the header report separately; sizing from whichever came first would place the
+  // drawer at part of its height and spring it to the rest.
+  it('waits for both the header and the list before it settles on a height', () => {
+    mockWithSpring.mockClear();
+    render('peek');
+    expect(mockWithSpring).not.toHaveBeenCalled();
+  });
+
+  function headerHost(r: ReactTestRenderer) {
+    return r.root.findAll((node) => node.props.testID === 'map-drawer-header')[0];
+  }
+
+  it('expands one stop when tapped', () => {
+    const onDetentChange = render('peek');
+    act(() => {
+      headerHost(renderer)
+        .findAll((node) => node.props.accessible === false && node.props.onPress)[0]
+        .props.onPress();
+    });
+    expect(onDetentChange).toHaveBeenCalledWith('mid');
+  });
+
+  it('floats over the list, which starts below it', () => {
+    render('peek');
+    const content = renderer.root.findByType(ScrollView).props.contentContainerStyle;
+    expect(content).toEqual(expect.arrayContaining([{ paddingTop: 34 }]));
+  });
+
+  // Nothing painted behind the title matches liquid glass, so the list ends AT the header instead
+  // of running under a tinted backdrop: its frame moves down by the header's visible height and the
+  // list moves back up by the same, wherever the quick-return has the header.
+  it('clips the list at the header, and leaves the scroll indicator to the platform', () => {
+    render('full');
+    const list = renderer.root.findByType(ScrollView);
+    expect(list.props.showsVerticalScrollIndicator).not.toBe(false);
+    expect(list.props.scrollIndicatorInsets).toEqual({ top: 34 });
+    const shift = (style: unknown) =>
+      (StyleSheet.flatten(style as object) as { transform?: { translateY: number }[] } | undefined)
+        ?.transform?.[0]?.translateY;
+    const clip = () =>
+      renderer.root.findAll(
+        (node) =>
+          typeof node.type !== 'string' &&
+          shift(node.props.style) !== undefined &&
+          node.findAllByType(ScrollView).length > 0 &&
+          node.props.testID !== 'map-drawer-header'
+      )[0];
+    expect(shift(clip().props.style)).toBe(34);
+    expect(shift(renderer.root.findByType(ScrollView).props.style)).toBe(-34);
+    // Ten pixels in: the header has slid up by ten, and the edge with it.
+    act(() => {
+      list.props.onScroll.onScroll({
+        contentOffset: { y: 10 },
+        contentSize: { height: 900 },
+        layoutMeasurement: { height: 600 },
+      });
+    });
+    act(() => {
+      measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height: 600 } } });
+    });
+    expect(shift(clip().props.style)).toBe(24);
+    expect(shift(renderer.root.findByType(ScrollView).props.style)).toBe(-24);
+  });
+
+  it('is a handle: dragging it down shrinks the drawer', () => {
+    const onDetentChange = render('full');
+    act(() => {
+      const header = mockPans[mockPans.length - 2];
+      header.start?.();
+      header.update?.({ translationY: 700, velocityY: 0 });
+      header.end?.({ translationY: 700, velocityY: 0 });
+    });
+    expect(onDetentChange).toHaveBeenCalledWith('collapsed');
+  });
+});
+
+describe('MapDrawer — opening', () => {
+  let renderer: ReactTestRenderer;
+  beforeEach(() => mockWithSpring.mockClear());
+  afterEach(() => {
+    act(() => renderer?.unmount());
+    mockPans.length = 0;
+  });
+
+  function drawer(screenHeight: number, maxDetent: 'collapsed' | 'peek' = 'peek') {
+    return (
+      <MapDrawer
+        activeTab="me"
+        detent="peek"
+        minDetent="collapsed"
+        maxDetent={maxDetent}
+        insetBottom={34}
+        insetTop={59}
+        screenHeight={screenHeight}
+        signal="#2f9e6a"
+        theme={CryptidThemes.daybreak}
+        onDetentChange={jest.fn()}
+        onSelectTab={jest.fn()}
+      >
+        <Text>Seattle</Text>
+      </MapDrawer>
+    );
+  }
+  const measure = (height: number) =>
+    act(() => {
+      measuredBody(renderer).props.onLayout({ nativeEvent: { layout: { height } } });
+    });
+  /** The drawer's own height, as of a fresh render (the mocked style is read at render). */
+  function drawerHeight(element: React.ReactElement) {
+    act(() => renderer.update(element));
+    return StyleSheet.flatten(renderer.root.findAllByType(View)[0].props.style).height;
+  }
+  const PEEK = 92 + 52 + 16;
+
+  // The two layout events race on a phone. Screen first used to open the island at full height and
+  // spring it back down.
+  it.each(['screen', 'body'])('goes straight to its resting height, %s measured first', (first) => {
+    act(() => {
+      renderer = create(drawer(0));
+    });
+    if (first === 'body') measure(92);
+    const early = drawerHeight(drawer(844));
+    if (first === 'screen') {
+      expect(early).toBe(0);
+      measure(92);
+    }
+    expect(drawerHeight(drawer(844))).toBe(PEEK);
+    expect(mockWithSpring).not.toHaveBeenCalled();
+  });
+
+  // ME lays out the same at both stops, so leaving `collapsed` brings no second layout event.
+  it('knows its summary height after opening collapsed', () => {
+    act(() => {
+      renderer = create(drawer(844, 'collapsed'));
+    });
+    measure(92);
+    drawerHeight(drawer(844));
+    expect(drawerHeight(drawer(844))).toBe(PEEK);
+    expect(mockWithSpring.mock.calls).toEqual([[PEEK]]);
   });
 });
 

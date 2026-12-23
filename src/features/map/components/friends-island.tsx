@@ -2,6 +2,7 @@ import { SymbolView } from 'expo-symbols';
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 
 import type { CryptidTheme } from '@/constants/cryptid-theme';
+import { HexShimmer } from '@/components/hex-shimmer';
 import { Spacing } from '@/constants/theme';
 import { CryptidAvatar } from '@/features/account/components/cryptid-avatar';
 import { formatDistanceValue, type DistanceUnit } from '@/features/settings/core/distance-units';
@@ -43,6 +44,12 @@ interface FriendsIslandProps {
   readonly theme: CryptidTheme;
   /** Collapsed to the count alone; the drawer's grip is what reopens it. */
   readonly minimized: boolean;
+  /**
+   * The newest positions are still on their way after an open (`social/core/catch-up.ts`). What is
+   * held is from before, so the count, the status lines and the distances shimmer instead of
+   * claiming anything about now. The friends themselves stay, and stay tappable.
+   */
+  readonly updating: boolean;
   onSelect(friendId: string): void;
   onOpenProfile(friendId: string): void;
   /** Opens the pairing screen. Rendered as the one glyph beside the count. */
@@ -71,77 +78,106 @@ interface FriendsIslandProps {
  *
  * The drawer owns minimizing through its grip; there is no collapse control in here.
  */
-export function FriendsIsland({
-  friends,
-  theme,
-  minimized,
-  onSelect,
-  onOpenProfile,
-  onOpenPairing,
-}: FriendsIslandProps) {
+export function FriendsIsland(props: FriendsIslandProps) {
+  return (
+    <View style={props.minimized ? islandBody.minimized : islandBody.expanded}>
+      <FriendsHeaderRow {...props} />
+      {props.minimized ? null : <FriendsRows {...props} />}
+    </View>
+  );
+}
+
+/**
+ * The roster's title row on its own, for the drawer to float over the list (`MapDrawer`'s
+ * `header`). Carries the body's top padding — and, collapsed, the whole minimized shape — so the
+ * header plus `FriendsList` measure exactly what `FriendsIsland` does.
+ */
+export function FriendsHeader(props: FriendsIslandProps) {
+  return (
+    <View style={props.minimized ? islandBody.minimized : styles.headerPad}>
+      <FriendsHeaderRow {...props} />
+    </View>
+  );
+}
+
+/** The roster's rows, under a `FriendsHeader` the drawer floats. Nothing at all when minimized. */
+export function FriendsList(props: FriendsIslandProps) {
+  if (props.minimized) return null;
+  return (
+    <View style={styles.listPad}>
+      <FriendsRows {...props} />
+    </View>
+  );
+}
+
+function FriendsHeaderRow({ friends, theme, updating, onOpenPairing }: FriendsIslandProps) {
+  const { chrome } = theme;
+  const nearby = friends.filter((friend) => friend.nearby).length;
+  return (
+    <View style={islandBody.header}>
+      <View
+        accessible
+        accessibilityRole="summary"
+        accessibilityLabel={
+          friends.length === 0
+            ? 'No cryptids yet!'
+            : `${friends.length} friend${friends.length === 1 ? '' : 's'}, ${updating ? 'updating' : `${nearby} nearby`}.`
+        }
+        style={islandBody.summary}
+      >
+        {updating && friends.length > 0 ? (
+          <>
+            <HexShimmer color={chrome.green} count={3} size={14} />
+            <Text style={[styles.title, { color: chrome.ink }]}>NEARBY</Text>
+          </>
+        ) : (
+          <Text style={[styles.title, { color: chrome.ink }]}>{nearby} NEARBY</Text>
+        )}
+      </View>
+      {/* The pairing screen's only entrance. Kept on the header line at every
+          detent: it is the answer to an empty roster, and the roster is at its
+          emptiest exactly when the panel is smallest. */}
+      <Pressable
+        accessibilityHint="Opens the active pairing screen and starts nearby listening"
+        accessibilityLabel="Open pairing"
+        accessibilityRole="button"
+        hitSlop={8}
+        onPress={onOpenPairing}
+        style={({ pressed }) => [
+          styles.add,
+          { backgroundColor: chrome.seg, opacity: pressed ? 0.55 : 1 },
+        ]}
+      >
+        <SymbolView
+          name={{ ios: 'person.badge.plus', android: 'person_add', web: 'person_add' }}
+          size={18}
+          tintColor={chrome.green}
+        />
+      </Pressable>
+    </View>
+  );
+}
+
+function FriendsRows({ friends, theme, updating, onSelect, onOpenProfile }: FriendsIslandProps) {
   const { chrome } = theme;
   const { distanceUnit, ready: displayPreferencesReady } = useDisplayPreferences();
-  const nearby = friends.filter((friend) => friend.nearby).length;
   const sortedFriends = [...friends].sort((a, b) => Number(b.online) - Number(a.online));
-
-  return (
-    <View style={minimized ? islandBody.minimized : islandBody.expanded}>
-      <View style={islandBody.header}>
-        <View
-          accessible
-          accessibilityRole="summary"
-          accessibilityLabel={
-            friends.length === 0
-              ? 'No cryptids yet!'
-              : `${friends.length} friend${friends.length === 1 ? '' : 's'}, ${nearby} nearby.`
-          }
-          style={islandBody.summary}
-        >
-          <Text style={[styles.title, { color: chrome.ink }]}>{nearby} NEARBY</Text>
-        </View>
-        {/* The pairing screen's only entrance. Kept on the header line at every
-            detent: it is the answer to an empty roster, and the roster is at its
-            emptiest exactly when the panel is smallest. */}
-        <Pressable
-          accessibilityHint="Opens the active pairing screen and starts nearby listening"
-          accessibilityLabel="Open pairing"
-          accessibilityRole="button"
-          hitSlop={8}
-          onPress={onOpenPairing}
-          style={({ pressed }) => [
-            styles.add,
-            { backgroundColor: chrome.seg, opacity: pressed ? 0.55 : 1 },
-          ]}
-        >
-          <SymbolView
-            name={{ ios: 'person.badge.plus', android: 'person_add', web: 'person_add' }}
-            size={18}
-            tintColor={chrome.green}
-          />
-        </Pressable>
-      </View>
-
-      {minimized ? null : (
-        <>
-          {friends.length === 0 ? (
-            <Text style={[styles.empty, { color: chrome.steel }]}>No cryptids yet!</Text>
-          ) : (
-            <View style={styles.list}>
-              {sortedFriends.map((friend, index) => (
-                <FriendRow
-                  distanceUnit={displayPreferencesReady ? distanceUnit : null}
-                  divider={index > 0}
-                  friend={friend}
-                  key={friend.id}
-                  onOpenProfile={onOpenProfile}
-                  onSelect={onSelect}
-                  theme={theme}
-                />
-              ))}
-            </View>
-          )}
-        </>
-      )}
+  return friends.length === 0 ? (
+    <Text style={[styles.empty, { color: chrome.steel }]}>No cryptids yet!</Text>
+  ) : (
+    <View style={styles.list}>
+      {sortedFriends.map((friend, index) => (
+        <FriendRow
+          distanceUnit={displayPreferencesReady ? distanceUnit : null}
+          divider={index > 0}
+          friend={friend}
+          key={friend.id}
+          onOpenProfile={onOpenProfile}
+          onSelect={onSelect}
+          theme={theme}
+          updating={updating}
+        />
+      ))}
     </View>
   );
 }
@@ -153,21 +189,27 @@ function FriendRow({
   onOpenProfile,
   onSelect,
   theme,
+  updating,
 }: {
   readonly distanceUnit: DistanceUnit | null;
   readonly divider: boolean;
   readonly friend: MapRosterFriend;
   readonly theme: CryptidTheme;
+  readonly updating: boolean;
   onOpenProfile(friendId: string): void;
   onSelect(friendId: string): void;
 }) {
   const { chrome } = theme;
   const distance = distanceUnit === null ? null : compactDistance(friend.distanceM, distanceUnit);
-  const trailing = !friend.online
-    ? 'OFFLINE'
-    : distanceUnit === null
-      ? null
-      : (distance ?? 'NO FIX');
+  const trailing = updating
+    ? null
+    : !friend.online
+      ? 'OFFLINE'
+      : distanceUnit === null
+        ? null
+        : (distance ?? 'NO FIX');
+  const warning = updating ? undefined : friend.warning;
+  const dimmed = !updating && !friend.online;
 
   return (
     <View
@@ -183,14 +225,14 @@ function FriendRow({
         accessibilityHint={
           friend.locatable ? 'Centers the map on them and shows their trail' : undefined
         }
-        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${friend.status.toLowerCase()}.${friend.warning ? ` ${friend.warning}.` : ''}`}
+        accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${updating ? 'updating' : friend.status.toLowerCase()}.${warning ? ` ${warning}.` : ''}`}
         accessibilityRole="button"
         accessibilityState={{ disabled: !friend.locatable }}
         disabled={!friend.locatable}
         onPress={() => onSelect(friend.id)}
         style={({ pressed }) => [
           styles.rowMain,
-          { opacity: !friend.online ? 0.58 : !friend.locatable ? 0.55 : pressed ? 0.58 : 1 },
+          { opacity: dimmed ? 0.58 : !friend.locatable ? 0.55 : pressed ? 0.58 : 1 },
         ]}
       >
         <CryptidAvatar
@@ -204,11 +246,17 @@ function FriendRow({
             <Text numberOfLines={1} style={[styles.handle, { color: friend.color }]}>
               {friend.handle}
             </Text>
-            {friend.warning ? <PresenceWarningGlyph color={chrome.amber} /> : null}
+            {warning ? <PresenceWarningGlyph color={chrome.amber} /> : null}
           </View>
-          <Text numberOfLines={1} style={[styles.status, { color: chrome.steel }]}>
-            {friend.status}
-          </Text>
+          {updating ? (
+            <View style={styles.statusShimmer}>
+              <HexShimmer color={friend.color} count={6} size={9} />
+            </View>
+          ) : (
+            <Text numberOfLines={1} style={[styles.status, { color: chrome.steel }]}>
+              {friend.status}
+            </Text>
+          )}
         </View>
         {trailing ? (
           <Text style={[styles.trailing, { color: friend.online ? chrome.ink : chrome.steel }]}>
@@ -256,7 +304,19 @@ export function compactDistance(
   return formatDistanceValue(distanceM, unit)?.toUpperCase() ?? null;
 }
 
+/** Shared by the status line and its shimmer, so a row does not move when the words arrive. */
+const STATUS_LINE_HEIGHT = 12;
+
 const styles = StyleSheet.create({
+  // `islandBody.expanded`'s padding, divided between the floated header and the list under it.
+  headerPad: {
+    paddingHorizontal: Spacing.three,
+    paddingTop: Spacing.one,
+  },
+  listPad: {
+    paddingBottom: Spacing.one,
+    paddingHorizontal: Spacing.three,
+  },
   title: {
     fontFamily: 'Rajdhani_700Bold',
     fontSize: 22,
@@ -331,6 +391,11 @@ const styles = StyleSheet.create({
     fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 9,
     letterSpacing: 1,
+    lineHeight: STATUS_LINE_HEIGHT,
+  },
+  statusShimmer: {
+    height: STATUS_LINE_HEIGHT,
+    justifyContent: 'center',
   },
   trailing: {
     fontFamily: 'Rajdhani_600SemiBold',

@@ -15,6 +15,8 @@ module.exports = defineConfig([
       'expo-env.d.ts',
       'docs/design/**',
       'modules/iroh-location/web/*',
+      // ESP Web Tools' minified build, vendored byte-for-byte (its NOTICE).
+      'website/site/repeater/esp32/vendor/**',
     ],
   },
   // The map core and tile logic are pure TypeScript: no React, React Native, or

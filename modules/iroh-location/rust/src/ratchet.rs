@@ -562,6 +562,12 @@ impl RatchetState {
             && header.counter < self.nr
     }
 
+    /// Whether `header` was sent under the peer ratchet key we already hold, i.e. it has no new
+    /// key for [`prime`](Self::prime) or [`accept`](Self::accept) to step the ratchet on.
+    pub fn holds_peer_key(&self, header: &RatchetHeader) -> bool {
+        self.dh_peer == Some(header.sender_ratchet_pub)
+    }
+
     /// Adopt the peer's ratchet key from an authenticated header **without consuming** the
     /// position it names.
     ///

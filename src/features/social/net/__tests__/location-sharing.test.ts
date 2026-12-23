@@ -195,6 +195,11 @@ class FakeNativeModule {
   async takeOwnPublished() {
     return this.ownPublished.splice(0);
   }
+  /** The first accepted fix in each hex the drain saw — see `own_log.rs` ("Visited hexes"). */
+  ownVisited: FakeFix[] = [];
+  async takeOwnVisited() {
+    return this.ownVisited.splice(0);
+  }
   /** Who the last natively-sealed envelope left out, as `<endpoint>:<reason>`. */
   sealDroppedPeers: string[] | null = null;
   async lastSealReport() {
@@ -495,6 +500,65 @@ describe('LocationSharingService — durable trail wiring', () => {
     mockHolder.mod.syncLatest = record;
     await svc.syncTrail(0);
     expect(mockHolder.mod.calls.syncLatest).toHaveLength(2);
+  });
+
+  it('is caught up when the stash answers, not when the whole pull ends', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const record = mockHolder.mod.syncLatest.bind(mockHolder.mod);
+    let release = () => {};
+    mockHolder.mod.syncLatest = () => new Promise<void>((resolve) => (release = resolve));
+    const atAnnouncement: (number | undefined)[] = [];
+    svc.onCaughtUp(() => {
+      void svc.friendLatest().then((latest) => atAnnouncement.push(latest.at(0)?.seq));
+    });
+
+    const pull = svc.syncTrail(0);
+    mockHolder.mod.trailFixes.push({
+      author: friend.endpointId,
+      seq: 5,
+      fix: { lat: 10, lon: 20, accuracyM: 3, headingDeg: 0, ts: 999 },
+    });
+    mockHolder.mod.emit('onReplicaChanged', { authors: [] });
+    await flush();
+    // Announced with the friend's fix already stored, while the pull still waits on phones.
+    expect(atAnnouncement).toEqual([5]);
+
+    release();
+    await pull;
+    await flush();
+    expect(atAnnouncement).toEqual([5, 5]);
+    mockHolder.mod.syncLatest = record;
+  });
+
+  it('does not join a pull from before the app left', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await flush();
+    const record = mockHolder.mod.syncLatest.bind(mockHolder.mod);
+    const releases: (() => void)[] = [];
+    mockHolder.mod.syncLatest = () => new Promise<void>((resolve) => releases.push(resolve));
+    const startedAt: number[] = [];
+    svc.onCaughtUp((at) => startedAt.push(at));
+
+    const frozen = svc.syncTrail(0);
+    const leftAt = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    const fresh = svc.syncAfterAway(leftAt);
+    expect(releases).toHaveLength(2);
+
+    // The old one ending must not clear the new one's place: a third caller still joins it.
+    releases[0]();
+    await frozen;
+    const joined = svc.syncTrail(0);
+    expect(releases).toHaveLength(2);
+    releases[1]();
+    await Promise.all([fresh, joined]);
+    expect(startedAt[0]).toBeLessThanOrEqual(leftAt);
+    expect(startedAt[1]).toBeGreaterThan(leftAt);
+    mockHolder.mod.syncLatest = record;
   });
 
   it('moves our own dot from the replica, not only from a manual push', async () => {
@@ -1416,5 +1480,70 @@ describe('LocationSharingService — what the native drain did while JS was away
     const own = await svc.selfTrail(0);
     expect(own.map((p) => p.seq)).toEqual(expect.arrayContaining([41, 42, 43]));
     expect(mockHolder.mod.ownPublished).toHaveLength(0);
+  });
+
+  // Publishes are one per five-minute slot and a hex is ~350 m across, so a walk fed only by
+  // them lit every other hex. The hexes between publishes go to the exploration store, not the
+  // trail: the trail is keyed on the seq a position went out under, and these went nowhere.
+  it('hands every hex native visited to the exploration store, and none to the trail', async () => {
+    const recorded: number[][] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push([...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownPublished = [{ seq: 50, fix: at(1_000) }];
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200), at(1_400)];
+
+    await svc.syncTrail(0);
+
+    expect(recorded.flat()).toEqual([1_000, 1_200, 1_400]);
+    expect(mockHolder.mod.ownVisited).toHaveLength(0);
+    const own = await svc.selfTrail(0);
+    expect(own.filter((p) => p.fix.ts === 1_200 || p.fix.ts === 1_400)).toHaveLength(0);
+  });
+
+  it('lights the rest of a batch as its capture arrives, with no friend and no pull', async () => {
+    const recorded: number[] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push(...[...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200)];
+    const capture = { kind: 'fix', reason: 'movement', state: 'moving', fix: at(1_400) };
+
+    await (
+      svc as unknown as { handleNativeCapture(event: unknown): Promise<void> }
+    ).handleNativeCapture(capture);
+
+    expect(recorded).toEqual([1_000, 1_200]);
+  });
+
+  it('still syncs on a binary without the visited log', async () => {
+    const svc = makeService({
+      exploration: {
+        recordFixes: async () => {
+          throw new Error('nothing to record');
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    (mockHolder.mod as { takeOwnVisited?: unknown }).takeOwnVisited = undefined;
+    mockHolder.mod.ownPublished = [
+      { seq: 60, fix: { lat: 1, lon: 2, accuracyM: 5, headingDeg: 0, ts: 9 } },
+    ];
+    await svc.syncTrail(0);
+    expect((await svc.selfTrail(0)).map((p) => p.seq)).toContain(60);
   });
 });

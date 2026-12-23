@@ -160,6 +160,15 @@ pub trait PublishSink: Send + Sync {
     /// precisely the instrument you reach for when you suspect it is not pushing.
     fn flush(&self)
         -> impl std::future::Future<Output = Result<FlushOutcome, PublishError>> + Send;
+
+    /// A fix the gate ACCEPTED, published or not: where this device has been, for its own
+    /// exploration map (`own_log::OwnLog::record_visited`). Publishes are one per slot, and the
+    /// map drawn from them alone missed most of the hexes a walk crossed. Local only, and
+    /// best-effort by contract: it cannot fail or slow the drain beyond a local write.
+    fn visited(&self, fix: &LocationFix) -> impl std::future::Future<Output = ()> + Send {
+        let _ = fix;
+        async {}
+    }
 }
 
 /// Whether a flush actually moved anything off the device.
@@ -555,10 +564,11 @@ impl<S: PublishSink> DrainEngine<'_, S> {
     ) -> Result<IngestOutcome, PublishError> {
         let clock = self.call_clock(now_ms);
         let _run = self.serialize().await;
+        let accuracy_m = fix.accuracy_m;
         let (outcome, stamped) = self
             .ingest_untraced(fix, motion, battery, interval_ms, clock)
             .await?;
-        trace_outcome("engine.ingest", &outcome, stamped);
+        trace_outcome("engine.ingest", &outcome, stamped, Some(accuracy_m));
         Ok(outcome)
     }
 
@@ -622,6 +632,8 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         if accepted {
             state.last_known_fix = Some(StoredFix::from(&fix));
             state.last_accepted_at = Some(now_ms);
+            // Before the battery stop below: the phone was here whether or not it publishes.
+            self.sink.visited(&fix).await;
         }
         let stamped = Stamped {
             motion,
@@ -729,7 +741,7 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         let (outcome, stamped) = self
             .heartbeat_untraced(motion, battery, interval_ms, clock)
             .await?;
-        trace_outcome("engine.heartbeat", &outcome, stamped);
+        trace_outcome("engine.heartbeat", &outcome, stamped, None);
         Ok(outcome)
     }
 
@@ -1105,7 +1117,17 @@ pub fn drop_reason(outcome: &IngestOutcome) -> Option<&'static str> {
 ///
 /// `motion`, `fix_state_before` and `fix_state` say what the run was told and what it stamped (see
 /// [`Stamped`]); a run that changed the stamp is traced even when it sealed nothing.
-fn trace_outcome(name: &'static str, outcome: &IngestOutcome, stamped: Stamped) {
+/// `accuracy_m` is the ingested fix's reported radius (`None` for a heartbeat, which has no fix of
+/// its own). It goes out as `fix.accuracy_m` and as the closed-vocabulary `fix.accuracy_bucket`, a
+/// span-metrics dimension, because `fix-inaccurate` was the commonest refusal on every iPhone in
+/// December 2026 and nothing said whether those fixes were just past the 150 m line or kilometres
+/// off — which is the whole question when tuning the gate. A radius, never a position.
+fn trace_outcome(
+    name: &'static str,
+    outcome: &IngestOutcome,
+    stamped: Stamped,
+    accuracy_m: Option<f64>,
+) {
     let reason = drop_reason(outcome);
     let changed = stamped.before != stamped.after;
     if reason.is_none() && outcome.enqueued == 0 && outcome.published == 0 && !changed {
@@ -1131,6 +1153,8 @@ fn trace_outcome(name: &'static str, outcome: &IngestOutcome, stamped: Stamped) 
             fix_state_before = before,
             fix_state = after,
             sc.drop_reason = reason.unwrap_or(""),
+            fix.accuracy_m = accuracy_m.map(|m| m.round() as i64),
+            fix.accuracy_bucket = accuracy_m.map(gate::accuracy_bucket).unwrap_or(""),
         )
     } else {
         tracing::info_span!(

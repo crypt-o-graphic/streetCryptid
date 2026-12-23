@@ -1,7 +1,11 @@
+const fs = require('fs');
+const path = require('path');
+
 const {
   assertAppDelegateDoesNotStartReact,
   patchSceneDelegate,
   SCENE_WILL_CONNECT,
+  SCENE_WILL_SHOW,
 } = require('../withDeferredReactNativeStart');
 
 /**
@@ -49,6 +53,40 @@ function method(out, signature) {
   const next = out.indexOf('override func', start + signature.length);
   return out.slice(start, next === -1 ? undefined : next);
 }
+
+describe('IrohLaunchClassifier', () => {
+  const read = (file) =>
+    fs.readFileSync(path.join(__dirname, '../../modules/iroh-location/ios', file), 'utf8');
+  const bootstrap = read('IrohBackgroundBootstrap.swift');
+
+  it('listens for the notifications the scene delegate posts', () => {
+    expect(bootstrap).toContain(`Notification.Name("${SCENE_WILL_CONNECT}")`);
+    expect(bootstrap).toContain(`Notification.Name("${SCENE_WILL_SHOW}")`);
+  });
+
+  /**
+   * iOS 27 connects every scene `.unattached`, a tap and a location relaunch alike. Classifying on
+   * it booted React on 38 of 38 background launches (2026-12-11..15).
+   */
+  it('never classifies the launch from a connecting scene', () => {
+    const start = bootstrap.indexOf('forName: sceneWillConnect');
+    const connect = bootstrap.slice(start, bootstrap.indexOf('forName: sceneWillShow', start));
+    expect(connect).toContain('settle(scene');
+    expect(connect).not.toMatch(/\bdecide\(/);
+  });
+
+  /** An event that beats the classification is what launched us; `guard running` would drop it. */
+  it.each(['didUpdateLocations locations', 'didExitRegion region', 'didVisit visit'])(
+    'holds %s until the launch is classified',
+    (signature) => {
+      const runtime = read('BackgroundLocationRuntime.swift');
+      const body = runtime.slice(runtime.indexOf(`_ manager: CLLocationManager, ${signature}`));
+      const hold = body.indexOf('IrohLaunchClassifier.hold(');
+      expect(hold).toBeGreaterThan(0);
+      expect(hold).toBeLessThan(body.indexOf('guard running else'));
+    }
+  );
+});
 
 describe('withDeferredReactNativeStart', () => {
   it('gates the scene connection instead of always starting React', () => {
@@ -116,6 +154,20 @@ describe('withDeferredReactNativeStart', () => {
   );
 
   /**
+   * A scene on its way to the screen is the only evidence UIKit gives that a person opened the app,
+   * so the bootstrap has to hear it, and before React starts and calls into the runtime.
+   */
+  it.each(['sceneWillEnterForeground(_ scene: UIScene)', 'sceneDidBecomeActive(_ scene: UIScene)'])(
+    'tells the bootstrap before starting React in %s',
+    (signature) => {
+      const body = method(patchSceneDelegate(SCENE_TEMPLATE), signature);
+      const post = body.indexOf(`Notification.Name("${SCENE_WILL_SHOW}")`);
+      expect(post).toBeGreaterThanOrEqual(0);
+      expect(post).toBeLessThan(body.indexOf('startReactNativeIfNeeded()'));
+    }
+  );
+
+  /**
    * The invariant: React starts only for a scene on its way to the screen. A link or activity
    * delivered to a held-back scene still in the background is queued, not a reason to start; one
    * delivered to a foreground scene starts React before `super` hands it to RCTLinkingManager.
@@ -139,9 +191,9 @@ describe('withDeferredReactNativeStart', () => {
     expect(body.indexOf('startReactNativeIfNeeded()')).toBeLessThan(body.indexOf('super.'));
   });
 
-  it('holds a delivery only while React is held back and the scene is in the background', () => {
+  it('holds a delivery only while React is held back and the scene is off screen', () => {
     expect(patchSceneDelegate(SCENE_TEMPLATE)).toMatch(
-      /func holdsDelivery\(for scene: UIScene\) -> Bool \{\s+pendingConnection != nil && scene\.activationState == \.background\s+\}/
+      /func holdsDelivery\(for scene: UIScene\) -> Bool \{\s+pendingConnection != nil && scene\.activationState != \.foregroundActive\s+&& scene\.activationState != \.foregroundInactive\s+\}/
     );
   });
 

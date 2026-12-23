@@ -9,6 +9,8 @@
 #            (.github/workflows/release-repeater-windows.yml)
 #   linux    `linux-vX.Y.Z`              the Linux repeater's CLI and daemon tarballs
 #            (.github/workflows/release-repeater-linux.yml)
+#   esp32    `esp32-vX.Y.Z`              the ESP32-S3 firmware, which boards install themselves
+#            (.github/workflows/release-repeater-esp32.yml)
 #
 # What counts is what each product is built from. A commit that touches only the app never
 # releases a repeater, and vice versa; the desktop repeaters link the server crate, so a server
@@ -21,7 +23,7 @@
 # The tag is the version of record; no manifest is read or written.
 #
 # Usage:
-#   scripts/next-repeater-version.sh <server|windows|linux> [--force auto|patch|minor|major]
+#   scripts/next-repeater-version.sh <server|windows|linux|macos|esp32> [--force auto|patch|minor|major]
 #
 # Prints `key=value` lines on stdout:
 #   release=true|false     whether a release should happen at all
@@ -117,8 +119,20 @@ case "$product" in
       'assets/images/mothman-logo*.svg'
     )
     ;;
+  esp32)
+    prefix='esp32-v'
+    suffix=''
+    initial='0.1.0'
+    # Its own crate and lockfile outside the workspace, linking the server crate's node.
+    paths=(
+      repeater/esp32
+      repeater/server/src
+      repeater/server/Cargo.toml
+      "${workspace_paths[@]}"
+    )
+    ;;
   *)
-    echo "Usage: $0 <server|windows|linux|macos> [--force auto|patch|minor|major]" >&2
+    echo "Usage: $0 <server|windows|linux|macos|esp32> [--force auto|patch|minor|major]" >&2
     exit 2
     ;;
 esac

@@ -247,6 +247,9 @@ pub fn plan_follower(
 pub struct PassReport {
     pub desynced: u32,
     pub primed: u32,
+    /// Sessions whose ratchet stepped on a friend's new key without a read
+    /// ([`SessionManager::keep_alive`]).
+    pub advanced: u32,
     pub restarted: u32,
     pub requested: u32,
     pub withdrawn: u32,
@@ -257,26 +260,36 @@ pub struct PassReport {
 /// One recovery pass over `friends`, given what the replica holds. Everything but the I/O of the
 /// native driver (`LocationNode::recover_sessions`), so a test harness runs exactly this.
 ///
-/// * `leader_envelopes` — the latest envelopes in our replica, verified; those from friends who
-///   lead us are checked for a restart to adopt (`SessionManager::prime`).
+/// * `friend_envelopes` — the latest envelopes in our replica, verified, from every friend. Those
+///   from friends who lead us are checked for a restart to adopt (`SessionManager::prime`); all
+///   of them are checked for a new ratchet key to step on (`SessionManager::keep_alive`).
 /// * `peer_controls` — the newest control record of each friend we lead.
 pub fn run_pass(
     manager: &SessionManager,
     friends: &[[u8; 32]],
-    leader_envelopes: &[VerifiedEnvelope],
+    friend_envelopes: &[VerifiedEnvelope],
     peer_controls: &HashMap<[u8; 32], ControlRecord>,
     now_ms: u64,
 ) -> PassReport {
     let mut report = PassReport::default();
     let self_id = manager.self_id();
 
-    // 1. Follower: adopt any restart already waiting in the replica.
-    for verified in leader_envelopes {
-        if !friends.contains(&verified.author) || manager.role(&verified.author) != Role::Follower {
+    // 1. Take in what the replica already holds, before judging anyone. A follower adopts a
+    //    restart that is waiting; either role steps on a friend's new ratchet key, which is what
+    //    keeps a session inside `T_lapse` on a phone whose app nobody opens.
+    for verified in friend_envelopes {
+        if !friends.contains(&verified.author) {
             continue;
         }
-        match manager.prime(&verified.author, verified, now_ms) {
-            Ok(true) => report.primed += 1,
+        if manager.role(&verified.author) == Role::Follower {
+            match manager.prime(&verified.author, verified, now_ms) {
+                Ok(true) => report.primed += 1,
+                Ok(false) => {}
+                Err(err) => report.errors.push(err.to_string()),
+            }
+        }
+        match manager.keep_alive(&verified.author, verified, now_ms) {
+            Ok(true) => report.advanced += 1,
             Ok(false) => {}
             Err(err) => report.errors.push(err.to_string()),
         }

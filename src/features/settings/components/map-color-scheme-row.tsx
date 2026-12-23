@@ -9,7 +9,8 @@ import { ramp, rgbToHex } from '@/features/map/core/color';
 import type { MapPalette } from '@/features/map/core/types';
 import { useMapColorScheme } from '@/features/map/hooks/use-map-color-scheme';
 import { deriveChrome } from '@/features/map/theme/derive-chrome';
-import type { MapColorScheme } from '@/features/map/theme/map-color-schemes';
+import { shareMapColorScheme } from '@/features/map/theme/map-color-scheme-file';
+import { mapColorSchemeToJson, type MapColorScheme } from '@/features/map/theme/map-color-schemes';
 import { useTheme } from '@/hooks/use-theme';
 
 /**
@@ -92,7 +93,7 @@ function SchemePreview({ scheme }: { scheme: MapColorScheme }) {
 
 export function MapColorSchemeRow() {
   const theme = useTheme();
-  const { customJson, saveCustom, schemes, select, selectedId } = useMapColorScheme();
+  const { customJson, saveCustom, schemes, select, selected, selectedId } = useMapColorScheme();
   const [editorOpen, setEditorOpen] = useState(false);
   const [json, setJson] = useState(customJson);
   const [error, setError] = useState<string | null>(null);
@@ -104,6 +105,17 @@ export function MapColorSchemeRow() {
       setEditorOpen(false);
     } catch (caught) {
       setError(caught instanceof Error ? caught.message : 'Could not save the custom palette');
+    }
+  };
+
+  // Exports the scheme in use, in the importer's own format; a custom one goes out as written.
+  const exportSelected = async () => {
+    try {
+      const json = selected.custom ? customJson : mapColorSchemeToJson(selected);
+      const shared = await shareMapColorScheme(selected.name, json);
+      if (!shared) setError('Sharing files is not available in this build');
+    } catch (caught) {
+      setError(caught instanceof Error ? caught.message : 'Could not export the map palette');
     }
   };
 
@@ -148,21 +160,37 @@ export function MapColorSchemeRow() {
         })}
       </View>
 
-      <Pressable
-        accessibilityLabel={editorOpen ? 'Cancel custom map palette' : 'Import custom map palette'}
-        accessibilityRole="button"
-        onPress={() => {
-          if (!editorOpen) setJson(customJson);
-          setEditorOpen(!editorOpen);
-          setError(null);
-        }}
-        style={({ pressed }) => [
-          styles.customButton,
-          { borderColor: theme.backgroundSelected, opacity: pressed ? 0.58 : 1 },
-        ]}
-      >
-        <ThemedText type="code">{editorOpen ? 'CANCEL CUSTOM' : 'IMPORT CUSTOM'}</ThemedText>
-      </Pressable>
+      <View style={[styles.split, { borderColor: theme.backgroundSelected }]}>
+        <Pressable
+          accessibilityLabel={
+            editorOpen ? 'Cancel custom map palette' : 'Import custom map palette'
+          }
+          accessibilityRole="button"
+          onPress={() => {
+            if (!editorOpen) setJson(customJson);
+            setEditorOpen(!editorOpen);
+            setError(null);
+          }}
+          style={({ pressed }) => [styles.splitHalf, { opacity: pressed ? 0.58 : 1 }]}
+        >
+          <ThemedText type="code">{editorOpen ? 'CANCEL' : 'IMPORT'}</ThemedText>
+        </Pressable>
+        <View style={[styles.splitDivider, { backgroundColor: theme.backgroundSelected }]} />
+        <Pressable
+          accessibilityLabel={`Export ${selected.name} map palette`}
+          accessibilityRole="button"
+          onPress={() => void exportSelected()}
+          style={({ pressed }) => [styles.splitHalf, { opacity: pressed ? 0.58 : 1 }]}
+        >
+          <ThemedText type="code">EXPORT</ThemedText>
+        </Pressable>
+      </View>
+
+      {!editorOpen && error ? (
+        <ThemedText accessibilityRole="alert" style={styles.error} type="small">
+          {error}
+        </ThemedText>
+      ) : null}
 
       {editorOpen ? (
         <View style={styles.editor}>
@@ -407,11 +435,19 @@ const styles = StyleSheet.create({
     height: 10,
     width: 10,
   },
-  customButton: {
-    alignItems: 'center',
+  split: {
     borderRadius: Spacing.one,
     borderWidth: StyleSheet.hairlineWidth,
+    flexDirection: 'row',
+    overflow: 'hidden',
+  },
+  splitHalf: {
+    alignItems: 'center',
+    flex: 1,
     padding: Spacing.two,
+  },
+  splitDivider: {
+    width: StyleSheet.hairlineWidth,
   },
   editor: {
     gap: Spacing.two,

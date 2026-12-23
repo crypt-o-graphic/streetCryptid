@@ -473,6 +473,22 @@ fileprivate struct FfiConverterUInt32: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterInt32: FfiConverterPrimitive {
+    typealias FfiType = Int32
+    typealias SwiftType = Int32
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Int32 {
+        return try lift(readInt(&buf))
+    }
+
+    public static func write(_ value: Int32, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
     typealias FfiType = UInt64
     typealias SwiftType = UInt64
@@ -1311,6 +1327,25 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func recordOwnPublished(seq: UInt64, fix: LocationFix) async 
     
     /**
+     * Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+     */
+    func recordOwnVisited(fix: LocationFix) async 
+    
+    /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+    func recordVisited(fixes: [LocationFix]) async throws  -> UInt32
+    
+    /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
      * so they can wrap fixes for you.
      */
@@ -1345,6 +1380,13 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * how long since this process last heard from one. A local read; dials nothing.
      */
     func repeaterHealth() async throws  -> RepeaterHealth
+    
+    /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+    func repeaterLiveness() async  -> [RepeaterLiveness]
     
     /**
      * Every roster this phone knows, for the repeater settings.
@@ -1564,6 +1606,13 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * them. The app appends them to its own trail; see [`own_log`] for why the replica cannot.
      */
     func takeOwnPublished() async throws  -> [OwnPublished]
+    
+    /**
+     * The first accepted fix in each exploration hex since the app last asked, oldest first, and
+     * forget them. Published positions are one per slot; these fill the hexes between them. See
+     * [`own_log`] ("Visited hexes"). Never leaves the device.
+     */
+    func takeOwnVisited() async throws  -> [LocationFix]
     
     /**
      * A shareable endpoint ticket (dialing info) for the contact card / bootstrap.
@@ -2977,6 +3026,56 @@ open func recordOwnPublished(seq: UInt64, fix: LocationFix)async   {
 }
     
     /**
+     * Record an accepted fix's hex locally. Best-effort, like [`Self::record_own_published`].
+     */
+open func recordOwnVisited(fix: LocationFix)async   {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_record_own_visited(
+                    self.uniffiCloneHandle(),
+                    FfiConverterTypeLocationFix_lower(fix)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_void,
+            completeFunc: ffi_iroh_location_rust_future_complete_void,
+            freeFunc: ffi_iroh_location_rust_future_free_void,
+            liftFunc: { $0 },
+            errorHandler: nil
+            
+        )
+}
+    
+    /**
+     * Record the exploration hexes of positions that will never be ingested, and return how many
+     * new hexes that was. Never publishes, never moves the gate or the slot grid.
+     *
+     * Core Location delivers locations in batches — after a suspension, and while a resident
+     * process is in the background — and the runtime ingests only the newest of each, because
+     * one capture per delivery is what the drain, the stop detection and the publish budget are
+     * built around. Every earlier position in the batch was thrown away, hexes included, which is
+     * how a train ride on an iPhone came out as a scatter of hexes. The positions are judged as
+     * the gate would have judged them ([`gate::accept_batch`]) against the last accepted fix, and
+     * the survivors go to the visited log exactly as an ingested fix's would.
+     */
+open func recordVisited(fixes: [LocationFix])async throws  -> UInt32  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_record_visited(
+                    self.uniffiCloneHandle(),
+                    FfiConverterSequenceTypeLocationFix.lower(fixes)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_u32,
+            completeFunc: ffi_iroh_location_rust_future_complete_u32,
+            freeFunc: ffi_iroh_location_rust_future_free_u32,
+            liftFunc: FfiConverterUInt32.lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
      * The X25519 receiving PUBLIC key — this is the "receiving key" you hand to a friend
      * so they can wrap fixes for you.
      */
@@ -3081,6 +3180,29 @@ open func repeaterHealth()async throws  -> RepeaterHealth  {
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeRepeaterHealth_lift,
             errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * How each repeater and the stash has done for this phone lately: its reach rate, the fixes
+     * it delivered, when it last talked. A local read that dials nothing; empty until the node
+     * has started once in this process (that is when the book is read from `state_dir`).
+     */
+open func repeaterLiveness()async  -> [RepeaterLiveness]  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_repeater_liveness(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeRepeaterLiveness.lift,
+            errorHandler: nil
+            
         )
 }
     
@@ -3651,6 +3773,28 @@ open func takeOwnPublished()async throws  -> [OwnPublished]  {
             completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterSequenceTypeOwnPublished.lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * The first accepted fix in each exploration hex since the app last asked, oldest first, and
+     * forget them. Published positions are one per slot; these fill the hexes between them. See
+     * [`own_log`] ("Visited hexes"). Never leaves the device.
+     */
+open func takeOwnVisited()async throws  -> [LocationFix]  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_take_own_visited(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterSequenceTypeLocationFix.lift,
             errorHandler: FfiConverterTypeLocationError_lift
         )
 }
@@ -4292,6 +4436,179 @@ public func FfiConverterTypeNodeHost_lift(_ handle: UInt64) throws -> NodeHost {
 #endif
 public func FfiConverterTypeNodeHost_lower(_ value: NodeHost) -> UInt64 {
     return FfiConverterTypeNodeHost.lower(value)
+}
+
+
+
+
+
+
+/**
+ * One setup conversation with one board.
+ */
+public protocol RepeaterSetupSessionProtocol: AnyObject, Sendable {
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+    func feed(chunk: Data) throws  -> RepeaterSetupReply?
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+    func hello() throws  -> [Data]
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+    func seal(request: RepeaterSetupRequest) throws  -> [Data]
+    
+}
+/**
+ * One setup conversation with one board.
+ */
+open class RepeaterSetupSession: RepeaterSetupSessionProtocol, @unchecked Sendable {
+    fileprivate let handle: UInt64
+
+    /// Used to instantiate a [FFIObject] without an actual handle, for fakes in tests, mostly.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public struct NoHandle {
+        public init() {}
+    }
+
+    // TODO: We'd like this to be `private` but for Swifty reasons,
+    // we can't implement `FfiConverter` without making this `required` and we can't
+    // make it `required` without making it `public`.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    required public init(unsafeFromHandle handle: UInt64) {
+        self.handle = handle
+    }
+
+    // This constructor can be used to instantiate a fake object.
+    // - Parameter noHandle: Placeholder value so we can have a constructor separate from the default empty one that may be implemented for classes extending [FFIObject].
+    //
+    // - Warning:
+    //     Any object instantiated with this constructor cannot be passed to an actual Rust-backed object. Since there isn't a backing handle the FFI lower functions will crash.
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public init(noHandle: NoHandle) {
+        self.handle = 0
+    }
+
+#if swift(>=5.8)
+    @_documentation(visibility: private)
+#endif
+    public func uniffiCloneHandle() -> UInt64 {
+        return try! rustCall { uniffi_iroh_location_fn_clone_repeatersetupsession(self.handle, $0) }
+    }
+    /**
+     * `max_chunk` is the largest write the link takes: the ATT MTU minus 3.
+     */
+public convenience init(maxChunk: UInt32) {
+    let handle =
+        try! rustCall() {
+    uniffi_iroh_location_fn_constructor_repeatersetupsession_new(
+        FfiConverterUInt32.lower(maxChunk),$0
+    )
+}
+    self.init(unsafeFromHandle: handle)
+}
+
+    deinit {
+        if handle == 0 {
+            // Mock objects have handle=0 don't try to free them
+            return
+        }
+
+        try! rustCall { uniffi_iroh_location_fn_free_repeatersetupsession(handle, $0) }
+    }
+
+    
+
+    
+    /**
+     * One notification from the board; a reply once a whole message has arrived.
+     */
+open func feed(chunk: Data)throws  -> RepeaterSetupReply?  {
+    return try  FfiConverterOptionTypeRepeaterSetupReply.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_feed(
+            self.uniffiCloneHandle(),
+        FfiConverterData.lower(chunk),$0
+    )
+})
+}
+    
+    /**
+     * The chunks of the first message: write them in order.
+     */
+open func hello()throws  -> [Data]  {
+    return try  FfiConverterSequenceData.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_hello(
+            self.uniffiCloneHandle(),$0
+    )
+})
+}
+    
+    /**
+     * The chunks of one request: write them in order. Fails before [`RepeaterSetupReply::Ready`].
+     */
+open func seal(request: RepeaterSetupRequest)throws  -> [Data]  {
+    return try  FfiConverterSequenceData.lift(try rustCallWithError(FfiConverterTypeLocationError_lift) {
+    uniffi_iroh_location_fn_method_repeatersetupsession_seal(
+            self.uniffiCloneHandle(),
+        FfiConverterTypeRepeaterSetupRequest_lower(request),$0
+    )
+})
+}
+    
+
+    
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupSession: FfiConverter {
+    typealias FfiType = UInt64
+    typealias SwiftType = RepeaterSetupSession
+
+    public static func lift(_ handle: UInt64) throws -> RepeaterSetupSession {
+        return RepeaterSetupSession(unsafeFromHandle: handle)
+    }
+
+    public static func lower(_ value: RepeaterSetupSession) -> UInt64 {
+        return value.uniffiCloneHandle()
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupSession {
+        let handle: UInt64 = try readInt(&buf)
+        return try lift(handle)
+    }
+
+    public static func write(_ value: RepeaterSetupSession, into buf: inout [UInt8]) {
+        writeInt(&buf, lower(value))
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupSession_lift(_ handle: UInt64) throws -> RepeaterSetupSession {
+    return try FfiConverterTypeRepeaterSetupSession.lift(handle)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupSession_lower(_ value: RepeaterSetupSession) -> UInt64 {
+    return FfiConverterTypeRepeaterSetupSession.lower(value)
 }
 
 
@@ -7135,8 +7452,8 @@ public func FfiConverterTypePeerTransportDiagnostic_lower(_ value: PeerTransport
  */
 public struct ProcessFootprintSample: Equatable, Hashable {
     /**
-     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-     * `memory_warning`.
+     * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+     * (the end of the hold the map is released under), `foreground`, `memory_warning`.
      */
     public var trigger: String
     /**
@@ -7164,13 +7481,51 @@ public struct ProcessFootprintSample: Equatable, Hashable {
      * Since the process started.
      */
     public var uptimeMs: UInt64?
+    /**
+     * `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+     */
+    public var internalBytes: UInt64?
+    /**
+     * `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+     */
+    public var compressedBytes: UInt64?
+    /**
+     * `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+     * graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+     */
+    public var graphicsBytes: UInt64?
+    /**
+     * `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+     * Untagged Metal textures and buffers are counted here.
+     */
+    public var purgeableNonvolatileBytes: UInt64?
+    /**
+     * `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+     */
+    public var mediaBytes: UInt64?
+    /**
+     * `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+     * Native, Foundation). Not the Hermes heap, which maps its own segments.
+     */
+    public var mallocBytes: UInt64?
+    /**
+     * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+     * with. Read only once the app has been on screen, so a background-only process does not
+     * create a Metal device just to report that it has none.
+     */
+    public var metalAllocatedBytes: UInt64?
+    /**
+     * `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+     * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+     */
+    public var systemFreeBytes: UInt64?
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
     public init(
         /**
-         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `foreground`,
-         * `memory_warning`.
+         * What took the sample: `pulse`, `started`, `background`, `background_settled`, `released`
+         * (the end of the hold the map is released under), `foreground`, `memory_warning`.
          */trigger: String, 
         /**
          * `active` / `inactive` / `background`, as UIKit last reported it.
@@ -7190,7 +7545,37 @@ public struct ProcessFootprintSample: Equatable, Hashable {
          */residentBytes: UInt64?, 
         /**
          * Since the process started.
-         */uptimeMs: UInt64?) {
+         */uptimeMs: UInt64?, 
+        /**
+         * `internal`: dirty anonymous memory (malloc, the JS heap, stacks), resident and uncompressed.
+         */internalBytes: UInt64? = nil, 
+        /**
+         * `compressed`: this process's pages the compressor holds. They still count toward the footprint.
+         */compressedBytes: UInt64? = nil, 
+        /**
+         * `ledger_tag_graphics_footprint` (+ its compressed part): IOSurfaces and GPU memory tagged as
+         * graphics — drawables, Skia's surfaces, CoreAnimation backing stores.
+         */graphicsBytes: UInt64? = nil, 
+        /**
+         * `ledger_purgeable_nonvolatile` (+ compressed): purgeable memory currently marked in use.
+         * Untagged Metal textures and buffers are counted here.
+         */purgeableNonvolatileBytes: UInt64? = nil, 
+        /**
+         * `ledger_tag_media_footprint` (+ compressed): decoded images and video buffers.
+         */mediaBytes: UInt64? = nil, 
+        /**
+         * `malloc_zone_statistics(NULL)` `size_in_use`: every malloc zone (Rust, Skia's CPU side, React
+         * Native, Foundation). Not the Hermes heap, which maps its own segments.
+         */mallocBytes: UInt64? = nil, 
+        /**
+         * `MTLDevice.currentAllocatedSize` of the system default device, which is the one Skia draws
+         * with. Read only once the app has been on screen, so a background-only process does not
+         * create a Metal device just to report that it has none.
+         */metalAllocatedBytes: UInt64? = nil, 
+        /**
+         * `host_statistics64`: free plus speculative pages on the WHOLE phone. Jetsam acts on the
+         * phone's memory, not this process's limit (a warning arrived at 514 MB with 2.8 GB to spare).
+         */systemFreeBytes: UInt64? = nil) {
         self.trigger = trigger
         self.appState = appState
         self.footprintBytes = footprintBytes
@@ -7198,6 +7583,14 @@ public struct ProcessFootprintSample: Equatable, Hashable {
         self.availableBytes = availableBytes
         self.residentBytes = residentBytes
         self.uptimeMs = uptimeMs
+        self.internalBytes = internalBytes
+        self.compressedBytes = compressedBytes
+        self.graphicsBytes = graphicsBytes
+        self.purgeableNonvolatileBytes = purgeableNonvolatileBytes
+        self.mediaBytes = mediaBytes
+        self.mallocBytes = mallocBytes
+        self.metalAllocatedBytes = metalAllocatedBytes
+        self.systemFreeBytes = systemFreeBytes
     }
 
     
@@ -7222,7 +7615,15 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
                 footprintPeakBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 availableBytes: FfiConverterOptionUInt64.read(from: &buf), 
                 residentBytes: FfiConverterOptionUInt64.read(from: &buf), 
-                uptimeMs: FfiConverterOptionUInt64.read(from: &buf)
+                uptimeMs: FfiConverterOptionUInt64.read(from: &buf), 
+                internalBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                compressedBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                graphicsBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                purgeableNonvolatileBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                mediaBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                mallocBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                metalAllocatedBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                systemFreeBytes: FfiConverterOptionUInt64.read(from: &buf)
         )
     }
 
@@ -7234,6 +7635,14 @@ public struct FfiConverterTypeProcessFootprintSample: FfiConverterRustBuffer {
         FfiConverterOptionUInt64.write(value.availableBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.residentBytes, into: &buf)
         FfiConverterOptionUInt64.write(value.uptimeMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.internalBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.compressedBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.graphicsBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.purgeableNonvolatileBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.mediaBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.mallocBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.metalAllocatedBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.systemFreeBytes, into: &buf)
     }
 }
 
@@ -8036,6 +8445,128 @@ public func FfiConverterTypeRepeaterHealth_lower(_ value: RepeaterHealth) -> Rus
 
 
 /**
+ * How one durable carrier (a repeater, or the stash) has done for this phone over the last
+ * seven days, for its card in the repeater settings (`carrier_stats`). Kept across restarts.
+ */
+public struct RepeaterLiveness: Equatable, Hashable {
+    /**
+     * Its endpoint id, lowercase hex.
+     */
+    public var repeaterId: String
+    /**
+     * It is the official repeater (the stash) rather than a machine in a roster.
+     */
+    public var stash: Bool
+    /**
+     * Pushes and repeater calls that dialled it and waited for an answer.
+     */
+    public var attempts: UInt32
+    /**
+     * Of those, the ones it answered: `answered / attempts` is its reach rate.
+     */
+    public var answered: UInt32
+    /**
+     * Friends' fixes it handed this phone.
+     */
+    public var fixesDelivered: UInt32
+    /**
+     * Entries of this phone's own trail it took.
+     */
+    public var entriesCarried: UInt32
+    /**
+     * Since it last exchanged anything with this phone; absent if it never has (or not for a
+     * month).
+     */
+    public var lastContactAgeMs: UInt64?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Its endpoint id, lowercase hex.
+         */repeaterId: String, 
+        /**
+         * It is the official repeater (the stash) rather than a machine in a roster.
+         */stash: Bool, 
+        /**
+         * Pushes and repeater calls that dialled it and waited for an answer.
+         */attempts: UInt32, 
+        /**
+         * Of those, the ones it answered: `answered / attempts` is its reach rate.
+         */answered: UInt32, 
+        /**
+         * Friends' fixes it handed this phone.
+         */fixesDelivered: UInt32, 
+        /**
+         * Entries of this phone's own trail it took.
+         */entriesCarried: UInt32, 
+        /**
+         * Since it last exchanged anything with this phone; absent if it never has (or not for a
+         * month).
+         */lastContactAgeMs: UInt64?) {
+        self.repeaterId = repeaterId
+        self.stash = stash
+        self.attempts = attempts
+        self.answered = answered
+        self.fixesDelivered = fixesDelivered
+        self.entriesCarried = entriesCarried
+        self.lastContactAgeMs = lastContactAgeMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterLiveness: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterLiveness: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterLiveness {
+        return
+            try RepeaterLiveness(
+                repeaterId: FfiConverterString.read(from: &buf), 
+                stash: FfiConverterBool.read(from: &buf), 
+                attempts: FfiConverterUInt32.read(from: &buf), 
+                answered: FfiConverterUInt32.read(from: &buf), 
+                fixesDelivered: FfiConverterUInt32.read(from: &buf), 
+                entriesCarried: FfiConverterUInt32.read(from: &buf), 
+                lastContactAgeMs: FfiConverterOptionUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterLiveness, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.repeaterId, into: &buf)
+        FfiConverterBool.write(value.stash, into: &buf)
+        FfiConverterUInt32.write(value.attempts, into: &buf)
+        FfiConverterUInt32.write(value.answered, into: &buf)
+        FfiConverterUInt32.write(value.fixesDelivered, into: &buf)
+        FfiConverterUInt32.write(value.entriesCarried, into: &buf)
+        FfiConverterOptionUInt64.write(value.lastContactAgeMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterLiveness_lift(_ buf: RustBuffer) throws -> RepeaterLiveness {
+    return try FfiConverterTypeRepeaterLiveness.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterLiveness_lower(_ value: RepeaterLiveness) -> RustBuffer {
+    return FfiConverterTypeRepeaterLiveness.lower(value)
+}
+
+
+/**
  * One roster this phone knows, as the repeater settings show it. Ids are lowercase hex.
  */
 public struct RepeaterRoster: Equatable, Hashable {
@@ -8241,6 +8772,141 @@ public func FfiConverterTypeRepeaterRoster_lift(_ buf: RustBuffer) throws -> Rep
 #endif
 public func FfiConverterTypeRepeaterRoster_lower(_ value: RepeaterRoster) -> RustBuffer {
     return FfiConverterTypeRepeaterRoster.lower(value)
+}
+
+
+/**
+ * The GATT service and characteristics a board in setup offers, for the platform code (and
+ * the accessory picker's filter).
+ */
+public struct RepeaterSetupGatt: Equatable, Hashable {
+    public var service: String
+    /**
+     * The phone writes this (with response).
+     */
+    public var rx: String
+    /**
+     * The board notifies this.
+     */
+    public var tx: String
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(service: String, 
+        /**
+         * The phone writes this (with response).
+         */rx: String, 
+        /**
+         * The board notifies this.
+         */tx: String) {
+        self.service = service
+        self.rx = rx
+        self.tx = tx
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterSetupGatt: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupGatt: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupGatt {
+        return
+            try RepeaterSetupGatt(
+                service: FfiConverterString.read(from: &buf), 
+                rx: FfiConverterString.read(from: &buf), 
+                tx: FfiConverterString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterSetupGatt, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.service, into: &buf)
+        FfiConverterString.write(value.rx, into: &buf)
+        FfiConverterString.write(value.tx, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupGatt_lift(_ buf: RustBuffer) throws -> RepeaterSetupGatt {
+    return try FfiConverterTypeRepeaterSetupGatt.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupGatt_lower(_ value: RepeaterSetupGatt) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupGatt.lower(value)
+}
+
+
+/**
+ * One network a scan found.
+ */
+public struct RepeaterSetupNetwork: Equatable, Hashable {
+    public var ssid: String
+    public var rssi: Int32
+    public var `open`: Bool
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(ssid: String, rssi: Int32, `open`: Bool) {
+        self.ssid = ssid
+        self.rssi = rssi
+        self.`open` = `open`
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension RepeaterSetupNetwork: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupNetwork: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupNetwork {
+        return
+            try RepeaterSetupNetwork(
+                ssid: FfiConverterString.read(from: &buf), 
+                rssi: FfiConverterInt32.read(from: &buf), 
+                open: FfiConverterBool.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: RepeaterSetupNetwork, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.ssid, into: &buf)
+        FfiConverterInt32.write(value.rssi, into: &buf)
+        FfiConverterBool.write(value.`open`, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupNetwork_lift(_ buf: RustBuffer) throws -> RepeaterSetupNetwork {
+    return try FfiConverterTypeRepeaterSetupNetwork.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupNetwork_lower(_ value: RepeaterSetupNetwork) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupNetwork.lower(value)
 }
 
 
@@ -9278,6 +9944,14 @@ public enum LocationRuntimeKind: Equatable, Hashable {
      * keeps a suspended process from being left outside the only fence that could wake it.
      */
     case fenceRearm
+    /**
+     * The native refresh (`NativeRefreshTask`, a `BGProcessingTask`). One per run, at its end:
+     * `reason` is `completed`, `expired` or `skipped`, and `detail` has `delay_ms` (how late
+     * against the `earliestBeginDate` it was submitted with) and `ran_ms`. Also
+     * `reason=submit_failed` with the error `code` when iOS refused a request. Without it a
+     * refresh that ran, one that never ran and one that was never accepted looked the same.
+     */
+    case refresh
 
 
 
@@ -9324,6 +9998,8 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         case 12: return .publishAssertion
         
         case 13: return .fenceRearm
+        
+        case 14: return .refresh
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -9383,6 +10059,10 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         
         case .fenceRearm:
             writeInt(&buf, Int32(13))
+        
+        
+        case .refresh:
+            writeInt(&buf, Int32(14))
         
         }
     }
@@ -9828,6 +10508,284 @@ public func FfiConverterTypeReleaseOutcome_lift(_ buf: RustBuffer) throws -> Rel
 #endif
 public func FfiConverterTypeReleaseOutcome_lower(_ value: ReleaseOutcome) -> RustBuffer {
     return FfiConverterTypeReleaseOutcome.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What a board answered.
+ */
+
+public enum RepeaterSetupReply: Equatable, Hashable {
+    
+    /**
+     * The keys are agreed: requests may be sent.
+     */
+    case ready
+    case info(
+        /**
+         * Lowercase hex.
+         */endpointId: String, name: String?, firmware: String, 
+        /**
+         * The network it is on, if any.
+         */wifi: String?, claimed: Bool
+    )
+    case networks(networks: [RepeaterSetupNetwork]
+    )
+    /**
+     * `address` when it joined, `error` (for a person) when it could not.
+     */
+    case joined(address: String?, error: String?
+    )
+    /**
+     * `url` once its node is up and it is unclaimed; neither while it is still starting.
+     */
+    case claim(url: String?, claimed: Bool
+    )
+    case error(message: String
+    )
+    case bye
+    /**
+     * `name` as the board kept it (tidied; `None` cleared) when `error` is `None`.
+     */
+    case named(name: String?, error: String?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepeaterSetupReply: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupReply: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupReply
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupReply {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .ready
+        
+        case 2: return .info(endpointId: try FfiConverterString.read(from: &buf), name: try FfiConverterOptionString.read(from: &buf), firmware: try FfiConverterString.read(from: &buf), wifi: try FfiConverterOptionString.read(from: &buf), claimed: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 3: return .networks(networks: try FfiConverterSequenceTypeRepeaterSetupNetwork.read(from: &buf)
+        )
+        
+        case 4: return .joined(address: try FfiConverterOptionString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        case 5: return .claim(url: try FfiConverterOptionString.read(from: &buf), claimed: try FfiConverterBool.read(from: &buf)
+        )
+        
+        case 6: return .error(message: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 7: return .bye
+        
+        case 8: return .named(name: try FfiConverterOptionString.read(from: &buf), error: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepeaterSetupReply, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .ready:
+            writeInt(&buf, Int32(1))
+        
+        
+        case let .info(endpointId,name,firmware,wifi,claimed):
+            writeInt(&buf, Int32(2))
+            FfiConverterString.write(endpointId, into: &buf)
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterString.write(firmware, into: &buf)
+            FfiConverterOptionString.write(wifi, into: &buf)
+            FfiConverterBool.write(claimed, into: &buf)
+            
+        
+        case let .networks(networks):
+            writeInt(&buf, Int32(3))
+            FfiConverterSequenceTypeRepeaterSetupNetwork.write(networks, into: &buf)
+            
+        
+        case let .joined(address,error):
+            writeInt(&buf, Int32(4))
+            FfiConverterOptionString.write(address, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            
+        
+        case let .claim(url,claimed):
+            writeInt(&buf, Int32(5))
+            FfiConverterOptionString.write(url, into: &buf)
+            FfiConverterBool.write(claimed, into: &buf)
+            
+        
+        case let .error(message):
+            writeInt(&buf, Int32(6))
+            FfiConverterString.write(message, into: &buf)
+            
+        
+        case .bye:
+            writeInt(&buf, Int32(7))
+        
+        
+        case let .named(name,error):
+            writeInt(&buf, Int32(8))
+            FfiConverterOptionString.write(name, into: &buf)
+            FfiConverterOptionString.write(error, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupReply_lift(_ buf: RustBuffer) throws -> RepeaterSetupReply {
+    return try FfiConverterTypeRepeaterSetupReply.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupReply_lower(_ value: RepeaterSetupReply) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupReply.lower(value)
+}
+
+
+// Note that we don't yet support `indirect` for enums.
+// See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
+/**
+ * What the phone can ask a board in setup.
+ */
+
+public enum RepeaterSetupRequest: Equatable, Hashable {
+    
+    /**
+     * What it is and where it stands.
+     */
+    case info
+    /**
+     * The Wi-Fi networks it can see.
+     */
+    case scan
+    /**
+     * Join this network (an empty password is an open one).
+     */
+    case join(ssid: String, password: String
+    )
+    /**
+     * Its claim link, once its node is up.
+     */
+    case claim
+    /**
+     * Finished.
+     */
+    case done
+    /**
+     * Name the board (`None` clears it).
+     */
+    case name(name: String?
+    )
+
+
+
+
+
+}
+
+#if compiler(>=6)
+extension RepeaterSetupRequest: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeRepeaterSetupRequest: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupRequest
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> RepeaterSetupRequest {
+        let variant: Int32 = try readInt(&buf)
+        switch variant {
+        
+        case 1: return .info
+        
+        case 2: return .scan
+        
+        case 3: return .join(ssid: try FfiConverterString.read(from: &buf), password: try FfiConverterString.read(from: &buf)
+        )
+        
+        case 4: return .claim
+        
+        case 5: return .done
+        
+        case 6: return .name(name: try FfiConverterOptionString.read(from: &buf)
+        )
+        
+        default: throw UniffiInternalError.unexpectedEnumCase
+        }
+    }
+
+    public static func write(_ value: RepeaterSetupRequest, into buf: inout [UInt8]) {
+        switch value {
+        
+        
+        case .info:
+            writeInt(&buf, Int32(1))
+        
+        
+        case .scan:
+            writeInt(&buf, Int32(2))
+        
+        
+        case let .join(ssid,password):
+            writeInt(&buf, Int32(3))
+            FfiConverterString.write(ssid, into: &buf)
+            FfiConverterString.write(password, into: &buf)
+            
+        
+        case .claim:
+            writeInt(&buf, Int32(4))
+        
+        
+        case .done:
+            writeInt(&buf, Int32(5))
+        
+        
+        case let .name(name):
+            writeInt(&buf, Int32(6))
+            FfiConverterOptionString.write(name, into: &buf)
+            
+        }
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupRequest_lift(_ buf: RustBuffer) throws -> RepeaterSetupRequest {
+    return try FfiConverterTypeRepeaterSetupRequest.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeRepeaterSetupRequest_lower(_ value: RepeaterSetupRequest) -> RustBuffer {
+    return FfiConverterTypeRepeaterSetupRequest.lower(value)
 }
 
 
@@ -10342,6 +11300,30 @@ fileprivate struct FfiConverterOptionTypeFixRejection: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeRepeaterSetupReply: FfiConverterRustBuffer {
+    typealias SwiftType = RepeaterSetupReply?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeRepeaterSetupReply.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeRepeaterSetupReply.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -10484,6 +11466,31 @@ fileprivate struct FfiConverterSequenceTypeIncomingFix: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeIncomingFix.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeLocationFix: FfiConverterRustBuffer {
+    typealias SwiftType = [LocationFix]
+
+    public static func write(_ value: [LocationFix], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeLocationFix.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [LocationFix] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [LocationFix]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeLocationFix.read(from: &buf))
         }
         return seq
     }
@@ -10717,6 +11724,31 @@ fileprivate struct FfiConverterSequenceTypeRecipientKey: FfiConverterRustBuffer 
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeRepeaterLiveness: FfiConverterRustBuffer {
+    typealias SwiftType = [RepeaterLiveness]
+
+    public static func write(_ value: [RepeaterLiveness], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepeaterLiveness.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepeaterLiveness] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepeaterLiveness]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepeaterLiveness.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeRepeaterRoster: FfiConverterRustBuffer {
     typealias SwiftType = [RepeaterRoster]
 
@@ -10734,6 +11766,31 @@ fileprivate struct FfiConverterSequenceTypeRepeaterRoster: FfiConverterRustBuffe
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeRepeaterRoster.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeRepeaterSetupNetwork: FfiConverterRustBuffer {
+    typealias SwiftType = [RepeaterSetupNetwork]
+
+    public static func write(_ value: [RepeaterSetupNetwork], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeRepeaterSetupNetwork.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [RepeaterSetupNetwork] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [RepeaterSetupNetwork]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeRepeaterSetupNetwork.read(from: &buf))
         }
         return seq
     }
@@ -11098,6 +12155,12 @@ public func recordProcessMemory(sample: ProcessMemorySample)  {try! rustCall() {
     )
 }
 }
+public func repeaterSetupGatt() -> RepeaterSetupGatt  {
+    return try!  FfiConverterTypeRepeaterSetupGatt_lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_repeater_setup_gatt($0
+    )
+})
+}
 /**
  * Point developer telemetry at an OTLP/HTTP collector (`http://<lan-ip>:4318`), or disable it by
  * passing an empty endpoint. Returns whether export is active — always `false` when the crate was
@@ -11251,6 +12314,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_record_process_memory() != 12906) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_repeater_setup_gatt() != 9747) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_configure_telemetry() != 42673) {
@@ -11442,6 +12508,12 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_record_own_published() != 15233) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_method_locationnode_record_own_visited() != 52654) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_record_visited() != 30144) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_method_locationnode_recv_public() != 14228) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11458,6 +12530,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_repeater_health() != 12626) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_repeater_liveness() != 35435) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_repeater_rosters() != 50455) {
@@ -11532,6 +12607,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_take_own_published() != 62996) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_method_locationnode_take_own_visited() != 19652) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_method_locationnode_ticket() != 17929) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11592,6 +12670,15 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_nodehost_snapshot() != 21497) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_feed() != 9732) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_hello() != 61456) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_repeatersetupsession_seal() != 51754) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_constructor_locationnode_from_device_secrets() != 9138) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -11602,6 +12689,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_constructor_meshcapsulestore_new() != 52560) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_constructor_repeatersetupsession_new() != 14753) {
         return InitializationResult.apiChecksumMismatch
     }
 

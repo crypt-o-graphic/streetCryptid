@@ -32,7 +32,12 @@ use crate::{
     NamespaceId, NamespaceSecret, PeerIdBytes, Replica, ReplicaInfo, SignedEntry, SyncOutcome,
 };
 
+/// The replica actor's inbox, preallocated (~290 bytes a slot). Smaller on the ESP32 repeater
+/// (NOTICE): a full inbox makes callers wait, it loses nothing.
+#[cfg(not(target_os = "espidf"))]
 const ACTION_CAP: usize = 1024;
+#[cfg(target_os = "espidf")]
+const ACTION_CAP: usize = 128;
 pub(crate) const MAX_COMMIT_DELAY: Duration = Duration::from_millis(500);
 
 #[derive(derive_more::Debug, derive_more::Display)]

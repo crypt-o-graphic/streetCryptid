@@ -56,3 +56,6 @@ repeater/windows/**/packages.lock.json
 # Swift package and app build output
 repeater/macos/.build/
 repeater/macos/artifacts/
+
+# vendored ESP Web Tools bundle (minified upstream build, kept byte-for-byte; see its NOTICE)
+website/site/repeater/esp32/vendor/
