@@ -16,7 +16,7 @@
 #   rust-toolchain.toml, third_party/**,
 #   any other repeater/ path                               -> every repeater lane + app
 #   known workflow/action                                 -> its consumers + workflow lint
-#   other .github/** and this script                      -> all checks
+#   other .github/** and this script                    -> all checks
 #   anything else                                            -> app
 #
 # "Anything else" is deliberately the app: Prettier checks Markdown and YAML wherever they live,
@@ -44,7 +44,7 @@ classify() {
   local native=false ble=false workflows=false path
   while IFS= read -r path; do
     [[ -z "$path" ]] && continue
-    case "$path" in .github/* | scripts/ci-changes.sh) workflows=true ;; esac
+    case "$path" in .github/* | scripts/ci-changes.sh | scripts/ci-last-green.sh) workflows=true ;; esac
     case "$path" in
       .github/workflows/ci-repeater-server.yml | .github/workflows/release-repeater-server.yml)
         server=true ;;
@@ -79,7 +79,7 @@ classify() {
         windows=true
         macos=true
         ;;
-      .github/* | scripts/ci-changes.sh)
+      .github/* | scripts/ci-changes.sh | scripts/ci-last-green.sh)
         app=true; server=true; windows=true; linux=true; website=true; macos=true
         native=true; ble=true
         ;;

@@ -5,6 +5,7 @@ import { type Href, useRouter } from 'expo-router';
 import { ThemedText } from '@/components/themed-text';
 import { Spacing } from '@/constants/theme';
 import { SettingsPage } from '@/features/settings/components/settings-page';
+import { formatAge } from '@/features/social/core/presence';
 
 import {
   AddRow,
@@ -16,7 +17,7 @@ import {
   Segmented,
 } from '../components/grouped-list';
 import { useRepeaterChrome } from '../components/repeater-chrome';
-import { inviteCandidates } from '../core/repeaters';
+import { inviteCandidates, livenessStatus } from '../core/repeaters';
 import { useRepeaters } from '../hooks/use-repeaters';
 
 /**
@@ -140,6 +141,7 @@ export default function MyRepeatersScreen() {
                 first={i === 0}
                 title={machine.label}
                 detail={machine.name ? machine.short : null}
+                status={livenessStatus(repeaters.livenessOf([machine.id]), formatAge)}
                 right={
                   owner && confirming !== key ? (
                     <RowButton

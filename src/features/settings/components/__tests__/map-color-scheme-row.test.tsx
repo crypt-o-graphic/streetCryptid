@@ -6,6 +6,11 @@ import { MapColorSchemeRow } from '../map-color-scheme-row';
 
 const mockSelect = jest.fn();
 const mockSaveCustom = jest.fn();
+const mockShare = jest.fn((_name: string, _json: string) => Promise.resolve(true));
+
+jest.mock('@/features/map/theme/map-color-scheme-file', () => ({
+  shareMapColorScheme: (name: string, json: string) => mockShare(name, json),
+}));
 
 jest.mock('@/global.css', () => ({}));
 jest.mock('@/features/map/hooks/use-map-color-scheme', () => {
@@ -79,5 +84,19 @@ describe('MapColorSchemeRow', () => {
     expect(
       renderer.root.findByProps({ accessibilityLabel: 'Custom map palette JSON' })
     ).toBeTruthy();
+  });
+
+  it('exports the selected scheme as importable JSON on the share sheet', async () => {
+    render();
+    const exportButton = renderer.root.findByProps({
+      accessibilityLabel: 'Export Tokyo map palette',
+    });
+
+    await act(async () => exportButton.props.onPress());
+
+    expect(mockShare).toHaveBeenCalledTimes(1);
+    const [name, json] = mockShare.mock.calls[0]!;
+    expect(name).toBe('Tokyo');
+    expect(JSON.parse(json).name).toBe('Tokyo');
   });
 });

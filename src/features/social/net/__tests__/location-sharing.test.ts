@@ -36,6 +36,7 @@ class FakeNativeModule {
       peerTickets: string[];
       stashBaseUrl: string | null;
       stashPsk: string | null;
+      stashReceiveOnly: boolean;
     }[],
   };
   private handlers: Record<string, (e: unknown) => void> = {};
@@ -156,9 +157,15 @@ class FakeNativeModule {
   async setDeliveryConfig(
     peerTickets: string[],
     stashBaseUrl: string | null,
-    stashPsk: string | null
+    stashPsk: string | null,
+    stashReceiveOnly?: boolean
   ) {
-    this.calls.setDeliveryConfig.push({ peerTickets, stashBaseUrl, stashPsk });
+    this.calls.setDeliveryConfig.push({
+      peerTickets,
+      stashBaseUrl,
+      stashPsk,
+      stashReceiveOnly: stashReceiveOnly ?? false,
+    });
   }
   trailFixes: { author: string; seq: number; fix: FakeFix }[] = [];
   trailNulls: { author: string; seq: number; ts: number; kind: 'null'; fix?: undefined }[] = [];
@@ -187,6 +194,11 @@ class FakeNativeModule {
   ownPublished: { seq: number; fix: FakeFix }[] = [];
   async takeOwnPublished() {
     return this.ownPublished.splice(0);
+  }
+  /** The first accepted fix in each hex the drain saw — see `own_log.rs` ("Visited hexes"). */
+  ownVisited: FakeFix[] = [];
+  async takeOwnVisited() {
+    return this.ownVisited.splice(0);
   }
   /** Who the last natively-sealed envelope left out, as `<endpoint>:<reason>`. */
   sealDroppedPeers: string[] | null = null;
@@ -490,6 +502,65 @@ describe('LocationSharingService — durable trail wiring', () => {
     expect(mockHolder.mod.calls.syncLatest).toHaveLength(2);
   });
 
+  it('is caught up when the stash answers, not when the whole pull ends', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const record = mockHolder.mod.syncLatest.bind(mockHolder.mod);
+    let release = () => {};
+    mockHolder.mod.syncLatest = () => new Promise<void>((resolve) => (release = resolve));
+    const atAnnouncement: (number | undefined)[] = [];
+    svc.onCaughtUp(() => {
+      void svc.friendLatest().then((latest) => atAnnouncement.push(latest.at(0)?.seq));
+    });
+
+    const pull = svc.syncTrail(0);
+    mockHolder.mod.trailFixes.push({
+      author: friend.endpointId,
+      seq: 5,
+      fix: { lat: 10, lon: 20, accuracyM: 3, headingDeg: 0, ts: 999 },
+    });
+    mockHolder.mod.emit('onReplicaChanged', { authors: [] });
+    await flush();
+    // Announced with the friend's fix already stored, while the pull still waits on phones.
+    expect(atAnnouncement).toEqual([5]);
+
+    release();
+    await pull;
+    await flush();
+    expect(atAnnouncement).toEqual([5, 5]);
+    mockHolder.mod.syncLatest = record;
+  });
+
+  it('does not join a pull from before the app left', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await flush();
+    const record = mockHolder.mod.syncLatest.bind(mockHolder.mod);
+    const releases: (() => void)[] = [];
+    mockHolder.mod.syncLatest = () => new Promise<void>((resolve) => releases.push(resolve));
+    const startedAt: number[] = [];
+    svc.onCaughtUp((at) => startedAt.push(at));
+
+    const frozen = svc.syncTrail(0);
+    const leftAt = Date.now();
+    await new Promise((r) => setTimeout(r, 5));
+    const fresh = svc.syncAfterAway(leftAt);
+    expect(releases).toHaveLength(2);
+
+    // The old one ending must not clear the new one's place: a third caller still joins it.
+    releases[0]();
+    await frozen;
+    const joined = svc.syncTrail(0);
+    expect(releases).toHaveLength(2);
+    releases[1]();
+    await Promise.all([fresh, joined]);
+    expect(startedAt[0]).toBeLessThanOrEqual(leftAt);
+    expect(startedAt[1]).toBeGreaterThan(leftAt);
+    mockHolder.mod.syncLatest = record;
+  });
+
   it('moves our own dot from the replica, not only from a manual push', async () => {
     // Regression, 2026-08-30: "I cannot hit the location button (greyed out) after restarting the
     // app. It seems to only work when a push has happened."
@@ -553,7 +624,7 @@ describe('LocationSharingService — durable trail wiring', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
     await svc.syncTrail(123);
 
@@ -793,7 +864,7 @@ describe('LocationSharingService — native delivery targets', () => {
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.peerTickets).toContain('ticket-b');
   });
 
-  it('sends the stash URL only once it is opted into, and the ticket leads', async () => {
+  it('sends the official repeater URL only once it is used, and the ticket leads', async () => {
     // Gated on the opt-in rather than on the stash being built into this bundle: uploading for a
     // user who switched it off would PUT sealed envelopes into a namespace nothing registered.
     mockHolder.stashConfig = {
@@ -807,7 +878,7 @@ describe('LocationSharingService — native delivery targets', () => {
 
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashBaseUrl).toBeNull();
 
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBe('https://stash.example.com');
@@ -839,7 +910,7 @@ describe('LocationSharingService — native delivery targets', () => {
     };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
     expect(grants).toBeGreaterThan(0);
@@ -861,14 +932,14 @@ describe('LocationSharingService — native delivery targets', () => {
     };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
     expect(registered).toContain('doc-self');
     expect(registered).toContain('doc-b');
   });
 
-  it('stops naming the stash when the user switches back to peer-only relay', async () => {
+  it('stops naming the official repeater when the user turns it off', async () => {
     mockHolder.stashConfig = {
       baseUrl: 'https://stash.example.com',
       ticket: 'ticket-stash',
@@ -877,17 +948,16 @@ describe('LocationSharingService — native delivery targets', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
-    await svc.setDeliveryMode('mutual');
+    await svc.setOfficialRepeaterUse('carry');
+    await svc.setOfficialRepeaterUse('off');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBeNull();
     expect(latest?.peerTickets).not.toContain('ticket-stash');
   });
 
-  it('does not upload to the stash when the route chosen is peer-only relay', async () => {
-    // `mutual` keeps pushing to every pool member and stops at the server. A three-way choice
-    // must not collapse into "stash or not", or picking it would quietly keep using the stash.
+  it('does not upload to the official repeater when it is off', async () => {
+    // `off` keeps pushing to every pool member and stops at the server.
     mockHolder.stashConfig = {
       baseUrl: 'https://stash.example.com',
       ticket: 'ticket-stash',
@@ -896,7 +966,7 @@ describe('LocationSharingService — native delivery targets', () => {
     const stash = { configured: true, registerNamespace: async () => {} };
     const svc = makeService({ stash });
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('mutual');
+    await svc.setOfficialRepeaterUse('off');
 
     const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
     expect(latest?.stashBaseUrl).toBeNull();
@@ -914,13 +984,60 @@ describe('LocationSharingService — native delivery targets', () => {
     const snapshots: SharingSnapshot[] = [];
     svc.onChange((snapshot) => snapshots.push(snapshot));
     await svc.init('@me', 'mothman');
-    await svc.setDeliveryMode('stash');
+    await svc.setOfficialRepeaterUse('carry');
 
-    const delivery = snapshots.at(-1)!.delivery;
-    expect(delivery.mode).toBe('stash');
-    expect(delivery.effectiveMode).toBe('mutual');
-    expect(delivery.stashConfigured).toBe(false);
+    const official = snapshots.at(-1)!.officialRepeater;
+    expect(official.use).toBe('carry');
+    expect(official.effectiveUse).toBe('off');
+    expect(official.configured).toBe(false);
     expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashBaseUrl).toBeNull();
+  });
+
+  it('reads from the official repeater without carrying our trail on it', async () => {
+    // The receive-only half: friends who can only be reached there are still pulled from it, and
+    // the native drain is told not to push or upload to it, nor grant it our own namespace.
+    mockHolder.stashConfig = {
+      baseUrl: 'https://stash.example.com',
+      ticket: 'ticket-stash',
+      psk: null,
+    };
+    const registered: string[] = [];
+    const stash = {
+      configured: true,
+      registerNamespace: async ({ readTicket }: { readTicket: string }) => {
+        registered.push(readTicket);
+      },
+    };
+    const svc = makeService({ stash });
+    await svc.init('@me', 'mothman');
+    await svc.setOfficialRepeaterUse('read');
+    await svc.addFriend(friend);
+
+    const latest = mockHolder.mod.calls.setDeliveryConfig.at(-1);
+    expect(latest?.peerTickets[0]).toBe('ticket-stash');
+    expect(latest?.stashBaseUrl).toBe('https://stash.example.com');
+    expect(latest?.stashReceiveOnly).toBe(true);
+
+    await svc.syncTrail(0);
+    expect(mockHolder.mod.calls.syncLatest.at(-1)?.peerTickets).toContain('ticket-stash');
+
+    // The HTTP fallback grants friends' namespaces and never ours.
+    expect(registered).toContain('doc-b');
+    expect(registered).not.toContain('doc-self');
+  });
+
+  it('carrying on the official repeater is not receive-only', async () => {
+    mockHolder.stashConfig = {
+      baseUrl: 'https://stash.example.com',
+      ticket: 'ticket-stash',
+      psk: null,
+    };
+    const stash = { configured: true, registerNamespace: async () => {} };
+    const svc = makeService({ stash });
+    await svc.init('@me', 'mothman');
+    await svc.setOfficialRepeaterUse('carry');
+
+    expect(mockHolder.mod.calls.setDeliveryConfig.at(-1)?.stashReceiveOnly).toBe(false);
   });
 
   it('tolerates a binary built before the native push path existed', async () => {
@@ -1363,5 +1480,70 @@ describe('LocationSharingService — what the native drain did while JS was away
     const own = await svc.selfTrail(0);
     expect(own.map((p) => p.seq)).toEqual(expect.arrayContaining([41, 42, 43]));
     expect(mockHolder.mod.ownPublished).toHaveLength(0);
+  });
+
+  // Publishes are one per five-minute slot and a hex is ~350 m across, so a walk fed only by
+  // them lit every other hex. The hexes between publishes go to the exploration store, not the
+  // trail: the trail is keyed on the seq a position went out under, and these went nowhere.
+  it('hands every hex native visited to the exploration store, and none to the trail', async () => {
+    const recorded: number[][] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push([...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownPublished = [{ seq: 50, fix: at(1_000) }];
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200), at(1_400)];
+
+    await svc.syncTrail(0);
+
+    expect(recorded.flat()).toEqual([1_000, 1_200, 1_400]);
+    expect(mockHolder.mod.ownVisited).toHaveLength(0);
+    const own = await svc.selfTrail(0);
+    expect(own.filter((p) => p.fix.ts === 1_200 || p.fix.ts === 1_400)).toHaveLength(0);
+  });
+
+  it('lights the rest of a batch as its capture arrives, with no friend and no pull', async () => {
+    const recorded: number[] = [];
+    const svc = makeService({
+      exploration: {
+        recordFixes: async (fixes) => {
+          recorded.push(...[...fixes].map((f) => f.ts));
+          return [];
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    const at = (ts: number) => ({ lat: 1, lon: 2 + ts / 1e6, accuracyM: 8, headingDeg: 0, ts });
+    mockHolder.mod.ownVisited = [at(1_000), at(1_200)];
+    const capture = { kind: 'fix', reason: 'movement', state: 'moving', fix: at(1_400) };
+
+    await (
+      svc as unknown as { handleNativeCapture(event: unknown): Promise<void> }
+    ).handleNativeCapture(capture);
+
+    expect(recorded).toEqual([1_000, 1_200]);
+  });
+
+  it('still syncs on a binary without the visited log', async () => {
+    const svc = makeService({
+      exploration: {
+        recordFixes: async () => {
+          throw new Error('nothing to record');
+        },
+      },
+    });
+    await svc.init('@me', 'mothman');
+    (mockHolder.mod as { takeOwnVisited?: unknown }).takeOwnVisited = undefined;
+    mockHolder.mod.ownPublished = [
+      { seq: 60, fix: { lat: 1, lon: 2, accuracyM: 5, headingDeg: 0, ts: 9 } },
+    ];
+    await svc.syncTrail(0);
+    expect((await svc.selfTrail(0)).map((p) => p.seq)).toContain(60);
   });
 });

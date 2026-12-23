@@ -1,0 +1,37 @@
+noq-proto — vendored, modified copy
+===================================
+
+Upstream : https://github.com/n0-computer/noq (crates.io `noq-proto` 1.4.0)
+License  : MIT OR Apache-2.0 (LICENSE-MIT, LICENSE-APACHE in this directory)
+
+Used through `[patch.crates-io]` in ../../Cargo.toml (and repeater/esp32/Cargo.toml) so every
+iroh in the repository gets this copy. Copied verbatim from the crates.io package, then:
+
+Modifications by the streetCryptid project
+------------------------------------------
+
+2026-12-13 — per-connection path tables as sorted Vecs:
+
+  * src/vec_map.rs (new): `VecMap<K, V>`, a sorted `Vec<(K, V)>` with the part of `BTreeMap`'s
+    API the connection uses, and a test that drives it and a `BTreeMap` through the same random
+    operations.
+  * src/connection/mod.rs: `Connection::paths` is a `VecMap<PathId, PathState>`.
+  * src/connection/spaces.rs: `PacketSpace::number_spaces` is a `VecMap<PathId,
+    PacketNumberSpace>`.
+
+  Why: a B-tree leaf allocates room for eleven entries whatever it holds, and a connection almost
+  always has one path, so every connection paid for eleven `PathState`s and, in each of its three
+  packet spaces, eleven `PacketNumberSpace`s (dhat, 64-bit host: ~12.7 KiB and 3 x ~5.4 KiB per
+  connection). That was the largest per-connection cost on the ESP32 repeater, whose PSRAM caps
+  how many friends it can serve at once. `cargo test --lib` (448 tests) passes.
+
+2026-12-13 — connection ids on the ESP32:
+
+  * src/lib.rs: `LOCAL_CID_COUNT` is 4 on `target_os = "espidf"` (12 elsewhere). Each issued CID
+    is a routing-table entry and an issued-list entry, iroh connections carry up to eight paths,
+    and at twelve per path twenty connections held ~2000 of them on the repeater board.
+  * src/endpoint.rs: `ConnectionIndex::remove` shrinks the CID routing table once it is three
+    quarters empty, so a burst's peak allocation is given back (all targets).
+
+Drop the patch and this directory if upstream makes the same change, or when bumping noq-proto
+(re-apply it to the new version first, and keep the root `noq` patch's version in step).

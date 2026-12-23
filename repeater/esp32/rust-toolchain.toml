@@ -1,0 +1,3 @@
+# Xtensa needs Espressif's Rust fork: `espup install --targets esp32s3 --std`.
+[toolchain]
+channel = "esp"

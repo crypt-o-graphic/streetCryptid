@@ -396,6 +396,45 @@ export function parseCustomMapColorScheme(json: string): {
   };
 }
 
+function hex([red, green, blue]: Rgb): string {
+  return `#${[red, green, blue]
+    .map((channel) =>
+      Math.max(0, Math.min(255, Math.round(channel)))
+        .toString(16)
+        .padStart(2, '0')
+    )
+    .join('')}`.toUpperCase();
+}
+
+function paletteToHex(palette: MapPalette): MapPaletteInput {
+  return {
+    bg: hex(palette.bg),
+    accent: hex(palette.accent),
+    terrain: palette.terr.map((stop) => hex(stop.rgb)),
+    water: palette.water.map((stop) => hex(stop.rgb)),
+    park: palette.park.map((stop) => hex(stop.rgb)),
+    transit: hex(palette.transit),
+    building: hex(palette.building),
+    streetLabel: hex(palette.streetLabel),
+    parkLabel: hex(palette.parkLabel),
+    ...(palette.effects ? { effects: palette.effects } : {}),
+  };
+}
+
+/**
+ * Any scheme — built-in, Material You or custom — as the JSON `parseCustomMapColorScheme` reads,
+ * so an export can be edited and imported back as the custom palette. Ramps are written as their
+ * stops, which is exact because every palette is built through `mapPaletteFromHex`'s even spacing.
+ */
+export function mapColorSchemeToJson(scheme: MapColorScheme): string {
+  const input: CustomMapColorSchemeInput = {
+    name: scheme.name,
+    light: paletteToHex(scheme.light),
+    dark: paletteToHex(scheme.dark),
+  };
+  return JSON.stringify(input, null, 2);
+}
+
 export const CUSTOM_MAP_COLOR_SCHEME_TEMPLATE = JSON.stringify(
   {
     name: 'My palette',

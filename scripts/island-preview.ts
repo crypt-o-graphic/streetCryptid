@@ -164,17 +164,6 @@ async function onboard(page: Page): Promise<void> {
     await sleep(900);
   }
 
-  const atDelivery = await waitFor(
-    page,
-    `!!document.querySelector('[data-testid="delivery-onboarding"]')`,
-    20_000
-  );
-  if (atDelivery) {
-    await sleep(1200);
-    await clickText(page, 'Continue');
-    await sleep(900);
-  }
-
   const atDisclosure = await waitFor(
     page,
     `[...document.querySelectorAll('*')].some((n) => n.textContent === 'Turn on location')`,

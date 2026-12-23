@@ -382,6 +382,12 @@ impl Sealer {
 pub struct ProfileDocs {
     docs: Docs,
     blobs: BlobsStore,
+    /// One blob downloader for the life of this replica, made on first use by
+    /// `docs::fetch_stranded`. Each `Downloader` owns a connection-pool actor that holds a sender to
+    /// itself, so dropping the handle never stops it: one per settle pass leaked a pool (with its
+    /// channels and preallocated futures) per pass for the life of the process.
+    #[cfg(not(target_arch = "wasm32"))]
+    downloader: std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     author: AuthorId,
     own_ns: NamespaceId,
     /// Docs we can read (own + imported friends), keyed by namespace bytes.
@@ -490,6 +496,8 @@ impl ProfileDocs {
         Ok(Self {
             docs,
             blobs,
+            #[cfg(not(target_arch = "wasm32"))]
+            downloader: std::sync::OnceLock::new(),
             author,
             own_ns,
             handles: Mutex::new(handles),
@@ -1192,7 +1200,8 @@ impl ProfileDocs {
                 (entry.hash, providers)
             })
             .collect();
-        let outcomes = crate::docs::fetch_stranded(&self.blobs, endpoint, jobs, wait).await;
+        let outcomes =
+            crate::docs::fetch_stranded(&self.blobs, &self.downloader, endpoint, jobs, wait).await;
 
         let mut readable: Vec<[u8; 32]> = Vec::new();
         for (entry, outcome) in stranded.iter().zip(outcomes) {

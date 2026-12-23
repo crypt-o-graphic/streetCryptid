@@ -367,6 +367,168 @@ fn a_follower_primes_a_restart_without_consuming_the_fix_it_rides_on() {
     assert_talking(&mut leader, &mut follower, now);
 }
 
+// ── staying alive with no reader ───────────────────────────────────────────────────────────
+
+#[test]
+fn a_pair_nobody_opens_stays_inside_t_lapse_without_a_restart() {
+    // The 2026-12-18 shape: both phones publish and pull natively for days and neither app is
+    // opened. The only thing that took a peer's ratchet key in was a read, so each side dropped
+    // the other at T_lapse and the pair waited on a restart. The recovery pass steps on the key.
+    let mut now = T0;
+    let (mut leader, mut follower) = paired_and_primed(now);
+    leader.m().set_t_lapse_ms(HOUR);
+    follower.m().set_t_lapse_ms(HOUR);
+    let session = leader.session_with(&follower.id);
+
+    let mut last_down = None;
+    let mut last_up = None;
+    for round in 0..24 {
+        now += 20 * 60 * 1000;
+        let up = follower
+            .send(&[leader.id], 0, now)
+            .unwrap_or_else(|| panic!("round {round}: the follower dropped the leader"));
+        let report = leader.pass(&[follower.id], &[&up], &controls_of(&follower, now), now);
+        assert_eq!(report.advanced, 1, "round {round}: the leader stepped");
+        assert_eq!((report.restarted, report.desynced), (0, 0));
+
+        let down = leader
+            .send(&[follower.id], 0, now)
+            .unwrap_or_else(|| panic!("round {round}: the leader dropped the follower"));
+        assert_eq!(down.version(), crypto::ENVELOPE_V3);
+        let report = follower.pass(&[leader.id], &[&down], &none(), now);
+        assert_eq!(report.advanced, 1, "round {round}: the follower stepped");
+        assert_eq!((report.requested, report.desynced), (0, 0));
+
+        // The same envelopes seen again by the next drain move nothing.
+        assert_eq!(
+            leader.pass(&[follower.id], &[&up], &none(), now).advanced,
+            0
+        );
+        assert_eq!(
+            follower.pass(&[leader.id], &[&down], &none(), now).advanced,
+            0
+        );
+        last_down = Some(down);
+        last_up = Some(up);
+    }
+    assert_eq!(
+        leader.session_with(&follower.id),
+        session,
+        "never restarted"
+    );
+    assert_eq!(follower.session_with(&leader.id), session);
+
+    // Eight hours on, somebody opens each app: the newest fix is still there to read.
+    follower
+        .open(&last_down.unwrap(), now)
+        .expect("stepping did not consume the leader's fix");
+    leader
+        .open(&last_up.unwrap(), now)
+        .expect("stepping did not consume the follower's fix");
+    assert_talking(&mut leader, &mut follower, now);
+}
+
+#[test]
+fn one_phone_nobody_opens_stays_alive_against_a_friend_who_reads() {
+    // A friend on a build without the native step still reads when their app is open, and that
+    // is enough: their read hands us a new key, and our pass takes it in.
+    let mut now = T0;
+    let (mut leader, mut follower) = paired_and_primed(now);
+    leader.m().set_t_lapse_ms(HOUR);
+    follower.m().set_t_lapse_ms(HOUR);
+    for round in 0..12 {
+        now += 30 * 60 * 1000;
+        let up = follower.send(&[leader.id], 0, now).unwrap();
+        leader.open(&up, now).unwrap();
+        let down = leader
+            .send(&[follower.id], 0, now)
+            .unwrap_or_else(|| panic!("round {round}: the reader dropped the unopened phone"));
+        let report = follower.pass(&[leader.id], &[&down], &none(), now);
+        assert_eq!((report.advanced, report.requested), (1, 0), "round {round}");
+    }
+    assert_eq!(follower.health(&leader.id, now), Health::Healthy);
+}
+
+#[test]
+fn a_restart_is_answered_by_a_follower_envelope_nobody_read() {
+    let now = T0;
+    let (mut leader, mut follower) = paired_and_primed(now);
+    let prekey = follower.control(now).newest_prekey().unwrap();
+    leader
+        .m()
+        .restart_as_leader(&follower.id, &prekey, None, now)
+        .unwrap();
+    let down = leader.send(&[follower.id], 0, now).unwrap();
+    assert_eq!(
+        follower.pass(&[leader.id], &[&down], &none(), now).primed,
+        1
+    );
+
+    let up = follower.send(&[leader.id], 0, now).unwrap();
+    let report = leader.pass(&[follower.id], &[&up], &none(), now);
+    assert_eq!(report.advanced, 1);
+    let next = leader.send(&[follower.id], 0, now).unwrap();
+    assert_eq!(
+        next.version(),
+        crypto::ENVELOPE_V3,
+        "the follower sealed under the restarted session, so the restart stops riding"
+    );
+    leader
+        .open(&up, now)
+        .expect("and its fix is still readable");
+}
+
+#[test]
+fn an_envelope_that_is_not_ours_steps_nothing() {
+    let now = T0;
+    let (mut leader, mut follower) = paired_and_primed(now);
+    let up = follower.send(&[leader.id], 0, now).unwrap();
+    leader.open(&up, now).unwrap();
+
+    // The leader seals for somebody else only; the follower's replica holds it all the same.
+    let mut other = Party::new("c", 0x33);
+    pair_any(&leader, &other, now);
+    if leader.m().role(&other.id) == Role::Follower {
+        // A follower sends only once it has heard from its leader.
+        let first = other.send(&[leader.id], 0, now).unwrap();
+        leader.open(&first, now).unwrap();
+    }
+    let elsewhere = leader.send(&[other.id], 0, now).unwrap();
+    let before = std::fs::read(follower.record_path(&leader.id)).unwrap();
+    let report = follower.pass(&[leader.id], &[&elsewhere], &none(), now);
+    assert_eq!(report.advanced, 0);
+    assert!(report.errors.is_empty(), "{:?}", report.errors);
+    assert_eq!(
+        std::fs::read(follower.record_path(&leader.id)).unwrap(),
+        before,
+        "nothing on disk moved"
+    );
+
+    // Nor does an envelope from a session we replaced.
+    let stale = leader.send(&[follower.id], 0, now).unwrap();
+    let prekey = follower.control(now).newest_prekey().unwrap();
+    leader
+        .m()
+        .restart_as_leader(&follower.id, &prekey, None, now)
+        .unwrap();
+    let fresh = leader.send(&[follower.id], 0, now).unwrap();
+    assert_eq!(
+        follower.pass(&[leader.id], &[&fresh], &none(), now).primed,
+        1
+    );
+    let before = std::fs::read(follower.record_path(&leader.id)).unwrap();
+    assert_eq!(
+        follower
+            .pass(&[leader.id], &[&stale], &none(), now)
+            .advanced,
+        0
+    );
+    assert_eq!(
+        std::fs::read(follower.record_path(&leader.id)).unwrap(),
+        before
+    );
+}
+
 #[test]
 fn a_repeated_restart_envelope_is_a_replay_not_a_miss_and_not_a_reinstall() {
     // libsignal `test_repeat_bundle_message`: the same PreKey message delivered again must not

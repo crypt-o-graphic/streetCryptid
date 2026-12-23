@@ -1,0 +1,11 @@
+# LilyGO T-Dongle-S3 Plus, on top of ../../sdkconfig.defaults (later files win).
+# 16 MB of quad flash; 8 MB of octal PSRAM, as on the reTerminal.
+CONFIG_ESPTOOLPY_FLASHSIZE_16MB=y
+CONFIG_PARTITION_TABLE_CUSTOM_FILENAME="../../../../../../../boards/t-dongle-s3-plus/partitions.csv"
+# No USB-to-serial chip: the console is the S3's own USB (USB-Serial-JTAG).
+CONFIG_ESP_CONSOLE_USB_SERIAL_JTAG=y
+# Smaller: an update slot is 7.25 MB here, not 12. Assertions keep their checks but drop their
+# messages, and ESP-IDF's own logging stops at warnings.
+CONFIG_COMPILER_OPTIMIZATION_ASSERTIONS_SILENT=y
+CONFIG_LOG_DEFAULT_LEVEL_WARN=y
+CONFIG_LOG_MAXIMUM_LEVEL_WARN=y

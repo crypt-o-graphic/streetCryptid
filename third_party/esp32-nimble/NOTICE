@@ -1,0 +1,11 @@
+esp32-nimble 0.14.0, vendored from crates.io (https://github.com/taks/esp32-nimble), Apache-2.0
+(see Cargo.toml). Used only by repeater/esp32, for its Bluetooth LE setup service.
+
+Modified by the streetCryptid authors:
+
+- src/server/ble_service.rs: a characteristic's `flags` is cast to the field's type
+  (`bits() as _`). ESP-IDF 5.3's `ble_gatt_chr_def.flags` is a u16; 0.14.0 assumes the u32 of later
+  ESP-IDF releases, and did not build against the ESP-IDF the firmware pins.
+
+Drop this copy once an esp32-nimble release builds against ESP-IDF 5.3, or once the firmware moves
+to an ESP-IDF whose field is u32.

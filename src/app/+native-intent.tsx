@@ -1,4 +1,9 @@
-import { checkClaimLink, isWebClaimLink } from '@/features/repeaters/core/repeaters';
+import {
+  checkClaimLink,
+  isWebClaimLink,
+  isWebSetupLink,
+  setupLinkBoard,
+} from '@/features/repeaters/core/repeaters';
 import { decodePairLink, isWebPairLink } from '@/features/social/core/pair-link';
 
 interface NativeIntentOptions {
@@ -29,11 +34,19 @@ interface NativeIntentOptions {
  * web page's hand-off below, since only `/repeater/claim` is claimed now). It opens the claim screen (Settings → Repeaters → Add) on the scanned machine;
  * claiming still takes a tap, because the claim is where the roster's policy is chosen.
  *
+ * `https://streetcrypt.id/repeater/setup#id=…` is the QR code a repeater board's screen shows while it
+ * waits for setup. It opens Bluetooth setup (Settings → Repeaters → Add → New board), which starts
+ * looking for that board at once.
+ *
  * Pure by contract: this is a sync path mapper, so it decides the route and
  * nothing else. Running the command is the map screen's job.
  */
 export function redirectSystemPath({ path }: NativeIntentOptions): string {
   const trimmed = path.trim();
+  if (isWebSetupLink(trimmed)) {
+    const board = setupLinkBoard(trimmed);
+    return board ? `/settings/repeaters/setup?board=${board}` : '/settings/repeaters/setup';
+  }
   if (isWebClaimLink(trimmed)) {
     const claim = checkClaimLink(trimmed);
     return claim.ok

@@ -7,6 +7,7 @@ import { runOnUI } from 'react-native-worklets';
 
 import type { MapPalette } from '../core/types';
 import type { MapRegion } from '../engine/map-engine';
+import { imageBytes, registerMapMemory } from '../perf/map-memory';
 import {
   emitMapPerfEvent,
   isMapPerfRunEnabled,
@@ -96,6 +97,51 @@ export function useRegionBundle(
    * retired value is only released once it is neither — see the sweep below.
    */
   const retired = useRef(new Set<RegionImages>());
+  /** What is on screen and the outgoing layer, for `map.memory` (set by the sweep below). */
+  const onScreen = useRef<readonly RegionBundle[]>([]);
+  // `map.memory`: the region bitmaps this map holds, cached, retired-but-still-drawn, and shown.
+  // Distinct images only — a cached bundle is usually also the one on screen.
+  useEffect(
+    () =>
+      registerMapMemory('regions', () => {
+        const images = new Set<SkImage>();
+        const add = (value: RegionImages) => {
+          if (value.image) images.add(value.image);
+          if (value.cellImage) images.add(value.cellImage);
+        };
+        const cached = cache.values();
+        cached.forEach(add);
+        retired.current.forEach(add);
+        onScreen.current.forEach(add);
+        let bytes = 0;
+        for (const image of images) bytes += imageBytes(image);
+        return {
+          cached: cached.length,
+          retired: retired.current.size,
+          images: images.size,
+          bytes,
+        };
+      }),
+    [cache]
+  );
+  // Unmount (the map released off screen, a re-anchor, leaving the screen) gives every bitmap back
+  // NOW. Left to the garbage collector, a native image lives until Hermes next collects, and a
+  // backgrounded app allocates almost nothing, so that can be never: the bytes the release exists
+  // to free would stay with the process. Nothing draws them after this: the canvas unmounts in the
+  // same commit, and a recorded picture keeps its own reference.
+  const mounted = useRef(true);
+  useEffect(() => {
+    mounted.current = true;
+    // One Set for the hook's life: read it here, for the cleanup, as the lint rule asks.
+    const retiredImages = retired.current;
+    return () => {
+      mounted.current = false;
+      const values = new Set<RegionImages>([...cache.clear(), ...retiredImages]);
+      retiredImages.clear();
+      onScreen.current = [];
+      for (const value of values) disposeImages(value);
+    };
+  }, [cache]);
   const [rendered, setRendered] = useState<RegionBundle | null>(null);
   /** Bumped by every new input: work still queued for an older one drops itself. */
   const generation = useRef(0);
@@ -171,6 +217,11 @@ export function useRegionBundle(
             totalMs: measure ? perfNow() - started : 0,
           };
           emitMapPerfEvent('region-render', perfDetail(region, timing, textures.hasElevation));
+          // Finished after the map unmounted: nothing will draw it or release it later.
+          if (!mounted.current) {
+            disposeImages({ image, cellImage });
+            return;
+          }
           if (image && cellImage && lutImage) {
             const evicted = cache.set(region, lutImage, layerKey, { image, cellImage });
             if (evicted) retired.current.add(evicted);
@@ -232,6 +283,7 @@ export function useRegionBundle(
       retired.current.delete(value);
       disposeImages(value);
     }
+    onScreen.current = [newest, previous.current].filter((b): b is RegionBundle => b !== null);
     previous.current = newest;
   }, [newest]);
 

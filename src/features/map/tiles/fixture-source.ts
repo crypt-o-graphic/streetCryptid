@@ -2,9 +2,9 @@ import { decodeBase64 } from './base64';
 import type { GeometrySource } from './geometry-source';
 import { EMPTY_GEOMETRY } from './geometry-source';
 import { decodeMvtTile } from './mvt-mapping';
-import { packGeometry, type PackedGeometry } from './packed-geometry';
+import { packGeometry, withTileRect, type PackedGeometry } from './packed-geometry';
 import type { TileCoord } from './tile-math';
-import { tileKeyOf } from './tile-math';
+import { tileKeyOf, tileWorldRect } from './tile-math';
 
 import { FIXTURE_TILES } from './__fixtures__/caphill-tiles';
 
@@ -20,6 +20,8 @@ export class FixtureGeometrySource implements GeometrySource {
   getTile(tile: TileCoord): Promise<PackedGeometry> {
     const b64 = this.tiles[tileKeyOf(tile.z, tile.x, tile.y)];
     if (!b64) return Promise.resolve(EMPTY_GEOMETRY);
-    return Promise.resolve(packGeometry(decodeMvtTile(decodeBase64(b64), tile)));
+    return Promise.resolve(
+      withTileRect(packGeometry(decodeMvtTile(decodeBase64(b64), tile)), tileWorldRect(tile))
+    );
   }
 }

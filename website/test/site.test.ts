@@ -34,12 +34,12 @@ describe('association files', () => {
     }
   });
 
-  test('apple-app-site-association claims /pair and /repeater for the app', () => {
+  test('apple-app-site-association claims /pair and the repeater links for the app', () => {
     const aasa = JSON.parse(read('.well-known/apple-app-site-association'));
     const [details] = aasa.applinks.details;
     expect(details.appIDs).toEqual(['X37464B5A7.com.unrealjune.streetcryptid']);
     const paths = details.components.map((c: { '/': string }) => c['/']);
-    for (const path of ['/pair', '/pair/', '/repeater/claim']) {
+    for (const path of ['/pair', '/pair/', '/repeater/claim', '/repeater/setup']) {
       expect(paths).toContain(path);
     }
     // The setup guide has to open in a browser on a phone that has the app.
@@ -120,6 +120,19 @@ describe('repeater installer', () => {
     }
   });
 
+  test('the Docker tab runs the published image as a repeater, on a volume', () => {
+    const start = guide.indexOf('id="os-docker"');
+    expect(start).toBeGreaterThan(0);
+    const docker = guide.slice(start, guide.indexOf('</section>', start));
+    // release-repeater-server.yml publishes this name for amd64 and arm64.
+    expect(docker).toContain('ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest');
+    // Without the data directory the image runs as the in-memory hosted stash, not a repeater;
+    // the volume must be mounted where the directory points, or the identity dies with the container.
+    expect(docker).toContain('TRAIL_STASH_DATA_DIR=/var/lib/repeater');
+    expect(docker).toContain('streetcryptid-repeater:/var/lib/repeater');
+    expect(docker).toContain('docker logs -f streetcryptid-repeater');
+  });
+
   test('the script is ASCII, so Windows PowerShell 5.1 reads it the same as pwsh', () => {
     expect(/^[\x09\x0a\x0d\x20-\x7e]*$/.test(script)).toBe(true);
   });
@@ -132,5 +145,42 @@ describe('repeater installer', () => {
     expect(mac).toContain('not after logout or before login');
     expect(mac).toContain('Do not disable Gatekeeper');
     expect(mac).not.toContain('releases/latest');
+  });
+});
+
+describe('ESP32 flasher', () => {
+  const page = read('repeater/esp32/index.html');
+  const script = read('repeater/esp32/flash.js');
+  const fetcher = readFileSync(join(import.meta.dir, '..', 'fetch-esp32-firmware.sh'), 'utf8');
+  const table = (...path: string[]) =>
+    readFileSync(join(import.meta.dir, '..', '..', 'repeater', 'esp32', ...path), 'utf8');
+  const boards = {
+    'reterminal-e1002': table('partitions.csv'),
+    't-dongle-s3-plus': table('boards', 't-dongle-s3-plus', 'partitions.csv'),
+  };
+
+  test('the guide has an ESP32 tab that opens the flasher', () => {
+    const guide = read('repeater/index.html');
+    const start = guide.indexOf('id="os-esp32"');
+    expect(start).toBeGreaterThan(0);
+    expect(guide.slice(start, guide.indexOf('</ol>', start))).toContain('href="/repeater/esp32/"');
+  });
+
+  test('ESP Web Tools is served from here, and each board points it at its own manifest', () => {
+    expect(files).toContain('repeater/esp32/vendor/esp-web-tools/install-button.js');
+    expect(script).toContain('/repeater/esp32/vendor/esp-web-tools/install-button.js');
+    expect(script).toContain("'/repeater/esp32/firmware/' + board + '/manifest.json'");
+    for (const board of Object.keys(boards)) {
+      expect(page).toContain(`manifest="/repeater/esp32/firmware/${board}/manifest.json"`);
+      expect(page).toContain(`data-board="${board}"`);
+    }
+  });
+
+  test("each board's blank otadata lands where its partition table puts otadata", () => {
+    for (const [board, partitions] of Object.entries(boards)) {
+      const otadata = partitions.split('\n').find((line) => line.startsWith('otadata'));
+      const offset = Number.parseInt(otadata!.split(',')[3].trim(), 16);
+      expect(fetcher).toContain(`"${board} ${offset}"`);
+    }
   });
 });

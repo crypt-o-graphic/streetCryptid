@@ -3,7 +3,7 @@
     "name": "streetCryptid",
     "slug": "streetCryptid",
     "owner": "streetcryptid",
-    "version": "4.9.0",
+    "version": "4.18.3",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "streetcryptid",
@@ -72,6 +72,11 @@
               "scheme": "https",
               "host": "streetcrypt.id",
               "path": "/repeater/claim"
+            },
+            {
+              "scheme": "https",
+              "host": "streetcrypt.id",
+              "path": "/repeater/setup"
             }
           ]
         }
@@ -112,7 +117,7 @@
         "expo-location",
         {
           "locationWhenInUsePermission": "streetCryptid shares your location only with friends you choose.",
-          "locationAlwaysAndWhenInUsePermission": "streetCryptid keeps sharing your location with chosen friends while the app is in the background.",
+          "locationAlwaysAndWhenInUsePermission": "Your paired friends see where you are even while the app is closed. Keep “Always Allow”: with “While Using,” you disappear from their maps whenever streetCryptid is not open.",
           "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true,

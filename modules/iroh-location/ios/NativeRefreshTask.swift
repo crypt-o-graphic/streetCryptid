@@ -33,6 +33,46 @@ enum NativeRefreshTask {
 
   private static let lock = NSLock()
   private static var registered = false
+  private static var reporter: ((_ reason: String, _ detail: String?) -> Void)?
+
+  /// Whether `register()` succeeded in this process. Reported as `wake.refresh_registered`.
+  static var isRegistered: Bool {
+    lock.lock()
+    defer { lock.unlock() }
+    return registered
+  }
+
+  /// Where `location.runtime{event=refresh}` goes. Set by `BackgroundLocationRuntime` once it
+  /// exists; the runtime is built on main by the launch bootstrap, and this type must not be the
+  /// first to touch `.shared` from a background queue. Until it is set, the ledger still counts.
+  static func setReporter(_ report: @escaping (_ reason: String, _ detail: String?) -> Void) {
+    lock.lock()
+    reporter = report
+    lock.unlock()
+  }
+
+  /// Longest a run's ending waits for main to build its event. The task is completed after it either
+  /// way: a stalled main thread must never hold a `BGTask` open past its expiry.
+  private static let reportWait: DispatchTimeInterval = .seconds(2)
+
+  /// Emit on main, where every `location.runtime` snapshot is read (as the pulse does), waiting at
+  /// most `reportWait` when called from elsewhere. Returns once it is recorded or the wait is over.
+  private static func report(_ reason: String, _ detail: String?) {
+    lock.lock()
+    let report = reporter
+    lock.unlock()
+    guard let report else { return }
+    if Thread.isMainThread {
+      report(reason, detail)
+      return
+    }
+    let done = DispatchSemaphore(value: 0)
+    DispatchQueue.main.async {
+      report(reason, detail)
+      done.signal()
+    }
+    _ = done.wait(timeout: .now() + reportWait)
+  }
 
   /// Register the launch handler. Idempotent; call from `willFinishLaunching` on every launch.
   static func register() {
@@ -63,11 +103,26 @@ enum NativeRefreshTask {
     // the next wake to push, so a run without connectivity is mostly wasted budget.
     request.requiresNetworkConnectivity = true
     request.requiresExternalPower = false
-    request.earliestBeginDate = Date(timeIntervalSinceNow: earliestInterval)
+    let earliest = Date(timeIntervalSinceNow: earliestInterval)
+    request.earliestBeginDate = earliest
     do {
       try BGTaskScheduler.shared.submit(request)
+      BackgroundWakeLedger.noteRefreshSubmitted(earliest: earliest)
     } catch {
+      let ns = error as NSError
+      let code = ns.domain == BGTaskScheduler.errorDomain ? "\(ns.code)" : "\(ns.domain):\(ns.code)"
+      BackgroundWakeLedger.noteRefreshSubmitFailed(code: code)
+      report("submit_failed", "code=\(code)")
       NSLog("[iroh-location] refresh task not scheduled: \(error.localizedDescription)")
+    }
+  }
+
+  /// Ask iOS whether it holds our request, and record the answer for the next `device.health`.
+  /// Our own bookkeeping (`refresh_pending`) says what we submitted; this says what iOS kept.
+  static func probePending() {
+    BGTaskScheduler.shared.getPendingTaskRequests { requests in
+      let ours = requests.first { $0.identifier == identifier }
+      BackgroundWakeLedger.noteRefreshOsPending(ours != nil, earliest: ours?.earliestBeginDate)
     }
   }
 
@@ -84,7 +139,9 @@ enum NativeRefreshTask {
     lock.unlock()
     guard ok else { return }
     BGTaskScheduler.shared.getPendingTaskRequests { requests in
-      guard !requests.contains(where: { $0.identifier == identifier }) else { return }
+      let ours = requests.first { $0.identifier == identifier }
+      BackgroundWakeLedger.noteRefreshOsPending(ours != nil, earliest: ours?.earliestBeginDate)
+      guard ours == nil else { return }
       schedule()
     }
   }
@@ -92,17 +149,21 @@ enum NativeRefreshTask {
   /// Withdraw any pending request — sharing was switched off.
   static func cancel() {
     BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: identifier)
+    BackgroundWakeLedger.noteRefreshCancelled()
   }
 
   private static func handle(_ task: BGTask) {
+    // Before `schedule()` below, which overwrites the due date this run is measured against.
+    let delayMs = BackgroundWakeLedger.noteRefreshFired()
+    let started = Date()
     // Next one first: a run that the OS expires half-way must still leave a request behind, or the
     // chain ends with it.
     schedule()
+    let completion = Completion(task, delayMs: delayMs, started: started)
     guard BackgroundLocationRuntime.wasArmed else {
-      task.setTaskCompleted(success: true)
+      completion.finish(.skipped, why: "unarmed")
       return
     }
-    let completion = Completion(task)
     let work = Task {
       // This may be the first time the process has run since the phone was unlocked after a
       // reboot: finish the launch that has been waiting for it, which starts the runtime. Still
@@ -111,29 +172,64 @@ enum NativeRefreshTask {
         ProtectedDataGate.poll(via: "refresh")
         return ProtectedDataGate.isAvailable && !ProtectedDataGate.isDeferring
       }
-      if unlocked { await BackgroundLocationRuntime.shared.serviceRefresh() }
-      completion.finish(success: true)
+      guard unlocked else {
+        completion.finish(.skipped, why: "locked")
+        return
+      }
+      await BackgroundLocationRuntime.shared.serviceRefresh()
+      completion.finish(.completed)
     }
     task.expirationHandler = {
       work.cancel()
-      completion.finish(success: false)
+      completion.finish(.expired)
     }
   }
 
-  /// `setTaskCompleted` exactly once, whichever of the work and the expiry gets there first.
+  /// `setTaskCompleted` exactly once, whichever of the work and the expiry gets there first, after
+  /// counting how the run ended and reporting it.
+  ///
+  /// One `location.runtime{event=refresh}` per run, at its end: `reason` is `completed`, `expired`
+  /// or `skipped`; `detail` has `delay_ms` (how late against `earliestBeginDate`) and `ran_ms`. A
+  /// run that the process did not survive emits nothing, and shows as `wake.refresh_fired` above
+  /// the sum of the three endings.
   private final class Completion {
     private let task: BGTask
+    private let delayMs: Double?
+    private let started: Date
     private let lock = NSLock()
     private var done = false
 
-    init(_ task: BGTask) { self.task = task }
+    init(_ task: BGTask, delayMs: Double?, started: Date) {
+      self.task = task
+      self.delayMs = delayMs
+      self.started = started
+    }
 
-    func finish(success: Bool) {
+    func finish(_ ending: BackgroundWakeLedger.RefreshEnding, why: String? = nil) {
       lock.lock()
       let first = !done
       done = true
       lock.unlock()
-      if first { task.setTaskCompleted(success: success) }
+      guard first else { return }
+      BackgroundWakeLedger.noteRefreshEnded(ending)
+      let reason: String
+      switch ending {
+      case .completed: reason = "completed"
+      case .expired: reason = "expired"
+      case .skipped: reason = "skipped"
+      }
+      var detail = "ran_ms=\(Int(Date().timeIntervalSince(started) * 1000))"
+      if let delayMs { detail += " delay_ms=\(Int(delayMs))" }
+      if let why { detail += " why=\(why)" }
+      // Report, then complete: once `setTaskCompleted` returns iOS may suspend us at once. An
+      // expiry completes first — iOS is already waiting on it — and reports after.
+      if ending == .expired {
+        task.setTaskCompleted(success: false)
+        NativeRefreshTask.report(reason, detail)
+      } else {
+        NativeRefreshTask.report(reason, detail)
+        task.setTaskCompleted(success: true)
+      }
     }
   }
 }

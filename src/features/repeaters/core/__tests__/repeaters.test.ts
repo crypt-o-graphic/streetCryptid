@@ -2,13 +2,18 @@ import type { NativeRepeaterRoster } from 'iroh-location';
 
 import {
   checkClaimLink,
+  combineLiveness,
+  livenessStatus,
   claimLinkMachineId,
   enrollFacts,
   inviteCandidates,
   offeredCount,
   isWebClaimLink,
+  isWebSetupLink,
+  setupLinkBoard,
   pairingOffers,
   repeaterErrorCopy,
+  repeatersByMachine,
   repeatersSummary,
   retentionWords,
   rosterLine,
@@ -382,5 +387,104 @@ describe('retentionWords', () => {
     expect(retentionWords(48 * 3_600_000)).toBe('48 hours');
     expect(retentionWords(3_600_000)).toBe('1 hour');
     expect(retentionWords(30 * 60_000)).toBe('30 minutes');
+  });
+});
+
+describe('repeatersByMachine', () => {
+  it('maps each machine to its roster owner, lower-cased, ours winning a shared machine', () => {
+    const box = 'AA'.repeat(32);
+    const pc = 'bb'.repeat(32);
+    const machines = repeatersByMachine([
+      roster({ owner: SAM, repeaters: [box, pc] }),
+      roster({ owner: ME, mine: true, repeaters: [box] }),
+    ]);
+    expect(machines.get(box.toLowerCase())).toEqual({ owner: ME, mine: true });
+    expect(machines.get(pc)).toEqual({ owner: SAM, mine: false });
+    expect(machines.size).toBe(2);
+  });
+});
+
+describe('livenessStatus', () => {
+  const age = (ms: number) => `${Math.round(ms / 60_000)} min`;
+  const base = { attempts: 0, answered: 0, fixesDelivered: 0, entriesCarried: 0 };
+
+  it('says nothing about a carrier this phone has no record of', () => {
+    expect(livenessStatus(null, age)).toBeNull();
+    expect(livenessStatus({ ...base, lastContactAgeMs: null }, age)).toBeNull();
+  });
+
+  it('counts answers, fixes and the last contact', () => {
+    expect(
+      livenessStatus(
+        {
+          attempts: 20,
+          answered: 18,
+          fixesDelivered: 1,
+          entriesCarried: 3,
+          lastContactAgeMs: 300_000,
+        },
+        age
+      )
+    ).toEqual({ line: 'answered 18 of 20 · 1 fix delivered · heard from 5 min ago', warn: false });
+  });
+
+  it('warns when it mostly did not answer, or has gone quiet for a day', () => {
+    expect(
+      livenessStatus({ ...base, attempts: 6, answered: 2, lastContactAgeMs: 60_000 }, age)?.warn
+    ).toBe(true);
+    expect(
+      livenessStatus({ ...base, attempts: 4, answered: 0, lastContactAgeMs: null }, age)
+    ).toEqual({ line: 'answered 0 of 4 · never heard from', warn: true });
+    expect(
+      livenessStatus({ ...base, attempts: 1, answered: 1, lastContactAgeMs: 2 * 86_400_000 }, age)
+        ?.warn
+    ).toBe(true);
+    // Two misses out of two is not yet a pattern.
+    expect(
+      livenessStatus({ ...base, attempts: 2, answered: 0, lastContactAgeMs: 1_000 }, age)?.warn
+    ).toBe(false);
+  });
+});
+
+describe('combineLiveness', () => {
+  it('adds a roster’s machines up and keeps the freshest contact', () => {
+    const one = {
+      attempts: 3,
+      answered: 1,
+      fixesDelivered: 2,
+      entriesCarried: 0,
+      lastContactAgeMs: 9_000,
+    };
+    const two = {
+      attempts: 1,
+      answered: 1,
+      fixesDelivered: 0,
+      entriesCarried: 4,
+      lastContactAgeMs: 2_000,
+    };
+    expect(combineLiveness([one, undefined, two])).toEqual({
+      attempts: 4,
+      answered: 2,
+      fixesDelivered: 2,
+      entriesCarried: 4,
+      lastContactAgeMs: 2_000,
+    });
+    expect(combineLiveness([undefined, null])).toBeNull();
+  });
+});
+
+describe('setup links', () => {
+  it('reads the board a setup QR code names', () => {
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup#id=2f89')).toBe('2f89');
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup/?id=AB12')).toBe('ab12');
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup#id=2f8')).toBeNull();
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup')).toBeNull();
+  });
+
+  it('is never a claim link, and a claim link is never one', () => {
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/setup#id=2f89')).toBe(true);
+    expect(isWebClaimLink('https://streetcrypt.id/repeater/setup#id=2f89')).toBe(false);
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/claim#t=a&s=b')).toBe(false);
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/setups')).toBe(false);
   });
 });

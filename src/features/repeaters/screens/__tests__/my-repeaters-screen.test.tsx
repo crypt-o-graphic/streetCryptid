@@ -65,6 +65,18 @@ const mockRepeaters = {
   busyRoster: null,
   ownerControls: true,
   inviteControls: true,
+  // The living-room PC answered most pushes; the other machine was never dialled.
+  livenessOf: (ids: readonly string[]) =>
+    ids[0] === 'aa'.repeat(32)
+      ? {
+          attempts: 20,
+          answered: 18,
+          fixesDelivered: 42,
+          entriesCarried: 30,
+          lastContactAgeMs: 180_000,
+        }
+      : null,
+  officialLiveness: null,
   setCarried: ok(),
   setPolicy: ok(),
   removeMachine: ok(),
@@ -105,6 +117,11 @@ describe('MyRepeatersScreen', () => {
     // A named machine keeps its short id beside the name; an unnamed one is its short id.
     expect(text()).toContain('aaaaaa');
     expect(text()).toContain('@sam');
+  });
+
+  it('says how each machine has done this week', () => {
+    render();
+    expect(text()).toContain('answered 18 of 20 · 42 fixes delivered · heard from 3 min ago');
   });
 
   it('removes a machine only on the second tap', async () => {

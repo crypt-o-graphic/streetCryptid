@@ -1,0 +1,90 @@
+[package]
+name = "streetcryptid-repeater-esp32"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "The streetCryptid repeater on an ESP32-S3 (first board: Seeed reTerminal E1002)"
+
+# Not a member of the root workspace: it builds for xtensa-esp32s3-espidf with Espressif's Rust
+# fork and build-std, which no other crate can share. That means its own Cargo.lock, and the root's
+# load-bearing patches repeated here (see the root Cargo.toml for why each exists).
+[workspace]
+
+[patch.crates-io]
+noq = { path = "../../third_party/noq" }
+# noq-proto 1.4.0 with the per-connection path tables as sorted Vecs (third_party/noq-proto/NOTICE).
+noq-proto = { path = "../../third_party/noq-proto" }
+iroh-blobs = { path = "../../third_party/iroh-blobs" }
+iroh-docs = { path = "../../third_party/iroh-docs" }
+# esp-idf-svc with its NimBLE module building on ESP-IDF 5.3 (third_party/esp-idf-svc/NOTICE).
+esp-idf-svc = { path = "../../third_party/esp-idf-svc" }
+# esp32-nimble with ESP-IDF 5.3's GATT flag width (third_party/esp32-nimble/NOTICE).
+esp32-nimble = { path = "../../third_party/esp32-nimble" }
+
+[[bin]]
+name = "streetcryptid-repeater-esp32"
+harness = false
+
+# The board (src/board.rs): exactly one. The T-Dongle-S3 Plus builds with
+# `--no-default-features --features t-dongle-s3-plus` and its own ESP-IDF settings
+# (boards/t-dongle-s3-plus/; `scripts/board.sh` does both).
+[features]
+default = ["reterminal-e1002"]
+reterminal-e1002 = []
+t-dongle-s3-plus = []
+
+[dependencies]
+anyhow = "1"
+# The screens (src/display): text and a padlock on a framebuffer, no allocator games.
+embedded-graphics = "0.8"
+esp-idf-svc = { version = "0.54", features = ["std", "binstart", "experimental"] }
+# `node`, not `live`: no HTTP client or server, so no aws-lc-rs. iroh's TLS is ring.
+trail-stash = { path = "../server", default-features = false, features = ["node"] }
+streetcryptid-repeater = { path = "../protocol" }
+iroh = { version = "1.4", default-features = false, features = ["tls-ring"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "time", "sync"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", default-features = false, features = ["std", "fmt"] }
+qrcode = { version = "0.14", default-features = false }
+# Bluetooth LE setup (src/setup.rs): the phone gives the board its Wi-Fi network and takes its
+# claim link, through the platform accessory pickers. NimBLE, the smaller of ESP-IDF's two hosts.
+esp32-nimble = "0.14"
+n0-error = "1"
+simple-dns = "0.12"
+serde_json = "1"
+serde = { version = "1", features = ["derive"] }
+# ring (iroh's and rustls's crypto) has no SystemRandom on ESP-IDF unless asked: this routes it to
+# getrandom, whose ESP-IDF backend is `esp_fill_random`. "Less safe" because that is only truly
+# random while the radio is on (Wi-Fi is, before the node starts: see main.rs).
+rustls = { version = "0.23", default-features = false, features = ["ring", "std"] }
+webpki-roots = "1"
+ring = { version = "0.17", features = ["less-safe-getrandom-espidf"] }
+
+[build-dependencies]
+embuild = "0.33"
+
+# LittleFS, not FAT: the grant book and the roster save by renaming a temp file over the old one,
+# which ESP-IDF's FAT refuses when the target exists.
+[[package.metadata.esp-idf-sys.extra_components]]
+remote_component = { name = "joltwallet/littlefs", version = "1.14" }
+bindings_header = "src/bindings.h"
+
+[profile.release]
+opt-level = "s"
+lto = "thin"
+codegen-units = 16
+debug = 1
+
+# For boards with 16 MB of flash, whose update slot is 7.25 MB (the release profile's image is
+# ~9.6 MB): size over speed, in one whole-program pass. `scripts/board.sh` builds with it.
+[profile.small]
+inherits = "release"
+opt-level = "z"
+lto = "fat"
+codegen-units = 1
+
+[profile.dev]
+# Debug iroh does not fit, and is too slow to handshake before its own timeouts.
+opt-level = "s"
+debug = 1

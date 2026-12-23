@@ -41,6 +41,8 @@ export type DeliveryPeerKind =
   | 'friend'
   /** The configured trail stash. */
   | 'stash'
+  /** A repeater machine in a roster this phone knows. Named by its owner. */
+  | 'repeater'
   /** A device we have never paired with — another holder of the author's namespace. */
   | 'stranger'
   /** Nobody was recorded serving it (read back from the replica), or the binary predates this. */
@@ -48,12 +50,18 @@ export type DeliveryPeerKind =
 
 export interface DeliveryProvenance {
   readonly kind: DeliveryPeerKind;
-  /** One line naming the server, e.g. `Served by @owlbear`. */
+  /** One line naming the server, e.g. `Delivered by @owlbear`. */
   readonly headline: string;
-  /** One sentence saying what that means for this fix. */
-  readonly detail: string;
   /** Short endpoint id, present only for a `stranger` — the one case with no name to show. */
   readonly peerId?: string;
+}
+
+/** A repeater machine this phone knows of, from the roster book. */
+export interface KnownRepeater {
+  /** The roster owner's endpoint id. */
+  readonly owner: string;
+  /** This phone owns the roster. */
+  readonly mine: boolean;
 }
 
 export interface DeliveryProvenanceInput {
@@ -61,12 +69,17 @@ export interface DeliveryProvenanceInput {
   readonly viaPeer: string | undefined;
   /** The fix's author — the friend whose profile this is. */
   readonly author: string;
-  /** That friend's handle, for the sentences that name them. */
+  /** That friend's handle, for the headline that names them. */
   readonly authorHandle: string;
   /** Endpoint id → handle for every friend in the pool. */
   readonly friendHandles: ReadonlyMap<string, string>;
   /** Endpoint id of the configured trail stash, when it is known. */
   readonly stashEndpointId?: string | null;
+  /**
+   * Machine endpoint id → its roster, for every repeater this phone knows (its own, and the ones
+   * friends' cards and offers listed). Keys lower-cased.
+   */
+  readonly repeaters?: ReadonlyMap<string, KnownRepeater>;
 }
 
 /** Endpoint ids are 64 hex chars; six is enough to tell two peers apart at a glance. */
@@ -97,8 +110,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (!peer) {
     return {
       kind: 'unknown',
-      headline: 'Server not recorded',
-      detail: `This location was read back from this phone's own copy, so nothing recorded who served ${authorHandle}'s update.`,
+      headline: 'Delivery not recorded',
     };
   }
 
@@ -106,8 +118,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (stash && peer === stash) {
     return {
       kind: 'stash',
-      headline: 'Served by the official hosted repeater',
-      detail: `The repeater held ${authorHandle}'s sealed location until this phone asked for it. It couldn't read it.`,
+      headline: 'Delivered by the official hosted repeater',
     };
   }
 
@@ -115,7 +126,19 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
     return {
       kind: 'author',
       headline: `Straight from ${authorHandle}'s phone`,
-      detail: 'No other device carried this one. It came from the phone that made it.',
+    };
+  }
+
+  const repeater = input.repeaters?.get(peer);
+  if (repeater) {
+    const owner = repeater.mine
+      ? null
+      : (input.friendHandles.get(normalise(repeater.owner)) ??
+        // An owner who is not our friend has no name here; their short id stands in.
+        shortEndpoint(normalise(repeater.owner)));
+    return {
+      kind: 'repeater',
+      headline: owner ? `Delivered by ${owner}'s repeater` : 'Delivered by your repeater',
     };
   }
 
@@ -123,15 +146,13 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (handle) {
     return {
       kind: 'friend',
-      headline: `Served by ${handle}`,
-      detail: `Passed along from ${handle}'s copy of ${authorHandle}'s location. Sealed the whole way, so ${handle} couldn't read it.`,
+      headline: `Delivered by ${handle}`,
     };
   }
 
   return {
     kind: 'stranger',
-    headline: "Served by a device you haven't paired with",
-    detail: `Another of ${authorHandle}'s friends served this from their copy. Sealed the whole way, so they couldn't read it.`,
+    headline: "Delivered by a device you haven't paired with",
     peerId: shortEndpoint(peer),
   };
 }

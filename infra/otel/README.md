@@ -120,12 +120,13 @@ bg.refresh         (the OS-scheduled periodic wake; bg.refresh.expired if iOS cu
 │                  `bg.wake` span any more, and no `bg.backfill`.
 └ bg.dispatch      (branch: mounted | headless)
   └ engine.stamp   (call, motion, fix_state_before, fix_state)  ─ native; at the decision, BEFORE the push
-  └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?)
+  └ own_log.visited_batch (batch, accepted, recorded)  ─ native; the earlier positions of a batched delivery (Core Location, or Android at speed), exploration hexes only, never published
+  └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?, fix.accuracy_m, fix.accuracy_bucket)
     └ outbox.enqueue (coalesced / overflow?)
     └ outbox.drain   (published/retained, publish.failed reason)
       └ publish.fix        (sc.seq)
         └ docs.write       (sc.entry_hash, sc.envelope, dropped, sc.drop_reason?, dropped_peers?)  ─ LOCAL replica; live engine broadcasts it
-      └ session.recover    (desynced, primed, restarted, requested, withdrawn, await_prekey, no_key, control_written)  ─ §4.6, once per drain
+      └ session.recover    (desynced, primed, advanced, restarted, requested, withdrawn, await_prekey, no_key, control_written)  ─ §4.6, once per drain
       └ trail.push         (entries_sent, finished, push.budget_ms, push.durable_via)  ─ reconciliation ─►  stash.entry.received (sc.entry_hash)
         ├ trail.push.live       (waiting on the node lock)
         ├ trail.push.open       (doc handle + event subscription)
@@ -178,23 +179,24 @@ between a push and the friend seeing it is normal rather than a fault.
 These exist because their absence was indistinguishable from a phone that was never woken. None of
 them describe a ping; all of them describe why there wasn't one.
 
-| Span                                                   | Says                                                                                                                                                                                        |
-| ------------------------------------------------------ | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `device.health`                                        | the periodic liveness record — OS permissions, task registration, `last_*_age_ms`                                                                                                           |
-| `storage.degraded`                                     | persistence fell back to memory; nothing this device saves survives a restart                                                                                                               |
-| `outbox.load` (`sc.drop_reason=outbox-*`)              | the durable queue was unreadable, so every fix waiting in it is gone                                                                                                                        |
-| `cadence.rearm`                                        | the OS refused a cadence change, so sampling is pinned at an interval nobody chose                                                                                                          |
-| `engine.failed`                                        | `doFlush` / `heartbeat` threw; the engine is in `error` and only the UI knew                                                                                                                |
-| `bg.selfheal` (`sharing-disabled` / `already-running`) | the self-heal ran and had nothing to do — distinct from never running                                                                                                                       |
-| `bg.session` (`precheck-empty`)                        | a headless wake found an empty outbox — distinct from no wake at all                                                                                                                        |
-| `revive.arm` (`outcome`)                               | whether the iOS tripwire is actually armed, rather than only believed to be — `armed` \| `throttled` \| `task-undefined` \| `unavailable` \| `failed`                                       |
-| `device.health` (`sharing.muted`)                      | this phone believes it is sharing and cannot — `foreground-permission` \| `background-permission` \| `location-task-stopped` \| `no-recipients`                                             |
-| `location.runtime` (`location.event`)                  | the native location runtime describing itself, JS or no JS (iOS, and Android's foreground service) — see [below](#is-core-location-delivering-locationruntime)                              |
-| `friend.pull` (`pull.outcome`)                         | a native receive-side pull and what it cost against the OS's background allowance — see [below](#is-the-background-pull-safe-friendpull)                                                    |
-| `app.init.timeout` (`trigger`)                         | an init attempt outlived the 30 s watchdog — `watchdog` (its timer) or `foreground` (judged by the clock on resume, since a backgrounded Android app's timers do not run). Once per attempt |
-| `app.init.step` (`init.step`, `outcome`)               | a post-ready step (`profiles` / `stash-grant` / `pairing-poll`): `ok` \| `error` \| `overrun` (still running at 20 s, sent while it runs) \| `late` \| `abandoned` (shutdown)               |
-| `pairing.poll.stalled` (`gen`)                         | one pairing poll ran past 20 s and was released so it no longer blocks pairing; the native call it was waiting on never answered                                                            |
-| `pairing.poll.late` (`gen`)                            | a stalled poll came back after a newer one; its drained events were handled, its session list was not                                                                                       |
+| Span                                                   | Says                                                                                                                                                                                                                                          |
+| ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `device.health`                                        | the periodic liveness record — OS permissions, task registration, `last_*_age_ms`                                                                                                                                                             |
+| `storage.degraded`                                     | persistence fell back to memory; nothing this device saves survives a restart                                                                                                                                                                 |
+| `outbox.load` (`sc.drop_reason=outbox-*`)              | the durable queue was unreadable, so every fix waiting in it is gone                                                                                                                                                                          |
+| `cadence.rearm`                                        | the OS refused a cadence change, so sampling is pinned at an interval nobody chose                                                                                                                                                            |
+| `engine.failed`                                        | `doFlush` / `heartbeat` threw; the engine is in `error` and only the UI knew                                                                                                                                                                  |
+| `bg.selfheal` (`sharing-disabled` / `already-running`) | the self-heal ran and had nothing to do — distinct from never running                                                                                                                                                                         |
+| `bg.session` (`precheck-empty`)                        | a headless wake found an empty outbox — distinct from no wake at all                                                                                                                                                                          |
+| `revive.arm` (`outcome`)                               | whether the iOS tripwire is actually armed, rather than only believed to be — `armed` \| `throttled` \| `task-undefined` \| `unavailable` \| `failed`                                                                                         |
+| `device.health` (`sharing.muted`)                      | this phone believes it is sharing and cannot — `foreground-permission` \| `background-permission` \| `location-task-stopped` \| `no-recipients`                                                                                               |
+| `location.runtime` (`location.event`)                  | the native location runtime describing itself, JS or no JS (iOS, and Android's foreground service) — see [below](#is-core-location-delivering-locationruntime)                                                                                |
+| `friend.pull` (`pull.outcome`)                         | a native receive-side pull and what it cost against the OS's background allowance — see [below](#is-the-background-pull-safe-friendpull)                                                                                                      |
+| `app.init.timeout` (`trigger`)                         | an init attempt outlived the 30 s watchdog — `watchdog` (its timer) or `foreground` (judged by the clock on resume, since a backgrounded Android app's timers do not run). Once per attempt                                                   |
+| `app.catch_up` (`trigger`, `outcome`)                  | how long an open showed friends as updating, waiting for the newest positions (`wait_ms`): `current` \| `timeout` (3 s, what we hold is shown as it is) \| `no-friends` \| `unavailable`; `friends_in` / `self_in` say which half was missing |
+| `app.init.step` (`init.step`, `outcome`)               | a post-ready step (`profiles` / `stash-grant` / `pairing-poll`): `ok` \| `error` \| `overrun` (still running at 20 s, sent while it runs) \| `late` \| `abandoned` (shutdown)                                                                 |
+| `pairing.poll.stalled` (`gen`)                         | one pairing poll ran past 20 s and was released so it no longer blocks pairing; the native call it was waiting on never answered                                                                                                              |
+| `pairing.poll.late` (`gen`)                            | a stalled poll came back after a newer one; its drained events were handled, its session list was not                                                                                                                                         |
 
 ### Spans that say what the phone and its human were doing
 
@@ -364,6 +366,15 @@ with zero `bg.refresh` spans, while a Pixel's interval decayed 15 → 24 → 214
 Standby demoted the WorkManager job. Neither is distinguishable from a healthy phone by any other
 attribute the record carries.
 
+`bg.refresh` is the retired JS refresh. On iOS the refresh is native now (`NativeRefreshTask`) and
+reports each run as `location.runtime{event=refresh}`, with how late it came (`delay_ms`) and how
+it ended; the durable side is `wake.refresh_*` on `device.health`:
+
+```traceql
+{ name = "location.runtime" && span.location.event = "refresh" }
+{ name = "device.health" && span.wake.refresh_overdue_ms > 21600000 }
+```
+
 Pushes that never completed a reconciliation with the stash — the fixes are written locally but
 stranded (`finished=false` means no `SyncFinished` before the deadline: unreachable stash, no
 network, or the wake ended too early):
@@ -436,11 +447,16 @@ on a foreground launch (`syncStashGrants`), so a phone driven by the native runt
 after a stash restart. `reason` says what triggered it: `start` (every node start, app or
 background), `delivery-config` (the stash opt-in changed, or a floored re-grant on the app's
 launch-time write), `import` (one new friend), `untracked` (the upload saw a stash that has
-forgotten us; floored at 10 min), `app` (JS asked). `registered`/`failed` count namespaces.
+forgotten us; floored at 10 min), `batch` (a batch was refused as an unknown namespace: waited for,
+at most 5 s, and the batch sent again), `app` (JS asked). `registered`/`failed` count namespaces.
+A stash restart met by a publish reads `stash.batch{batch.outcome="forgotten"}`, then
+`stash.grant{reason="batch"}`, then `stash.batch{batch.outcome="ok"}`. A `forgotten` with no `ok`
+after it is an envelope that stayed on the phone (2026-12-13: the iroh push raced the grant).
 
 ```traceql
 { name = "stash.grant" && span.failed > 0 }
 { name = "stash.grant" && span.reason = "untracked" }
+{ name = "stash.batch" && span.batch.outcome = "forgotten" }
 ```
 
 A stash restart is visible from the stash's own log (`stash up`), and should be followed within a
@@ -637,16 +653,17 @@ invisible.
 `location.runtime` (`streetcryptid-core`, so it ships from a JS-free process) is that state machine
 reporting itself, from `LocationRuntimeReporter.swift` through `location_runtime.rs`:
 
-| `location.event`                                                           | Fires                                                                                                                                                                                                                                                                                                                          |
-| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `pulse`                                                                    | every 5 min from a background timer while the process runs — NOT from the delivery path                                                                                                                                                                                                                                        |
-| `main_stalled`                                                             | the pulse's main-thread probe went unanswered for 10 s (once per stall)                                                                                                                                                                                                                                                        |
-| `started`                                                                  | `start()` armed the runtime; `location.reason` is the wake reason                                                                                                                                                                                                                                                              |
-| `transition`                                                               | `moving` ⇄ `stopped`; `location.reason` is the stop evidence or the wake reason                                                                                                                                                                                                                                                |
-| `visit` / `fence_exit`                                                     | a `CLVisit` (`arrival` / `departure`) or a stop-anchor exit. A visit's `location.detail` is what it did: `parked`, `pending`, `stale`, `already-parked`, `unparked`, `ignored`                                                                                                                                                 |
-| `paused` / `resumed` / `location_error` / `fence_failed` / `authorization` | the Core Location callbacks that used to reach only `NSLog`                                                                                                                                                                                                                                                                    |
-| `publish_assertion`                                                        | native publish work outlived its background-task assertion: `reason = expired` (iOS ran the expiration handler mid-seal or mid-push) or `stranded` (a later process found assertions an earlier one never ended — killed holding them). `location.detail` has the lane and `held_ms`. Also counted in `wake.publish_*`         |
-| `fence_rearm`                                                              | after a moving-fence crossing no fresh fix redrew the fence in time, so it was drawn from the best position at hand: `reason = deadline` (20 s) or `expired` (iOS ended the background time first). `location.detail` has `radius_m` and `fix_age_ms`. Rare; a steady stream of them is GPS that will not answer while driving |
+| `location.event`                                                           | Fires                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                  |
+| -------------------------------------------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `pulse`                                                                    | every 5 min from a background timer while the process runs — NOT from the delivery path                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `main_stalled`                                                             | the pulse's main-thread probe went unanswered for 10 s (once per stall)                                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `started`                                                                  | `start()` armed the runtime; `location.reason` is the wake reason                                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `transition`                                                               | `moving` ⇄ `stopped`; `location.reason` is the stop evidence or the wake reason                                                                                                                                                                                                                                                                                                                                                                                                                        |
+| `visit` / `fence_exit`                                                     | a `CLVisit` (`arrival` / `departure`) or a stop-anchor exit. A visit's `location.detail` is what it did: `parked`, `pending`, `stale`, `already-parked`, `unparked`, `ignored`                                                                                                                                                                                                                                                                                                                         |
+| `paused` / `resumed` / `location_error` / `fence_failed` / `authorization` | the Core Location callbacks that used to reach only `NSLog`                                                                                                                                                                                                                                                                                                                                                                                                                                            |
+| `publish_assertion`                                                        | native publish work outlived its background-task assertion: `reason = expired` (iOS ran the expiration handler mid-seal or mid-push) or `stranded` (a later process found assertions an earlier one never ended — killed holding them). `location.detail` has the lane and `held_ms`. Also counted in `wake.publish_*`                                                                                                                                                                                 |
+| `fence_rearm`                                                              | after a moving-fence crossing no fresh fix redrew the fence in time, so it was drawn from the best position at hand: `reason = deadline` (20 s) or `expired` (iOS ended the background time first). `location.detail` has `radius_m` and `fix_age_ms`. Rare; a steady stream of them is GPS that will not answer while driving                                                                                                                                                                         |
+| `refresh`                                                                  | one native refresh run (`NativeRefreshTask`, a `BGProcessingTask`), at its end: `reason = completed`, `expired` or `skipped` (`why=unarmed` / `locked`); `location.detail` has `delay_ms` (how late against the `earliestBeginDate` it was submitted with) and `ran_ms`. `reason = submit_failed` with the `BGTaskScheduler` error `code` (1 unavailable, 2 too many pending, 3 not permitted) when iOS refused a request. A run the process did not survive emits nothing; `wake.refresh_*` counts it |
 
 Read a pulse like this:
 
@@ -671,6 +688,19 @@ Read a pulse like this:
   what preceded seventeen hours of silence from `14befa639f` that day. A crossing now holds
   background time until the fence is redrawn, so `crossed` should never be the last word.
 
+**A departure says how far the phone had gone** (2026-12-04). A `transition` into `moving`
+carries the stop it left in `location.detail`: `stop_age_s` (how long the stop stood),
+`stop_via`, and when a position showed the departure, `travelled_m`, `accuracy_m` and `fix_age_s`
+measured against the stop's anchor. A `transition reason=departure_confirmed` adds
+`since_report_s`, how long a coarse departure waited for a precise fix. Read `coarse_departure`
+with them: it means the 100 m stop fence did not fire, and `travelled_m` is how far the phone got
+before something else noticed. A few hundred metres is the fence being slow; kilometres, often
+with `started bg=0` beside it, is a trip nothing saw until the app was opened.
+
+```traceql
+{ name = "location.runtime" && span.location.event = "transition" && span.location.reason = "coarse_departure" } | select(span.location.detail)
+```
+
 **After a reboot, read the `started` event's `location.detail`** (2026-11-18). iOS can relaunch the
 app before the owner's first unlock, when `UserDefaults`, the stores and the telemetry spool are
 all unreadable, so `ProtectedDataGate.swift` holds the launch until the unlock and the locked
@@ -685,6 +715,14 @@ process cannot report anything itself. The first `start()` afterwards does:
   that died before the unlock are counted by the next one.
 - `armed_mismatch=1`: `UserDefaults` said sharing was off while the unprotected marker said on, so
   something overwrote the intent.
+- `launch=` (since 2026-12): what classified the launch. `scene:foreground` is a scene on its way to
+  the screen (someone opened the app, `bg=0`); `scene:background` a connected scene that settled off
+  screen, `no-scene` none within a second, `location` the launch key (all `bg=1`). **v4.16.0 and
+  v4.17.x say `bg=0 launch=scene:unattached` for every launch**, because they judged the scene as it
+  connected and UIKit reports `.unattached` there for a tap and a relaunch alike. Of 44 starts on
+  two iPhones (2026-12-11..15), 38 were off screen and booted React in a pocket at 100-380 MB.
+  `bg=0` with a `process.footprint{memory.trigger=started}` whose `memory.app_state` is
+  `background` is that bug back. A JS-free `started` footprint is tens of MB.
 
 On Android the same event's detail is `trigger=<boot|package-replaced|watchdog|app-or-redeliver>
 boot_age_s=N`, so whether the boot receiver brought a phone back is visible too.
@@ -696,7 +734,11 @@ provider delivers there), and `authorization` (`denied`) when a provider refuses
 moving/stopped machine, so `location.state` is what the stationary ticker would conclude (`moving`
 = a delivery inside the current slot), `desired_accuracy_m` is 0 and the fence fields are always
 false. `location.node_owner = native` means no JS is wired: the app process is gone and the service
-is carrying the phone alone.
+is carrying the phone alone. While moving, a pulse's `location.detail` is `interval_s=N`, the
+sampling interval the phone's speed asked for (`MovingCadence.kt`: 60 walking, 5 in a car, 1 in a
+plane; at most 5 while the app is on screen, where nothing is batched). Below 60, off screen, the
+provider may batch up to a minute of positions, and `location.deliveries`
+counts deliveries, not positions; the rest of each batch is in `own_log.visited_batch`.
 
 It ships because the service now configures the exporter itself. Until then only JS did, so an
 Android process the OS had restarted without React published and pulled in total silence: on
@@ -830,7 +872,8 @@ like this:
 Every outcome is also a durable counter on the next `device.health` (`wake.pull_*`), because the two
 that matter most — `expired` and `stranded` — are exactly the ones that may never ship as spans. A
 mounted app is told after a pull that brought something (`onFriendsPulled`) and re-reads the
-replica, recorded as `trail.refresh.native_pull` with `recovered`.
+replica, recorded as `trail.refresh.native_pull` with `recovered`. A pull the app makes itself says
+when the stash has answered, long before it ends; that read is `trail.refresh.stash`.
 
 ```traceql
 # One phone's pulls.
@@ -844,7 +887,7 @@ replica, recorded as `trail.refresh.native_pull` with `recovered`.
 
 A Pixel 10 was killed by the low-memory killer at 3.5 GB on 2026-10-21, and nothing in the telemetry
 said so. The platform runtime now samples its own process on the five-minute `location.runtime`
-pulse (Android only so far; `process_memory.rs`, `ProcessMemorySampler.kt`). On the map-leak fix
+pulse (Android; iOS reports `process.footprint` instead, below; `process_memory.rs`, `ProcessMemorySampler.kt`). On the map-leak fix
 the Pixel stayed under 1 GB for 36 h, but `memory.native_heap_bytes` still climbed ~5 MB/h in the
 background. The fields below exist to say whose that growth is:
 
@@ -923,6 +966,124 @@ whole life, to the ledger and `RelayTap` too.
 ```traceql
 # One phone's memory over time.
 { name = "process.memory" && resource.service.instance.id = "cd736d206b" } | select(span.memory.uptime_ms, span.memory.native_heap_bytes, span.memory.rust_live_bytes, span.memory.open_span_events, span.memory.heaviest_open_span, span.memory.graphics_bytes)
+```
+
+### iOS: `process.footprint`
+
+iOS kills a backgrounded app by its **footprint** (`phys_footprint`) against a limit it lowers off
+screen, and until 2026-12 nothing on an iPhone reported either. MetricKit only says, a day late, how
+often it happened: 84f86b144a was killed in the background for memory pressure 7-11 times a day
+from 2026-11-25 to 12-01 (`metric.bg_exit_memory_pressure`, peak 1.1-1.5 GB). On 2026-11-30 one of
+those kills, never followed by a relaunch, left her parked dot at a place she had left for a day.
+`process.memory` is at tracing's 32-field limit, so iOS reports on a span of its own
+(`ProcessFootprintSampler.swift`, `record_process_footprint`):
+
+| `memory.trigger`     | When                                                                 |
+| -------------------- | -------------------------------------------------------------------- |
+| `pulse`              | the five-minute `location.runtime` pulse, while sharing runs         |
+| `started`            | the location runtime starting                                        |
+| `background`         | the app going off screen                                             |
+| `background_settled` | 15 s later, still off screen: what going off screen gave back        |
+| `foreground`         | coming back                                                          |
+| `memory_warning`     | `didReceiveMemoryWarning`, the last word a process killed for memory |
+
+`memory.footprint_bytes` is the number jetsam uses; `memory.available_bytes`
+(`os_proc_available_memory`) is how far it is from the limit, and `memory.limit_bytes` is their
+sum. `memory.rust_live_bytes` is Rust's share of the footprint, `memory.app_state` UIKit's last
+word, `memory.footprint_peak_bytes` the process's high-water mark. Read `background` against
+`background_settled` to see what the app keeps once it is in a pocket, and a `memory_warning` with
+no later span from that `sc.run_id` as the kill.
+
+```traceql
+# One iPhone's footprint, and how close it ran to the limit.
+{ name = "process.footprint" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.available_bytes, span.memory.rust_live_bytes)
+```
+
+**What the footprint is made of.** On 2026-12-03 e19f0a9735 (iPhone 14 Pro, 4.13.0) went from 13 MB
+to 0.9 GB within a minute of the map mounting, climbed to 1.14 GB off screen and was ended at
+02:31, with Rust at 8 MB and `map.memory`'s caches plus the JS heap at ~160 MB. Nothing named the
+rest. Each sample now breaks the footprint down:
+
+| attribute                            | source                                                      | holds                                                          |
+| ------------------------------------ | ----------------------------------------------------------- | -------------------------------------------------------------- |
+| `memory.internal_bytes`              | `task_vm_info.internal`                                     | dirty anonymous memory: malloc, the Hermes heap, stacks        |
+| `memory.compressed_bytes`            | `task_vm_info.compressed`                                   | pages the compressor holds (still in the footprint)            |
+| `memory.graphics_bytes`              | `ledger_tag_graphics_footprint` (+ compressed)              | IOSurfaces and GPU memory tagged graphics: drawables, surfaces |
+| `memory.purgeable_nonvolatile_bytes` | `ledger_purgeable_nonvolatile` (+ compressed)               | purgeable memory in use; untagged Metal textures land here     |
+| `memory.media_bytes`                 | `ledger_tag_media_footprint` (+ compressed)                 | decoded images and video buffers                               |
+| `memory.malloc_bytes`                | `malloc_zone_statistics(NULL).size_in_use`                  | every malloc zone (Rust, Skia CPU side, RN); not Hermes        |
+| `memory.metal_allocated_bytes`       | `MTLDevice.currentAllocatedSize`, the system default device | Skia's GPU textures and buffers                                |
+| `memory.system_free_bytes`           | `host_statistics64` free + speculative pages                | the WHOLE phone's free memory: how close jetsam is             |
+
+`metal_allocated_bytes` is absent until the app has been active in that process, so a
+background-only launch never creates a Metal device just to report one. Read them against each
+other: `graphics + purgeable_nonvolatile` near `metal_allocated` and near the unexplained part is
+Skia's GPU memory; `malloc` well above `rust_live_bytes` with `graphics` small is native heap (RN,
+Skia's CPU side); `internal` minus `malloc` is mostly the Hermes heap (compare `map.memory`'s
+`hermes.heap_bytes`). A `background_settled` sample whose `graphics` did not fall from `background`
+is GPU memory the map kept off screen.
+
+```traceql
+# Where one iPhone's footprint went, sample by sample.
+{ name = "process.footprint" && resource.service.instance.id = "e19f0a9735" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.graphics_bytes, span.memory.purgeable_nonvolatile_bytes, span.memory.metal_allocated_bytes, span.memory.malloc_bytes, span.memory.internal_bytes, span.memory.compressed_bytes, span.memory.rust_live_bytes)
+```
+
+### Whose memory it is: `map.memory`
+
+Android's `process.memory` on cd736d206b (2026-11-29..12-01) says the footprint is the UI's, not
+Rust's: the native heap levels off at ~470 MB once the map is up with Rust at ~30 MB of it, beside
+~550 MB of graphics, while a process with no app mounted sits near 200 MB. `map.memory`
+(`src/features/map/perf/map-memory-probe.ts`) names the owners, from JS, on both platforms, at the
+same triggers as `process.footprint` (`pulse` here is five minutes while ON SCREEN only; off screen
+nothing ticks but the one settle timer):
+
+| attribute                                                                                  | what                                                              |
+| ------------------------------------------------------------------------------------------ | ----------------------------------------------------------------- |
+| `map.mounted`                                                                              | cache reporters registered (0: no map mounted)                    |
+| `map.tiles.entries` / `.capacity` / `.in_flight`                                           | decoded tiles in the memory LRU (`CachedGeometrySource`)          |
+| `map.tiles.bytes`                                                                          | the buffers behind those tiles' typed arrays, each counted once   |
+| `map.regions.cached` / `.retired` / `.images`                                              | region bitmaps cached, waiting to be released, and distinct alive |
+| `map.regions.bytes`                                                                        | those bitmaps at RGBA (CPU copies; Skia's own caches are extra)   |
+| `hermes.heap_bytes` / `.allocated_bytes` / `.malloc_estimate_bytes` / `.va_bytes` / `.gcs` | the JS heap, from `HermesInternal.getInstrumentedStats`           |
+
+Caches register while mounted (`registerMapMemory`) and are summed per owner. Read
+`map.*.bytes + hermes.heap_bytes` against `process.footprint`'s `footprint_bytes` (iOS) or
+`process.memory`'s native heap and graphics (Android) at the same trigger: what the map accounts for
+is what freeing it on backgrounding would give back, and the rest is Skia's GPU resources, React
+Native and Rust. Only in builds with `EXPO_PUBLIC_DEV_TELEMETRY=1`.
+
+**The map is released off screen** (`src/features/map/perf/map-release.ts`): after 20 s in the
+background, or at once on a memory warning there, the map unmounts and disposes its region bitmaps,
+its tile cache and its Skia surface, and it remounts on the user when the app comes back. It exists
+because on 2026-12-01..03 84f86b144a was killed for memory pressure 7-11 times a day at 0.5-1.1 GB,
+with a memory warning arriving at 514 MB and ~2.8 GB of its own limit to spare: the phone was short,
+and jetsam takes the largest background process first. `map.memory{memory.trigger=map_released}`
+is sampled 5 s after the unmount (`map.mounted = 0`; the Hermes heap only shrinks at its next
+collection), and `process.footprint{memory.trigger=released}` 25 s after leaving the screen says
+what the process gave back. iOS holds the process awake under a background task until then
+(`ProcessFootprintSampler`): a parked iPhone is otherwise suspended within seconds, and a suspended
+process neither runs the release nor receives a memory warning.
+
+**Then Skia's caches are purged** (`release-gpu-memory.ts`, 1.5 s after the release). Until then the
+release gave back only what we owned: on 2026-12-15 84f86b144a's `released` sample was 1,054 MB
+with 577 MB of it Metal, against 581 MB before. Skia keeps freed textures for reuse in one context
+per thread (JS rasterizes, main draws), 256 MB each, and nothing trimmed them.
+`Skia.purgeGpuResources()` is our patch to React Native Skia (iOS only), and logs
+`[RNSkia] purged GPU cache (<js|main> thread): <before> -> <after> MB`. It works if
+`memory.metal_allocated_bytes` on `released` is far below the same trip's `background`.
+The same step collects the UI runtime's heap and then JS's. If `hermes.allocated_bytes` climbs from
+one `background` sample to the next within one `sc.run_id`, unmounted maps are being retained again.
+
+The part `map.memory` cannot see is in `process.footprint`'s breakdown (above). Whether the
+release gave it back:
+
+```traceql
+{ name = "process.footprint" && resource.service.instance.id = "84f86b144a" && span.memory.trigger =~ "background|released" } | select(span.memory.trigger, span.memory.footprint_bytes, span.memory.graphics_bytes, span.memory.metal_allocated_bytes, span.memory.internal_bytes, span.memory.malloc_bytes, span.memory.system_free_bytes)
+```
+
+```traceql
+# The map's caches and the JS heap at each transition, one phone.
+{ name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
 ```
 
 ## Is the network healthy? (`net.health`)
@@ -1071,6 +1232,10 @@ session` line on a read). `await_prekey>0` on the leader means the follower has 
    receiving key and their profile is not in the replica, so our control record cannot be sealed
    to them. A Pixel 9 spent a week (2026-09-22..29) at `dropped == recipients` because recovery
    only ran on the JS publish path the native drain had replaced.
+   `advanced` counts sessions that stepped onto a friend's new ratchet key this pass without a
+   read. It is what keeps a pair inside `T_lapse` while neither app is open: zero on every pass
+   of a phone whose friends are publishing means their envelopes carry no wrap for it (they
+   have dropped it) or are not reaching its replica, and `lapsed` follows within a day.
    `no_sending_chain` that persists is a **stuck follower**: it never received the leader's first
    envelope on its session. After an hour it reports `desynced` and requests a restart; on
    2026-10-02/03 a Pixel sat in exactly that state for a day with nothing calling it broken.
@@ -1144,47 +1309,50 @@ produced the same permanent hole, because the old exporter discarded any batch i
 **2. Liveness is asserted, not inferred.** `device.health` is emitted every periodic refresh and on
 foreground resume. Its value is in the _mismatches_:
 
-| Read                                                                                                | Means                                                                                                                                                                                                                                                                                    |
-| --------------------------------------------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `sharing.enabled=true` + `task.location_running=false`                                              | the OS is not delivering location — the core background failure                                                                                                                                                                                                                          |
-| `perm.background` not `granted`                                                                     | "Always" was refused or revoked; iOS can downgrade it silently                                                                                                                                                                                                                           |
-| `perm.accuracy=reduced`                                                                             | precise location off; every fix will fail the quality gate                                                                                                                                                                                                                               |
-| `task.refresh_status=restricted`                                                                    | Background App Refresh is off — the periodic task will never run                                                                                                                                                                                                                         |
-| `task.refresh_registered=true`, `last_refresh_age_ms` huge or absent                                | the task is registered AND permitted, and the OS is simply not running it                                                                                                                                                                                                                |
-| `storage.backend=memory`                                                                            | outbox, friend pool and sharing intent are lost on every restart                                                                                                                                                                                                                         |
-| `sharing.recipients` >= 1 while `sharing.native_recipients` is 0                                    | the JS pool and the native seal list have diverged. Every publish from the native drain path is sealed for nobody, and every other reading on this record looks healthy. Cost a full day on 2026-09-03                                                                                   |
-| `ratchet.dropped` equal to `sharing.recipients`, `ratchet.dropped_lapsed` > 0                       | every recipient lapsed: publishing to nobody. Should heal within a couple of drains on both phones via `session.recover`; if it does not, check that span. Now read from the native seal, not the JS path                                                                                |
-| `telemetry.queued` large and growing                                                                | the device is fine; it cannot reach **us**                                                                                                                                                                                                                                               |
-| `last_wake_age_ms` much larger than the publish age                                                 | it is being woken and choosing not to publish — read the drop spans                                                                                                                                                                                                                      |
-| `location.state=stopped` + `location.fence_registered=false`                                        | parked with no way out — it will not wake until something else relaunches it                                                                                                                                                                                                             |
-| `location.state=moving` + `location.candidate_pending=true`, `candidate_age_ms` climbing past 180 s | a stop that is not converting: the dwell is being starved of deliveries, so `stopped` — and the fence and coarse clock it installs — is never reached. Cost an iPhone two hours on 2026-09-02                                                                                            |
-| `location.candidate_fence_armed=true` while `anchor_armed=false`                                    | the tripwire under a phone that only _looks_ settled. Speculative and correct; it is what answers a departure too short for SLC                                                                                                                                                          |
-| `location.state=moving` + `location.moving_fence_armed=false`                                       | a moving phone with no fence under it: a background-relaunched process then only wakes on SLC (~500 m) or a visit, which is how a walk on 2026-10-11 produced six positions in fifty minutes. `wake_reason=moving_fence` is the fence doing its job                                      |
-| `location.state=moving` + a large `last_publish_age_ms`                                             | Core Location is delivering and nothing is anchoring — check the gate                                                                                                                                                                                                                    |
-| `last_publish_age_ms` small, `last_push_age_ms` large                                               | publishing into its own replica and reaching nobody — the delivery targets                                                                                                                                                                                                               |
-| `location.wake_reason=periodic` and never anything else                                             | iOS: parked, ticking on the coarse stream. Publishing, and healthy                                                                                                                                                                                                                       |
-| `location.state=stopped` + `location.anchor_distance_m` in the km                                   | parked, and nowhere near the anchor: the stop fence is not firing                                                                                                                                                                                                                        |
-| `location.wake_reason=coarse_departure`                                                             | the fence missed a departure and the parked clock caught it — count these                                                                                                                                                                                                                |
-| `location.stop_via=visit` or `refresh`                                                              | the phone was parked by a `CLVisit` arrival or a `BGProcessing` wake, not the ordinary dwell: its process was relaunched in the background and suspended mid-dwell. Expected, and the share is the measure                                                                               |
-| `location.stop_via=resumed`                                                                         | a `coarse_departure` the first precise fix contradicted: the phone never left, and parked again on the stop's original anchor. Counts the coarse stream's false departures                                                                                                               |
-| `location.departure_unverified=true` lingering                                                      | a coarse departure no precise fix has answered. The stop's fence is still armed and the wire still says `parked`; a phone stuck here is producing nothing better than Wi-Fi/cell fixes                                                                                                   |
-| `location.speculative_stop=true`                                                                    | a background-launched process told the wire `parked` on a fenced stop candidate before the dwell confirmed it. Expected on relaunched iPhones; `location.runtime` `transition reason=speculative_stop` marks each one, `speculative_retracted` each one a re-centre or abandon took back |
-| `location.last_visit_age_ms` absent on a phone that has been out and come home                      | the visit service is not delivering on that device, so a background-relaunched process there can only park on a `refresh` wake                                                                                                                                                           |
-| `location.visit_pending=true` on a phone that is not moving                                         | the OS reported an arrival and no fix has placed it. It is persisted and the stream is unfiltered to fetch that fix, so this should clear within one wake; on 2026-10-06 it was the evening's silence                                                                                    |
-| `location.auth_status` not `always` while `perm.background=granted`                                 | the two disagree; Core Location's own read is the one that governs                                                                                                                                                                                                                       |
-| `wake.bg_launches` climbing while `wake.js_boots` tracks it                                         | background launches are still booting the whole React Native bundle — the deferral is not working                                                                                                                                                                                        |
-| `wake.cpu_ms_max` approaching 48000                                                                 | not "high": that is `MXCPUExceptionDiagnostic`'s threshold, the constant all 41 exceptions in the 2026-09 window reported                                                                                                                                                                |
-| `wake.window_open=true` on a record that is not mid-wake                                            | a previous wake never closed its window — the process was frozen or killed inside it                                                                                                                                                                                                     |
-| `wake.windows_orphaned` > 0                                                                         | that many windows were left open by a process that died inside them and discarded by the next one; their CPU is not in any total. Before v4.8 they were folded in, which is why older `cpu_ms_*` groups can sum past `cpu_ms_total` and `wall_ms_total` can exceed the interval          |
-| `wake.wakes` large with `wake.syncs` at 0                                                           | the phone is being woken and publishing, but never pulling — friends' fixes only arrive on foreground                                                                                                                                                                                    |
-| `wake.pull_expired` or `wake.pull_stranded` > 0                                                     | iOS cut a pull off or froze the process inside one — read `friend.pull`; the counters survive what the spans may not                                                                                                                                                                     |
-| `wake.pull_overruns` > 0                                                                            | a pull came back well past its budget: the process was suspended mid-pull                                                                                                                                                                                                                |
-| `wake.pull_delivered` small against `wake.syncs`                                                    | most pulls bring nothing — the friends are not publishing, or the stash is not reachable                                                                                                                                                                                                 |
-| `wake.pull_no_time` climbing                                                                        | wakes arrive with too little background time left to give a pull a budget                                                                                                                                                                                                                |
-| `wake.publish_expired` or `wake.publish_stranded` > 0                                               | iOS cut a native publish off mid-seal or mid-push (`expired`), or the process died holding its assertion (`stranded`). Whatever was sealed waits in the replica for the next push; read `location.runtime{event=publish_assertion}` for the lane                                         |
-| `wake.publish_push_deferred` climbing                                                               | publishes are sealing with no background time left to push — the wakes are too short for the peers, or a claim and its fix are sharing one wake. Each one asks for a `NativeRefreshTask` wake                                                                                            |
-| `wake.publish_held_ms_max` near 30000                                                               | a publish used the whole ~30 s allowance an assertion buys. `publish_held_ms_total / publish_begun` is the typical hold                                                                                                                                                                  |
-| `bg.refresh.expired` present at all                                                                 | iOS is cutting the periodic refresh short. Invisible before this span existed: a terminated refresh and one that was never scheduled both leave a span that never ends                                                                                                                   |
+| Read                                                                                                | Means                                                                                                                                                                                                                                                                                                                                                    |
+| --------------------------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `sharing.enabled=true` + `task.location_running=false`                                              | the OS is not delivering location — the core background failure                                                                                                                                                                                                                                                                                          |
+| `perm.background` not `granted`                                                                     | "Always" was refused or revoked; iOS can downgrade it silently                                                                                                                                                                                                                                                                                           |
+| `perm.accuracy=reduced`                                                                             | precise location off; every fix will fail the quality gate                                                                                                                                                                                                                                                                                               |
+| `task.refresh_status=restricted`                                                                    | Background App Refresh is off — the periodic task will never run                                                                                                                                                                                                                                                                                         |
+| `task.refresh_registered=true`, `last_refresh_age_ms` huge or absent                                | the task is registered AND permitted, and the OS is simply not running it                                                                                                                                                                                                                                                                                |
+| `storage.backend=memory`                                                                            | outbox, friend pool and sharing intent are lost on every restart                                                                                                                                                                                                                                                                                         |
+| `sharing.recipients` >= 1 while `sharing.native_recipients` is 0                                    | the JS pool and the native seal list have diverged. Every publish from the native drain path is sealed for nobody, and every other reading on this record looks healthy. Cost a full day on 2026-09-03                                                                                                                                                   |
+| `ratchet.dropped` equal to `sharing.recipients`, `ratchet.dropped_lapsed` > 0                       | every recipient lapsed: publishing to nobody. Should heal within a couple of drains on both phones via `session.recover`; if it does not, check that span. Now read from the native seal, not the JS path                                                                                                                                                |
+| `telemetry.queued` large and growing                                                                | the device is fine; it cannot reach **us**                                                                                                                                                                                                                                                                                                               |
+| `last_wake_age_ms` much larger than the publish age                                                 | it is being woken and choosing not to publish — read the drop spans                                                                                                                                                                                                                                                                                      |
+| `location.state=stopped` + `location.fence_registered=false`                                        | parked with no way out — it will not wake until something else relaunches it                                                                                                                                                                                                                                                                             |
+| `location.state=moving` + `location.candidate_pending=true`, `candidate_age_ms` climbing past 180 s | a stop that is not converting: the dwell is being starved of deliveries, so `stopped` — and the fence and coarse clock it installs — is never reached. Cost an iPhone two hours on 2026-09-02                                                                                                                                                            |
+| `location.candidate_fence_armed=true` while `anchor_armed=false`                                    | the tripwire under a phone that only _looks_ settled. Speculative and correct; it is what answers a departure too short for SLC                                                                                                                                                                                                                          |
+| `location.state=moving` + `location.moving_fence_armed=false`                                       | a moving phone with no fence under it: a background-relaunched process then only wakes on SLC (~500 m) or a visit, which is how a walk on 2026-10-11 produced six positions in fifty minutes. `wake_reason=moving_fence` is the fence doing its job                                                                                                      |
+| `location.state=moving` + a large `last_publish_age_ms`                                             | Core Location is delivering and nothing is anchoring — check the gate                                                                                                                                                                                                                                                                                    |
+| `last_publish_age_ms` small, `last_push_age_ms` large                                               | publishing into its own replica and reaching nobody — the delivery targets                                                                                                                                                                                                                                                                               |
+| `location.wake_reason=periodic` and never anything else                                             | iOS: parked, ticking on the coarse stream. Publishing, and healthy                                                                                                                                                                                                                                                                                       |
+| `location.state=stopped` + `location.anchor_distance_m` in the km                                   | parked, and nowhere near the anchor: the stop fence is not firing                                                                                                                                                                                                                                                                                        |
+| `location.wake_reason=coarse_departure`                                                             | the fence missed a departure and the parked clock caught it — count these                                                                                                                                                                                                                                                                                |
+| `location.stop_via=visit` or `refresh`                                                              | the phone was parked by a `CLVisit` arrival or a `BGProcessing` wake, not the ordinary dwell: its process was relaunched in the background and suspended mid-dwell. Expected, and the share is the measure                                                                                                                                               |
+| `location.stop_via=resumed`                                                                         | a `coarse_departure` the first precise fix contradicted: the phone never left, and parked again on the stop's original anchor. Counts the coarse stream's false departures                                                                                                                                                                               |
+| `location.departure_unverified=true` lingering                                                      | a coarse departure no precise fix has answered. The stop's fence is still armed and the wire still says `parked`; a phone stuck here is producing nothing better than Wi-Fi/cell fixes                                                                                                                                                                   |
+| `location.speculative_stop=true`                                                                    | a background-launched process told the wire `parked` on a fenced stop candidate before the dwell confirmed it. Expected on relaunched iPhones; `location.runtime` `transition reason=speculative_stop` marks each one, `speculative_retracted` each one a re-centre or abandon took back                                                                 |
+| `location.last_visit_age_ms` absent on a phone that has been out and come home                      | the visit service is not delivering on that device, so a background-relaunched process there can only park on a `refresh` wake                                                                                                                                                                                                                           |
+| `location.visit_pending=true` on a phone that is not moving                                         | the OS reported an arrival and no fix has placed it. It is persisted and the stream is unfiltered to fetch that fix, so this should clear within one wake; on 2026-10-06 it was the evening's silence                                                                                                                                                    |
+| `location.auth_status` not `always` while `perm.background=granted`                                 | the two disagree; Core Location's own read is the one that governs                                                                                                                                                                                                                                                                                       |
+| `wake.bg_launches` climbing while `wake.js_boots` tracks it                                         | background launches are still booting the whole React Native bundle — the deferral is not working                                                                                                                                                                                                                                                        |
+| `wake.cpu_ms_max` approaching 48000                                                                 | not "high": that is `MXCPUExceptionDiagnostic`'s threshold, the constant all 41 exceptions in the 2026-09 window reported                                                                                                                                                                                                                                |
+| `wake.window_open=true` on a record that is not mid-wake                                            | a previous wake never closed its window — the process was frozen or killed inside it                                                                                                                                                                                                                                                                     |
+| `wake.windows_orphaned` > 0                                                                         | that many windows were left open by a process that died inside them and discarded by the next one; their CPU is not in any total. Before v4.8 they were folded in, which is why older `cpu_ms_*` groups can sum past `cpu_ms_total` and `wall_ms_total` can exceed the interval                                                                          |
+| `wake.wakes` large with `wake.syncs` at 0                                                           | the phone is being woken and publishing, but never pulling — friends' fixes only arrive on foreground                                                                                                                                                                                                                                                    |
+| `wake.pull_expired` or `wake.pull_stranded` > 0                                                     | iOS cut a pull off or froze the process inside one — read `friend.pull`; the counters survive what the spans may not                                                                                                                                                                                                                                     |
+| `wake.pull_overruns` > 0                                                                            | a pull came back well past its budget: the process was suspended mid-pull                                                                                                                                                                                                                                                                                |
+| `wake.pull_delivered` small against `wake.syncs`                                                    | most pulls bring nothing — the friends are not publishing, or the stash is not reachable                                                                                                                                                                                                                                                                 |
+| `wake.pull_no_time` climbing                                                                        | wakes arrive with too little background time left to give a pull a budget                                                                                                                                                                                                                                                                                |
+| `wake.publish_expired` or `wake.publish_stranded` > 0                                               | iOS cut a native publish off mid-seal or mid-push (`expired`), or the process died holding its assertion (`stranded`). Whatever was sealed waits in the replica for the next push; read `location.runtime{event=publish_assertion}` for the lane                                                                                                         |
+| `wake.publish_push_deferred` climbing                                                               | publishes are sealing with no background time left to push — the wakes are too short for the peers, or a claim and its fix are sharing one wake. Each one asks for a `NativeRefreshTask` wake                                                                                                                                                            |
+| `wake.publish_held_ms_max` near 30000                                                               | a publish used the whole ~30 s allowance an assertion buys. `publish_held_ms_total / publish_begun` is the typical hold                                                                                                                                                                                                                                  |
+| `wake.refresh_fired` small against `wake.refresh_submitted`                                         | iOS is accepting refresh requests and not running them. On 2026-12-03 eleven iPhones asking every 15 min got ~60 runs in a week, 44 on the charging field-soak SE. `wake.refresh_overdue_ms` (ours) and `wake.refresh_os_overdue_ms` (from `getPendingTaskRequests`, probed at foreground) climbing past hours is a request iOS holds and will not start |
+| `wake.refresh_submit_failed` > 0                                                                    | `BGTaskScheduler.submit` threw; `wake.refresh_last_submit_error` is the code (1 unavailable, 2 too many pending, 3 not permitted). Each one is also `location.runtime{event=refresh, reason=submit_failed}`                                                                                                                                              |
+| `wake.refresh_fired` above `_completed` + `_expired` + `_skipped`                                   | runs the process did not survive. `wake.refresh_delay_ms_max` is the latest a run came against its earliest date; `wake.refresh_registered=false` means the handler never registered and no run can fire                                                                                                                                                 |
+| `bg.refresh.expired` present at all                                                                 | iOS is cutting the periodic refresh short. Invisible before this span existed: a terminated refresh and one that was never scheduled both leave a span that never ends                                                                                                                                                                                   |
 
 `location.*` comes from the native runtime's `nativeBackgroundState()` (`BackgroundLocationRuntime`
 on iOS). It exists because `task.location_running=true` is true of a parked phone and of a broken

@@ -96,20 +96,24 @@ seconds. **Persistently non-zero means offline delivery is broken.**
 
 ## Environment variables
 
-| Variable                         | Default                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                      |
-| -------------------------------- | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `TRAIL_STASH_SECRET_KEY`         | —                        | **Required.** 64 hex chars (32-byte ed25519 seed) giving the stash a stable dialable identity so its ticket survives restarts. A key, not user data — inject from a secret manager. Generate: `openssl rand -hex 32`.                                                                                                                                                                                                            |
-| `PORT`                           | `8787`                   | Control-API port.                                                                                                                                                                                                                                                                                                                                                                                                                |
-| `TRAIL_STASH_RETENTION_HOURS`    | `48`                     | Backstop for each author's latest fix (clamped 1–336). Superseded fixes are released on the next prune regardless of age; this window only decides how long to keep the final dot from an author who goes silent.                                                                                                                                                                                                                |
-| `TRAIL_STASH_PRUNE_INTERVAL_MIN` | `15`                     | How often the retention sweep runs (clamped 1–1440).                                                                                                                                                                                                                                                                                                                                                                             |
-| `TRAIL_STASH_RELAY_URLS`         | —                        | Comma-separated custom iroh relay URLs. Unset uses the built-in n0 relay map. Use the same URLs as the app's `EXPO_PUBLIC_IROH_RELAY_URLS`.                                                                                                                                                                                                                                                                                      |
-| `TRAIL_STASH_RELAY_TOKEN`        | —                        | Optional bearer token sent to every configured custom relay.                                                                                                                                                                                                                                                                                                                                                                     |
-| `TRAIL_STASH_PSK`                | —                        | Control-API pre-shared key. When set, `/v1/*` requires `Authorization: Bearer <psk>`. Must match the app's `EXPO_PUBLIC_TRAIL_STASH_PSK`. Unset ⇒ gate disabled (warned at startup).                                                                                                                                                                                                                                             |
-| `APNS_BUNDLE_ID` / `APNS_HOST`   | — / `api.push.apple.com` | Enables the APNs push route.                                                                                                                                                                                                                                                                                                                                                                                                     |
-| `FCM_PROJECT_ID`                 | —                        | Enables the FCM push route.                                                                                                                                                                                                                                                                                                                                                                                                      |
-| `APNS_BEARER` / `FCM_BEARER`     | —                        | **Placeholder** static push credentials (`EnvCredentials`) until real APNs-JWT / FCM-OAuth minting lands.                                                                                                                                                                                                                                                                                                                        |
-| `OTEL_EXPORTER_OTLP_ENDPOINT`    | —                        | Developer telemetry (`otel` builds, which the published image is): OTLP/HTTP collector base URL (e.g. `http://otel-collector:4318`; see the streetCryptid repo's `infra/otel/`). Unset ⇒ telemetry fully dormant. Exports traces + logs; log bodies pass the same redaction as console output, but span/log _attributes_ from dependencies do not — point it only at a developer-controlled collector, never a hosted log store. |
-| `OTEL_SERVICE_NAME`              | `trail-stash`            | Telemetry service name.                                                                                                                                                                                                                                                                                                                                                                                                          |
+| Variable                             | Default                  | Description                                                                                                                                                                                                                                                                                                                                                                                                                      |
+| ------------------------------------ | ------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `TRAIL_STASH_SECRET_KEY`             | —                        | **Required** for the stash (a repeater generates one into its data directory). 64 hex chars (32-byte ed25519 seed) giving the stash a stable dialable identity so its ticket survives restarts. A key, not user data — inject from a secret manager. Generate: `openssl rand -hex 32`.                                                                                                                                           |
+| `TRAIL_STASH_DATA_DIR`               | —                        | Unset: the in-memory hosted stash. Set: a **repeater** that keeps its identity (`secret.key`, used when `TRAIL_STASH_SECRET_KEY` is unset), roster and grants in this directory and serves no HTTP. See "Run a repeater in Docker".                                                                                                                                                                                              |
+| `TRAIL_STASH_NAME`                   | —                        | Repeater only: the name the app shows (40 characters at most).                                                                                                                                                                                                                                                                                                                                                                   |
+| `TRAIL_STASH_PEERS`                  | —                        | Repeater only: comma-separated endpoint tickets of sibling repeaters, beyond those its roster names.                                                                                                                                                                                                                                                                                                                             |
+| `TRAIL_STASH_PEER_SYNC_INTERVAL_MIN` | `5`                      | Repeater only: how often it reconciles with siblings.                                                                                                                                                                                                                                                                                                                                                                            |
+| `PORT`                               | `8787`                   | Control-API port.                                                                                                                                                                                                                                                                                                                                                                                                                |
+| `TRAIL_STASH_RETENTION_HOURS`        | `48`                     | Backstop for each author's latest fix (clamped 1–336). Superseded fixes are released on the next prune regardless of age; this window only decides how long to keep the final dot from an author who goes silent.                                                                                                                                                                                                                |
+| `TRAIL_STASH_PRUNE_INTERVAL_MIN`     | `15`                     | How often the retention sweep runs (clamped 1–1440).                                                                                                                                                                                                                                                                                                                                                                             |
+| `TRAIL_STASH_RELAY_URLS`             | —                        | Comma-separated custom iroh relay URLs. Unset uses the built-in n0 relay map. Use the same URLs as the app's `EXPO_PUBLIC_IROH_RELAY_URLS`.                                                                                                                                                                                                                                                                                      |
+| `TRAIL_STASH_RELAY_TOKEN`            | —                        | Optional bearer token sent to every configured custom relay.                                                                                                                                                                                                                                                                                                                                                                     |
+| `TRAIL_STASH_PSK`                    | —                        | Control-API pre-shared key. When set, `/v1/*` requires `Authorization: Bearer <psk>`. Must match the app's `EXPO_PUBLIC_TRAIL_STASH_PSK`. Unset ⇒ gate disabled (warned at startup).                                                                                                                                                                                                                                             |
+| `APNS_BUNDLE_ID` / `APNS_HOST`       | — / `api.push.apple.com` | Enables the APNs push route.                                                                                                                                                                                                                                                                                                                                                                                                     |
+| `FCM_PROJECT_ID`                     | —                        | Enables the FCM push route.                                                                                                                                                                                                                                                                                                                                                                                                      |
+| `APNS_BEARER` / `FCM_BEARER`         | —                        | **Placeholder** static push credentials (`EnvCredentials`) until real APNs-JWT / FCM-OAuth minting lands.                                                                                                                                                                                                                                                                                                                        |
+| `OTEL_EXPORTER_OTLP_ENDPOINT`        | —                        | Developer telemetry (`otel` builds, which the published image is): OTLP/HTTP collector base URL (e.g. `http://otel-collector:4318`; see the streetCryptid repo's `infra/otel/`). Unset ⇒ telemetry fully dormant. Exports traces + logs; log bodies pass the same redaction as console output, but span/log _attributes_ from dependencies do not — point it only at a developer-controlled collector, never a hosted log store. |
+| `OTEL_SERVICE_NAME`                  | `trail-stash`            | Telemetry service name.                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Retention releases **content**, not entry records. The stash holds a _read_ capability, so
 it cannot delete another author's entries — retiring those is the author's job, and their
@@ -159,15 +163,58 @@ cargo run --features live
 
 ### Container image
 
-Published to GHCR by CI (see `.github/workflows/publish.yml`):
+CI publishes one image for linux/amd64 and linux/arm64 as
+`ghcr.io/crypt-o-graphic/streetcryptid-repeater` (`.github/workflows/release-repeater-server.yml`):
+`:latest` and `:sha-<short>` on every server change to main, `:X.Y.Z` and `:X.Y` on a
+`server-v*` release. Every tag is also published as `ghcr.io/crypt-o-graphic/trail-stash`, the
+name the image had before and the one the chart still defaults to.
+
+The same image runs as either product, and `TRAIL_STASH_DATA_DIR` decides which: unset, it is the
+in-memory hosted stash below; set, it is a self-hosted repeater.
+
+#### Run a repeater in Docker
 
 ```bash
-docker pull ghcr.io/<owner>/trail-stash:latest        # or a :sha-xxxx / :X.Y.Z tag
+docker run -d --name streetcryptid-repeater --restart unless-stopped \
+  -e TRAIL_STASH_DATA_DIR=/var/lib/repeater \
+  -e TRAIL_STASH_NAME="Attic Pi" \
+  -v streetcryptid-repeater:/var/lib/repeater \
+  ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest
+docker logs -f streetcryptid-repeater     # the claim code, as a QR and an https link
+```
+
+- **The volume is the repeater.** With no `TRAIL_STASH_SECRET_KEY` it generates its identity into
+  `secret.key` there, beside its roster and grants. Friends' apps hold that identity, so losing
+  the volume means offering friends a new repeater. `/var/lib/repeater` is owned by the image's
+  `nonroot` user (65532), so a named volume needs no `chown`; a bind mount does
+  (`sudo chown 65532:65532 <dir>`).
+- Open the claim link on the owner's phone (or scan the QR). An unclaimed repeater prints a fresh
+  one whenever the last expires. A repeater serves no HTTP, so it needs no published port; iroh
+  dials out over UDP and falls back to relays. `--network host` on a Linux host lets phones on the
+  same network connect directly.
+- `TRAIL_STASH_NAME` is the name the app shows (40 characters at most). `TRAIL_STASH_PEERS` adds
+  sibling repeaters by endpoint ticket (the roster's own are found automatically), and
+  `TRAIL_STASH_PEER_SYNC_INTERVAL_MIN` sets how often it reconciles with them (default 5).
+  Relays and telemetry are the variables in the table above; keep keys in an `--env-file`.
+- **Update:** `docker pull` the image, `docker rm -f streetcryptid-repeater`, and run the same
+  command again. Pin `:X.Y` instead of `:latest` to update only when you choose.
+- **Give it away:** stop it, then run
+  `docker run --rm -e TRAIL_STASH_DATA_DIR=/var/lib/repeater -v streetcryptid-repeater:/var/lib/repeater ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest release`.
+  It forgets its roster and prints a new claim code on the next start; its identity is unchanged.
+
+The user-facing version of this is the Docker tab of <https://streetcrypt.id/repeater>
+(`website/site/repeater/`); change both together. On Kubernetes, the chart's
+`repeater.enabled=true` does the same (`charts/trail-stash/README.md`, "Repeater mode").
+
+#### Run the hosted stash in Docker
+
+```bash
+docker pull ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest   # or a :sha-xxxx / :X.Y.Z tag
 docker run -d --name trail-stash -p 8787:8787 \
   -e TRAIL_STASH_SECRET_KEY="$(openssl rand -hex 32)" \
   -e TRAIL_STASH_PSK="$(openssl rand -hex 32)" \
   -e TRAIL_STASH_RELAY_URLS="https://relay.example.com" \
-  ghcr.io/<owner>/trail-stash:latest
+  ghcr.io/crypt-o-graphic/streetcryptid-repeater:latest
 ```
 
 ### Kubernetes (Helm)
@@ -181,7 +228,7 @@ kubectl -n trail-stash create secret generic trail-stash \
   --from-literal=TRAIL_STASH_SECRET_KEY="$(openssl rand -hex 32)" \
   --from-literal=TRAIL_STASH_PSK="$(openssl rand -hex 32)"
 
-helm install trail-stash oci://ghcr.io/<owner>/charts/trail-stash \
+helm install trail-stash oci://ghcr.io/crypt-o-graphic/charts/trail-stash \
   --namespace trail-stash \
   --set secret.existingSecret=trail-stash \
   --set image.tag=<sha-or-semver>

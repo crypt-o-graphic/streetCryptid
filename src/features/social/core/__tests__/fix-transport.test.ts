@@ -10,7 +10,17 @@ const OWLBEAR = 'bb'.repeat(32);
 const STASH = 'cc'.repeat(32);
 const STRANGER = '3f9c1a' + 'dd'.repeat(29) + 'dd';
 
+const PC = 'ee'.repeat(32);
+const MY_BOX = 'ff'.repeat(32);
+const THEIR_BOX = '12'.repeat(32);
+const STRANGER_OWNER = '7a2b9c' + '00'.repeat(29);
+
 const pool = new Map([[OWLBEAR, '@owlbear']]);
+const repeaters = new Map([
+  [PC, { owner: OWLBEAR, mine: false }],
+  [MY_BOX, { owner: 'ab'.repeat(32), mine: true }],
+  [THEIR_BOX, { owner: STRANGER_OWNER, mine: false }],
+]);
 
 function describe_(overrides: Partial<Parameters<typeof describeDelivery>[0]> = {}) {
   return describeDelivery({
@@ -19,6 +29,7 @@ function describe_(overrides: Partial<Parameters<typeof describeDelivery>[0]> = 
     authorHandle: '@maya',
     friendHandles: pool,
     stashEndpointId: STASH,
+    repeaters,
     ...overrides,
   });
 }
@@ -27,8 +38,7 @@ describe('describeDelivery', () => {
   it('names a mutual who served the fix', () => {
     const result = describe_();
     expect(result.kind).toBe('friend');
-    expect(result.headline).toBe('Served by @owlbear');
-    expect(result.detail).toContain("copy of @maya's location");
+    expect(result.headline).toBe('Delivered by @owlbear');
     // No id for someone we can name — the handle is the identity that matters.
     expect(result.peerId).toBeUndefined();
   });
@@ -42,7 +52,7 @@ describe('describeDelivery', () => {
   it('recognises the stash rather than calling it a stranger', () => {
     const result = describe_({ viaPeer: STASH });
     expect(result.kind).toBe('stash');
-    expect(result.headline).toBe('Served by the official hosted repeater');
+    expect(result.headline).toBe('Delivered by the official hosted repeater');
   });
 
   /**
@@ -52,9 +62,31 @@ describe('describeDelivery', () => {
   it('shows an unpaired server as a short id and no name', () => {
     const result = describe_({ viaPeer: STRANGER });
     expect(result.kind).toBe('stranger');
-    expect(result.headline).toBe("Served by a device you haven't paired with");
+    expect(result.headline).toBe("Delivered by a device you haven't paired with");
     expect(result.peerId).toBe('3f9c1a…');
-    expect(result.detail).not.toContain('@owlbear');
+  });
+
+  it("names a friend's repeater by its owner instead of calling it unpaired", () => {
+    const result = describe_({ viaPeer: PC });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe("Delivered by @owlbear's repeater");
+    expect(result.peerId).toBeUndefined();
+  });
+
+  it('recognises our own repeater', () => {
+    const result = describe_({ viaPeer: MY_BOX.toUpperCase() });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe('Delivered by your repeater');
+  });
+
+  it("gives a stranger's repeater its owner's short id, never a name", () => {
+    const result = describe_({ viaPeer: THEIR_BOX });
+    expect(result.kind).toBe('repeater');
+    expect(result.headline).toBe("Delivered by 7a2b9c…'s repeater");
+  });
+
+  it('falls back to an unpaired device when the roster book is not read yet', () => {
+    expect(describe_({ viaPeer: PC, repeaters: undefined }).kind).toBe('stranger');
   });
 
   it('never invents a delivery when no peer was recorded', () => {
@@ -62,8 +94,7 @@ describe('describeDelivery', () => {
     // rather than falling back to the friendlier-sounding "straight from her phone".
     const result = describe_({ viaPeer: undefined });
     expect(result.kind).toBe('unknown');
-    expect(result.headline).toBe('Server not recorded');
-    expect(result.detail).toContain("this phone's own copy");
+    expect(result.headline).toBe('Delivery not recorded');
     expect(result.peerId).toBeUndefined();
   });
 

@@ -1,6 +1,6 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
-import type { DeliveryMode } from '@/features/social/core/delivery-mode';
+import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 import SettingsScreen from '../settings-screen';
 import { SettingsMenuRow } from '../../components/settings-menu-row';
 
@@ -22,11 +22,15 @@ jest.mock('expo-router', () => ({
 const snapshot: {
   friends: { id: string }[];
   transports: { relay: boolean; ip: boolean; ble: boolean };
-  delivery: { mode: DeliveryMode; effectiveMode: DeliveryMode };
+  officialRepeater: {
+    use: OfficialRepeaterUse;
+    effectiveUse: OfficialRepeaterUse;
+    configured: boolean;
+  };
 } = {
   friends: [],
   transports: { relay: true, ip: true, ble: true },
-  delivery: { mode: 'stash', effectiveMode: 'stash' },
+  officialRepeater: { use: 'off', effectiveUse: 'off', configured: false },
 };
 
 jest.mock('@/features/social/hooks/use-location-sharing', () => ({
@@ -69,7 +73,6 @@ describe('SettingsScreen', () => {
     // The order is the menu's argument: everything above the line changes what your
     // friends receive, everything below it changes nothing outside this install.
     expect(rows().map((row) => row.href)).toEqual([
-      '/settings/delivery',
       '/settings/pairing',
       '/settings/repeaters',
       '/settings/appearance',
@@ -82,7 +85,6 @@ describe('SettingsScreen', () => {
     const byHref = new Map(rows().map((row) => [row.href, row.value]));
 
     expect(byHref.has('/settings/transports')).toBe(false);
-    expect(byHref.get('/settings/delivery')).toBe('Official hosted repeater');
     expect(byHref.get('/settings/appearance')).toBe('Seattle · Light');
     // Transports moved behind Advanced, so Advanced is where their state has to surface:
     // a row that reports nothing is what made this menu look unfinished.
@@ -142,19 +144,30 @@ describe('SettingsScreen', () => {
     repeaters.sections = { mine: null, carryingMe: [], throughFriends: [], others: [] };
   });
 
-  it('names the route that is actually in use, not the one that was asked for', () => {
-    // A build with no stash deployed uses mutual friends whatever the stored preference says,
-    // and the menu is a summary of what is happening.
-    snapshot.delivery = { mode: 'stash', effectiveMode: 'mutual' };
-    expect(rows().find((row) => row.href === '/settings/delivery')?.value).toBe('Friends only');
+  it('counts the official repeater as a carrier only while it actually carries', () => {
+    // A build with no official repeater uses none whatever the stored preference says, and the
+    // menu is a summary of what is happening; reading friends from it carries nobody.
+    snapshot.officialRepeater = { use: 'carry', effectiveUse: 'carry', configured: true };
+    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe('carried by 1');
 
     act(() => renderer.unmount());
-    snapshot.delivery = { mode: 'stash', effectiveMode: 'stash' };
-    expect(rows().find((row) => row.href === '/settings/delivery')?.value).toBe(
-      'Official hosted repeater'
-    );
+    snapshot.officialRepeater = { use: 'read', effectiveUse: 'read', configured: true };
+    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe('None');
 
-    snapshot.delivery = { mode: 'stash', effectiveMode: 'stash' };
+    act(() => renderer.unmount());
+    snapshot.officialRepeater = { use: 'carry', effectiveUse: 'off', configured: false };
+    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe('None');
+
+    snapshot.officialRepeater = { use: 'off', effectiveUse: 'off', configured: false };
+  });
+
+  it('keeps Repeaters in a build without rosters when it has the official one', () => {
+    repeaters.status = 'unsupported';
+    snapshot.officialRepeater = { use: 'read', effectiveUse: 'read', configured: true };
+    expect(rows().some((row) => row.href === '/settings/repeaters')).toBe(true);
+
+    repeaters.status = 'ready';
+    snapshot.officialRepeater = { use: 'off', effectiveUse: 'off', configured: false };
   });
 
   it('keeps menu entries free of subtitles', () => {

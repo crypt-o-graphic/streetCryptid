@@ -240,19 +240,6 @@ async function onboard(page: Page, handle: string): Promise<void> {
     await sleep(900);
   }
 
-  // The delivery choice, last step of the account onboarding. It keeps its
-  // default; this only gets past it.
-  const atDelivery = await waitFor(
-    page,
-    `!!document.querySelector('[data-testid="delivery-onboarding"]')`,
-    20_000
-  );
-  if (atDelivery) {
-    await sleep(1200);
-    await clickText(page, 'Continue');
-    await sleep(900);
-  }
-
   // The background-location disclosure gate stands between onboarding and the
   // map on every platform (Play requires it); accept it explicitly.
   const atDisclosure = await waitFor(
@@ -348,17 +335,16 @@ const SCENES: readonly Scene[] = [
     },
   },
   {
-    id: 'delivery',
+    id: 'repeaters',
     headline: 'You decide how\nit travels.',
-    kicker: 'Direct · via friends · via a repeater',
+    kicker: 'Direct · your own repeater · ours',
     settleMs: 1800,
     async prepare(page) {
       await mustClick(page, 'Settings');
       await sleep(1600);
-      // One level in, to the screen the headline is actually about. The settings
-      // menu itself is a list of rows ending in DEBUG — honest, since that
-      // section does ship, but not what this plate is claiming.
-      await mustClick(page, 'Delivery');
+      // One level in, to the screen the headline is actually about: Repeaters,
+      // where the official one's carry and read switches live beside your own.
+      await mustClick(page, 'Repeaters');
       await sleep(1400);
     },
     async reset(page) {

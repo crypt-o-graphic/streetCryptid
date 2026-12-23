@@ -18,8 +18,8 @@ const path = require('path');
  *
  * The iOS 27 SDK requires the UIKit scene life cycle, and SDK 58's template moved the window and
  * `startReactNative` out of `AppDelegate.didFinishLaunchingWithOptions` and into
- * `ExpoAppSceneDelegate.scene(_:willConnectTo:options:)`. A background launch can still connect a
- * scene — in the `.background` activation state — so the gate moved with it: this plugin replaces
+ * `ExpoAppSceneDelegate.scene(_:willConnectTo:options:)`. A background launch still connects a
+ * scene — `.unattached`, exactly like an opened one — so the gate moved with it: this plugin replaces
  * the template's empty `SceneDelegate` with one that holds the connection back and replays it into
  * `super` only when the scene comes to the foreground — someone opened the app. Replaying the
  * ORIGINAL connection options is what keeps a link that cold-started the app working:
@@ -29,7 +29,7 @@ const path = require('path');
  *
  * Everything else is native. A URL or a user activity (a deep link, a universal link, Handoff) is
  * NOT a reason on its own: tapping one foregrounds the app, and UIKit's order between that and the
- * delivery is not something to bet on. So one delivered to a scene that is still `.background`
+ * delivery is not something to bet on. So one delivered to a scene that is not on screen yet
  * while React is held back is queued and replayed after React starts on the way to the foreground,
  * and one delivered to a foreground scene simply starts it. The only way React comes up on a
  * background scene is the published decision saying so — DEBUG, or the `sc.bg.defer_rn_disabled`
@@ -69,6 +69,13 @@ const TEMPLATE_BODY = `class SceneDelegate: ExpoAppSceneDelegate {
  */
 const SCENE_WILL_CONNECT = 'IrohLocationSceneWillConnect';
 
+/**
+ * Posted (synchronously) when a scene is on its way to the screen, BEFORE React is started for it:
+ * the only evidence UIKit gives that a person opened the app. A connecting scene reads `.unattached`
+ * either way (iOS 27.2). Must match `IrohLaunchClassifier.sceneWillShow`.
+ */
+const SCENE_WILL_SHOW = 'IrohLocationSceneWillShow';
+
 const REPLACEMENT_BODY = `class SceneDelegate: ExpoAppSceneDelegate {
   // MARK: - Deferred React Native start (see plugins/withDeferredReactNativeStart.js)
 
@@ -84,8 +91,9 @@ const REPLACEMENT_BODY = `class SceneDelegate: ExpoAppSceneDelegate {
     willConnectTo session: UISceneSession,
     options connectionOptions: UIScene.ConnectionOptions
   ) {
-    // Let the bootstrap classify this launch from the scene's own state BEFORE the decision below
-    // reads it. Synchronous: a posted notification runs its observers before \`post\` returns.
+    // Let the bootstrap publish this scene's decision BEFORE it is read below. Synchronous: a
+    // posted notification runs its observers before \`post\` returns. A scene connects before UIKit
+    // says whether it will be shown, so in Release every one is held and started on its way there.
     NotificationCenter.default.post(
       name: Notification.Name("${SCENE_WILL_CONNECT}"), object: scene)
     if Self.shouldStartReactNativeNow() {
@@ -132,7 +140,8 @@ const REPLACEMENT_BODY = `class SceneDelegate: ExpoAppSceneDelegate {
 
   /// Whether a delivery to \`scene\` must wait: React is held back and the scene is not on screen.
   private func holdsDelivery(for scene: UIScene) -> Bool {
-    pendingConnection != nil && scene.activationState == .background
+    pendingConnection != nil && scene.activationState != .foregroundActive
+      && scene.activationState != .foregroundInactive
   }
 
   // The scene coming to the foreground is what starts a deferred React, and it does so BEFORE
@@ -140,11 +149,15 @@ const REPLACEMENT_BODY = `class SceneDelegate: ExpoAppSceneDelegate {
   // assume a live bridge.
 
   override func sceneWillEnterForeground(_ scene: UIScene) {
+    NotificationCenter.default.post(
+      name: Notification.Name("${SCENE_WILL_SHOW}"), object: scene)
     startReactNativeIfNeeded()
     super.sceneWillEnterForeground(scene)
   }
 
   override func sceneDidBecomeActive(_ scene: UIScene) {
+    NotificationCenter.default.post(
+      name: Notification.Name("${SCENE_WILL_SHOW}"), object: scene)
     startReactNativeIfNeeded()
     super.sceneDidBecomeActive(scene)
   }
@@ -235,3 +248,4 @@ module.exports = function withDeferredReactNativeStart(config) {
 module.exports.patchSceneDelegate = patchSceneDelegate;
 module.exports.assertAppDelegateDoesNotStartReact = assertAppDelegateDoesNotStartReact;
 module.exports.SCENE_WILL_CONNECT = SCENE_WILL_CONNECT;
+module.exports.SCENE_WILL_SHOW = SCENE_WILL_SHOW;

@@ -1,4 +1,6 @@
-import { Platform } from 'react-native';
+import { AppState, Platform } from 'react-native';
+
+import { sharedExplorationStore } from '@/features/map/exploration/exploration-store';
 
 import {
   getIrohLocation,
@@ -40,11 +42,13 @@ import {
 } from '@/features/dev/telemetry';
 import { encodeContactCard } from '../core/contact-card';
 import {
-  DEFAULT_DELIVERY_MODE,
-  effectiveDeliveryMode,
-  type DeliveryAvailability,
-  type DeliveryMode,
-} from '../core/delivery-mode';
+  carriesOnOfficialRepeater,
+  DEFAULT_OFFICIAL_REPEATER_USE,
+  effectiveOfficialRepeaterUse,
+  readsFromOfficialRepeater,
+  type OfficialRepeaterAvailability,
+  type OfficialRepeaterUse,
+} from '../core/official-repeater';
 import { decodePairLink, encodePairLink, isPairLink, isPairToken } from '../core/pair-link';
 import {
   deriveLookupId,
@@ -68,10 +72,12 @@ import type {
   RatchetActivity,
   SelfIdentity,
 } from '../core/types';
+import { LIMIT_APPROXIMATE, LIMIT_FOREGROUND_ONLY } from '../core/types';
 import type { DrainOutcome, LocationEngine, NativeDrain } from './background/location-engine';
 import type { BatteryState } from './background/types';
 import {
   ensureBackgroundPermissions,
+  readApproximateOnly,
   readBackgroundAccessGranted,
 } from './background/location-permissions';
 import type { CadenceProvider, CadenceTarget } from './background/cadence-controller';
@@ -98,8 +104,8 @@ import {
   loadIosLocationBenchmarkProfile,
   loadPool,
   loadRatchetActivity,
-  loadDeliveryMode,
-  saveDeliveryMode,
+  loadOfficialRepeaterUse,
+  saveOfficialRepeaterUse,
   loadTransportPreferences,
   savePool,
   saveRatchetActivity,
@@ -323,12 +329,12 @@ export interface PairingSnapshot {
 }
 
 /** An immutable view of the sharing state for the UI. */
-/** The delivery picker's state: the stored choice, what it resolves to, and why. */
-export interface DeliveryStateSnapshot extends DeliveryAvailability {
+/** How this phone uses the official repeater: the stored choice and what it resolves to. */
+export interface OfficialRepeaterSnapshot extends OfficialRepeaterAvailability {
   /** Exactly what the user picked, preserved even when this build cannot honour it. */
-  readonly mode: DeliveryMode;
-  /** What the delivery path will actually do — see `effectiveDeliveryMode`. */
-  readonly effectiveMode: DeliveryMode;
+  readonly use: OfficialRepeaterUse;
+  /** What the app will actually do — see `effectiveOfficialRepeaterUse`. */
+  readonly effectiveUse: OfficialRepeaterUse;
 }
 
 export interface SharingSnapshot {
@@ -353,7 +359,7 @@ export interface SharingSnapshot {
    */
   stash: { available: boolean; optedIn: boolean; endpointId?: string | null };
   /** Which route sealed envelopes take, what was asked for, and what this build can offer. */
-  delivery: DeliveryStateSnapshot;
+  officialRepeater: OfficialRepeaterSnapshot;
   /** Live iroh endpoint addresses and known peer path usage for the diagnostics screen. */
   transportDiagnostics: {
     snapshot: TransportDiagnostics | null;
@@ -410,6 +416,11 @@ export type BackgroundAccess = 'unknown' | 'foreground' | 'full';
 
 type SnapshotListener = (snapshot: SharingSnapshot) => void;
 type LocalFixListener = (fix: LocationFix) => void;
+
+/** Where the native drain's visited hexes go: the exploration store's `recordFixes`. */
+export interface OwnVisitedSink {
+  recordFixes(fixes: Iterable<LocationFix>): Promise<unknown>;
+}
 type TrailChangeListener = () => void;
 type ErrorListener = (message: string) => void;
 interface Removable {
@@ -688,6 +699,7 @@ export class LocationSharingService {
   private readonly snapshotListeners = new Set<SnapshotListener>();
   private readonly localFixListeners = new Set<LocalFixListener>();
   private readonly trailChangeListeners = new Set<TrailChangeListener>();
+  private readonly caughtUpListeners = new Set<(pullStartedAt: number) => void>();
   /** Pending coalesced trail-change fan-out; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private trailChangeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -794,8 +806,8 @@ export class LocationSharingService {
    * uninformative but never wrong.
    */
   private stashEndpointId: string | null = null;
-  /** Per-user opt-in (persisted). Defaults false — the stash is never used unless turned on. */
-  private deliveryMode: DeliveryMode = DEFAULT_DELIVERY_MODE;
+  /** How the official repeater is used (persisted). Unused until loaded. */
+  private officialRepeaterUse: OfficialRepeaterUse = DEFAULT_OFFICIAL_REPEATER_USE;
   /** Persisted native endpoint transports. All paths are enabled by default. */
   private transportPreferences: TransportPreferences = { ...DEFAULT_TRANSPORT_PREFERENCES };
   private pairingActivity = '';
@@ -869,7 +881,8 @@ export class LocationSharingService {
    * all reconciling the same replicas and between them saturating the docs engine that the
    * pairing poll's profile reads have to queue behind.
    */
-  private trailSyncInFlight: Promise<void> | null = null;
+  private trailSyncInFlight: { readonly run: Promise<void>; readonly startedAt: number } | null =
+    null;
   /** Last poll-error message surfaced, so we don't spam listeners with identical errors. */
   private lastPollErrorSig: string | null = null;
   /** JSON signature of the last emitted pairing snapshot, so polling only emits on real change. */
@@ -927,6 +940,8 @@ export class LocationSharingService {
   /** Where the post-ready steps are; every rule is in `core/post-ready-steps.ts`. */
   private postReady: PostReadySteps = INITIAL_POST_READY;
   private latestLocalFix: LocationFix | null = null;
+  /** Where {@link takeOwnVisited} delivers; the shared exploration store unless a test injects one. */
+  private readonly explorationSink: OwnVisitedSink | null;
   private shutdownPromise: Promise<void> | null = null;
   /** Follows the user's telemetry send switch; see {@link configureDevTelemetry}. */
   private telemetryConsentUnsub: (() => void) | null = null;
@@ -936,36 +951,43 @@ export class LocationSharingService {
    *   {@link createPairCode} / {@link pairFromInput}). Defaults to the HTTP client built from
    *   `EXPO_PUBLIC_PAIR_MAILBOX_URL`; tests can inject a fake.
    */
-  constructor(deps: { mailbox?: PairingMailbox; stash?: StashClient } = {}) {
+  constructor(
+    deps: { mailbox?: PairingMailbox; stash?: StashClient; exploration?: OwnVisitedSink } = {}
+  ) {
     this.mailbox = deps.mailbox ?? createDefaultPairingMailbox();
     this.stash = deps.stash ?? createDefaultStashClient();
+    this.explorationSink = deps.exploration ?? null;
+  }
+
+  /** Whether this build has an official repeater (the stash) to use at all. */
+  private officialRepeaterAvailability(): OfficialRepeaterAvailability {
+    return { configured: this.stash.configured };
+  }
+
+  /** What the official repeater is really used for, after an absent one is resolved away. */
+  private effectiveOfficialRepeaterUse(): OfficialRepeaterUse {
+    if (this.stashTicket === null) return 'off';
+    return effectiveOfficialRepeaterUse(
+      this.officialRepeaterUse,
+      this.officialRepeaterAvailability()
+    );
   }
 
   /**
-   * What the delivery path is permitted to do right now, as opposed to what was asked for.
-   *
-   * Only the stash can be absent. Peer relay is not a feature this app turns on, it is the
-   * shape of the thing: every publish live-syncs our namespace to every pool member, and every
-   * member bootstraps every other member's topic.
+   * Whether friends are read from the official repeater (the stash). The chokepoint every
+   * read-side decision goes through: the pull list, the grant of friends' namespaces, the native
+   * delivery config's stash entry.
    */
-  private deliveryAvailability(): DeliveryAvailability {
-    return { stashConfigured: this.stash.configured };
-  }
-
-  /** The route sealed envelopes will really take, after unavailable choices are resolved away. */
-  private effectiveDelivery(): DeliveryMode {
-    return effectiveDeliveryMode(this.deliveryMode, this.deliveryAvailability());
+  private stashReadable(): boolean {
+    return readsFromOfficialRepeater(this.effectiveOfficialRepeaterUse());
   }
 
   /**
-   * Whether offline delivery via the stash is both deployed and chosen.
-   *
-   * Still the single chokepoint every stash decision reads — grants, bootstrap sets, the native
-   * delivery config, the push path. Only its definition changed when the boolean opt-in became a
-   * three-way route: "opted in" is now "picked stash, and stash is what we can actually do".
+   * Whether our own trail is carried on it: uploads, pushes and the grant of our own namespaces.
+   * Always implies {@link stashReadable}.
    */
-  private stashEnabled(): boolean {
-    return this.effectiveDelivery() === 'stash' && this.stashTicket !== null;
+  private stashCarrying(): boolean {
+    return carriesOnOfficialRepeater(this.effectiveOfficialRepeaterUse());
   }
 
   /**
@@ -990,17 +1012,17 @@ export class LocationSharingService {
   stashState(): { available: boolean; optedIn: boolean; endpointId: string | null } {
     return {
       available: this.stash.configured,
-      optedIn: this.deliveryMode === 'stash',
+      optedIn: this.stashCarrying(),
       endpointId: this.stashEndpointId,
     };
   }
 
-  /** The delivery picker's whole world: what was chosen, what will happen, and what exists. */
-  deliveryState(): DeliveryStateSnapshot {
-    const availability = this.deliveryAvailability();
+  /** The official repeater's settings: what was chosen, what will happen, and whether it exists. */
+  officialRepeaterState(): OfficialRepeaterSnapshot {
+    const availability = this.officialRepeaterAvailability();
     return {
-      mode: this.deliveryMode,
-      effectiveMode: effectiveDeliveryMode(this.deliveryMode, availability),
+      use: this.officialRepeaterUse,
+      effectiveUse: this.effectiveOfficialRepeaterUse(),
       ...availability,
     };
   }
@@ -1082,21 +1104,18 @@ export class LocationSharingService {
   }
 
   /**
-   * Choose how sealed envelopes leave this phone. Persists the choice; when the choice resolves
-   * to the stash, grants it replication of our own + friends' trail namespaces.
+   * Choose how the official repeater is used (Settings → Repeaters). Persists the choice and
+   * mirrors it into the native delivery config, which grants it what the choice allows.
    *
-   * Switching AWAY matters as much as switching to: the push targets mirrored into the native
-   * store are what the background path reads, so a mode change that did not reach
-   * `pushDeliveryConfig` would leave a headless wake uploading to a stash the user had just
-   * moved off. That is why the mirror is unconditional and not inside the branch.
+   * Stepping DOWN matters as much as stepping up: the push targets mirrored into the native store
+   * are what the background path reads, so a change that did not reach `pushDeliveryConfig` would
+   * leave a headless wake uploading to a repeater the user had just stopped carrying on. That is
+   * why the mirror is unconditional.
    */
-  async setDeliveryMode(mode: DeliveryMode): Promise<void> {
-    this.deliveryMode = mode;
-    await saveDeliveryMode(this.kv, mode);
-    if (this.stashEnabled()) await this.syncStashGrants();
-    // The opt-in is half of what the native drain pushes to, so it has to travel with the choice.
-    // Opting out matters as much as opting in: it is what stops the background path uploading to a
-    // stash the user has just turned off.
+  async setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void> {
+    this.officialRepeaterUse = use;
+    await saveOfficialRepeaterUse(this.kv, use);
+    if (this.stashReadable()) await this.syncStashGrants();
     this.pushDeliveryConfig();
     this.emit();
   }
@@ -1171,7 +1190,7 @@ export class LocationSharingService {
    * publish — unless both phones are syncing live, it lands on the next pull / periodic refresh.
    */
   private async syncStashGrants(): Promise<void> {
-    if (!this.stashEnabled()) return;
+    if (!this.stashReadable()) return;
     // The grant belongs to the node now (`stash.rs`): it runs on every node start, app or
     // background, which this — a foreground launch only — never covered, so a stash restart left a
     // phone driven by the native runtime unregistered indefinitely. The HTTP below is kept only for
@@ -1184,7 +1203,8 @@ export class LocationSharingService {
     const swallow = () => {
       /* best-effort */
     };
-    if (this.docTicketStr) {
+    // Our own namespace only when it carries us; a reading phone grants friends' alone.
+    if (this.docTicketStr && this.stashCarrying()) {
       tasks.push(this.stash.registerNamespace({ readTicket: this.docTicketStr }).catch(swallow));
     }
     const friendTickets = new Set<string>();
@@ -1304,6 +1324,10 @@ export class LocationSharingService {
     // by older persisted diagnostics a few awaits later.
     this.ratchetActivity = await loadRatchetActivity(this.kv);
     this.transportPreferences = await loadTransportPreferences(this.kv);
+    // Before native start, which can stall for a long time: until this lands, Settings → Repeaters
+    // would show (and let someone flip) the default rather than what they chose.
+    this.officialRepeaterUse = await loadOfficialRepeaterUse(this.kv);
+    this.emit();
     await this.markInitPhase('native-start', interactive);
     await this.startNativeBounded(this.mod);
     // After `start`, which is where the native drain path's stores are opened.
@@ -1334,9 +1358,8 @@ export class LocationSharingService {
     // `sharing.recipients=1` from the JS pool the whole time. The two had diverged and only the
     // native one was ever consulted.
     this.pushSharingRecipients();
-    this.deliveryMode = await loadDeliveryMode(this.kv);
-    // Seed the native push targets from the pool and opt-in we have just loaded — after both, for
-    // the same reason, or the stash would be mirrored as off on every launch.
+    // Seed the native push targets from the pool and the official-repeater choice loaded above —
+    // after both, for the same reason, or it would be mirrored as off on every launch.
     this.pushDeliveryConfig();
     // The cadence used to be a setting. Drop the stored choice so nothing can read it back.
     await clearLegacyShareInterval(this.kv).catch(() => undefined);
@@ -2750,6 +2773,7 @@ export class LocationSharingService {
       span.setAttribute('published', outcome.published);
       this.recordLocalFix(fix);
       await this.takeOwnPublished();
+      await this.takeOwnVisited();
       this.notifyTrailChanged();
       const seq = typeof mod.currentSeq === 'function' ? await mod.currentSeq() : 0;
       span.setAttribute('sc.seq', seq);
@@ -2800,11 +2824,13 @@ export class LocationSharingService {
    * exchanging with a friend reveals nothing they were not already holding, and a revoked peer
    * still has no wrap and therefore no key.
    *
-   * The stash goes first when enabled: it is always-on and usually answers immediately.
+   * The stash (the official repeater) goes first whenever it is read from: it is always-on and
+   * usually answers immediately. This is the PULL list; when it only reads, the native drain leaves
+   * it out of the push (`DeliveryConfig::push_tickets`), and a pull withholds our own namespace.
    */
   private durablePeerTickets(): string[] {
     return [
-      ...(this.stashEnabled() && this.stashTicket ? [this.stashTicket] : []),
+      ...(this.stashReadable() && this.stashTicket ? [this.stashTicket] : []),
       ...pool.friendList(this.state).map((friend) => friend.ticket),
     ].filter((ticket): ticket is string => Boolean(ticket));
   }
@@ -2827,17 +2853,20 @@ export class LocationSharingService {
     // scripts/e2e/relay-e2e.sh, which failed for exactly that reason.
     const peerTickets = this.durablePeerTickets();
 
+    let startedAt = Date.now();
     const span = getTelemetry().startSpan('trail.sync.app', {
       parent,
       attributes: {
         since_ts: sinceTs,
-        stash: this.stashEnabled(),
+        stash: this.stashReadable(),
         'sync.peers': peerTickets.length,
       },
     });
     try {
       span.setAttribute('coalesced', this.trailSyncInFlight !== null);
-      await this.reconcileTrailOnce(peerTickets, span);
+      const pass = this.reconcileTrailOnce(peerTickets, span);
+      startedAt = pass.startedAt;
+      await pass.run;
       span.setStatus('ok');
     } catch (err) {
       // Best effort — the durable path may be unavailable (e.g. web without docs) — but when it
@@ -2846,7 +2875,7 @@ export class LocationSharingService {
       span.addEvent('native.sync.failed', { reason });
       getTelemetry().log('warn', `trail sync failed (backfill from stash/peers): ${reason}`, {
         since_ts: sinceTs,
-        stash: this.stashEnabled(),
+        stash: this.stashReadable(),
       });
       span.setStatus('error', reason);
     }
@@ -2856,6 +2885,37 @@ export class LocationSharingService {
     this.lastSyncRecovered = recovered;
     this.notifyTrailChanged();
     this.emit();
+    this.notifyCaughtUp(startedAt);
+  }
+
+  /**
+   * Pull because the app is back on screen after leaving it at `leftAt`.
+   *
+   * Never joins a pass from before that. iOS suspends the process with the pass half done, and one
+   * resumed hours later fails or returns what it had: joining it meant opening the app fetched
+   * nothing. The abandoned pass ends on its own timeouts.
+   */
+  async syncAfterAway(leftAt: number): Promise<void> {
+    if (this.trailSyncInFlight && this.trailSyncInFlight.startedAt <= leftAt) {
+      this.trailSyncInFlight = null;
+    }
+    await this.syncTrail(0);
+  }
+
+  /**
+   * Subscribe to "friends' newest positions are in the local store", with when the pull that
+   * brought them began. Said as soon as the stash has answered for everyone, and again when the
+   * whole pull ends; a binary that cannot say the first still says the second.
+   */
+  onCaughtUp(listener: (pullStartedAt: number) => void): () => void {
+    this.caughtUpListeners.add(listener);
+    return () => {
+      this.caughtUpListeners.delete(listener);
+    };
+  }
+
+  private notifyCaughtUp(pullStartedAt: number): void {
+    this.caughtUpListeners.forEach((listener) => listener(pullStartedAt));
   }
 
   /**
@@ -2865,17 +2925,23 @@ export class LocationSharingService {
    * concurrent caller wants exactly the work already underway. The replica read that follows it in
    * {@link syncTrail} is per-caller (it is keyed by `sinceTs`) and stays outside this.
    */
-  private reconcileTrailOnce(peerTickets: string[], span: Span): Promise<void> {
+  private reconcileTrailOnce(
+    peerTickets: string[],
+    span: Span
+  ): { readonly run: Promise<void>; readonly startedAt: number } {
     if (this.trailSyncInFlight) return this.trailSyncInFlight;
+    const startedAt = Date.now();
     const mod = this.mod;
-    if (!mod) return Promise.resolve();
+    if (!mod) return { run: Promise.resolve(), startedAt };
     const run = mod
       .syncLatest(peerTickets, getTelemetry().enabled ? traceparentFor(span.context) : null)
       .finally(() => {
-        this.trailSyncInFlight = null;
+        // Not if `syncAfterAway` has already replaced this pass with a newer one.
+        if (this.trailSyncInFlight === pass) this.trailSyncInFlight = null;
       });
-    this.trailSyncInFlight = run;
-    return run;
+    const pass = { run, startedAt };
+    this.trailSyncInFlight = pass;
+    return pass;
   }
 
   /**
@@ -2898,6 +2964,7 @@ export class LocationSharingService {
     // give the trail exactly one point for everything the native drain published while no JS was
     // alive to hear about it — and the exploration map is drawn from that trail.
     await this.takeOwnPublished();
+    await this.takeOwnVisited();
     await this.refreshSessionHealth();
     const selfId = this.keys?.endpointId;
     const known = new Set(pool.friendList(this.state).map((f) => f.endpointId));
@@ -2926,6 +2993,8 @@ export class LocationSharingService {
         ...(nf.fix.publishedDeltaS !== undefined
           ? { publishedDeltaS: nf.fix.publishedDeltaS }
           : {}),
+        // What the sender knew was wrong on its side; what a friend card warns about.
+        ...(nf.fix.limits ? { limits: nf.fix.limits } : {}),
       };
       // `sinceTs` is the caller's inclusive lower bound; the watermark is what we have already
       // ingested. Compared on `(ts, seq)` so a republish at the same timestamp is not mistaken for
@@ -3047,7 +3116,33 @@ export class LocationSharingService {
       this.backgroundAccess = next;
       this.emit();
     }
+    void this.pushSharingLimits(next);
     return next;
+  }
+
+  /** What was last handed to the node, so an unchanged read costs nothing. */
+  private pushedSharingLimits: number | null = null;
+
+  /**
+   * Tell the node what is wrong with this phone's sharing, so every envelope it seals says so and
+   * friends' maps can show it instead of "out of contact" (`LocationFix.limits`). The low-battery
+   * bit is the core's own; only the permission bits come from here.
+   *
+   * Best-effort: no node yet, or a binary without the export, simply tries again on the next read.
+   */
+  private async pushSharingLimits(access: BackgroundAccess): Promise<void> {
+    const mod = tryGetIrohLocation();
+    if (typeof mod?.setSharingLimits !== 'function') return;
+    const approximate = await readApproximateOnly();
+    const bits =
+      (access === 'foreground' ? LIMIT_FOREGROUND_ONLY : 0) | (approximate ? LIMIT_APPROXIMATE : 0);
+    if (bits === this.pushedSharingLimits) return;
+    try {
+      await mod.setSharingLimits(bits);
+      this.pushedSharingLimits = bits;
+    } catch {
+      // No node yet. The next foreground (or startBackground) reads again.
+    }
   }
 
   /**
@@ -3735,13 +3830,13 @@ export class LocationSharingService {
     const mod = this.mod;
     if (typeof mod?.setDeliveryConfig !== 'function') return;
     const peerTickets = this.durablePeerTickets();
-    // Gated on the OPT-IN, not on the stash being built into this bundle (`stashConfig` is
-    // build-time env; `stashEnabled()` is the user's answer). Passing a base URL for a user who
-    // switched the stash off would PUT sealed envelopes into a namespace `syncStashGrants` never
-    // registered — and fail on every drain, burying real push failures in the noise.
-    const stash = this.stashEnabled() ? this.stashConfig : null;
+    // Gated on the user's choice, not on the stash being built into this bundle (`stashConfig` is
+    // build-time env). The base URL travels whenever it is read from — the pull batch needs it —
+    // and `receiveOnly` is what keeps the drain from pushing or uploading to it.
+    const stash = this.stashReadable() ? this.stashConfig : null;
+    const receiveOnly = stash !== null && !this.stashCarrying();
     this.deliveryMirror = mod
-      .setDeliveryConfig(peerTickets, stash?.baseUrl ?? null, stash?.psk ?? null)
+      .setDeliveryConfig(peerTickets, stash?.baseUrl ?? null, stash?.psk ?? null, receiveOnly)
       .catch((err: unknown) => {
         getTelemetry().log('warn', 'delivery: could not mirror the push targets to native', {
           reason: err instanceof Error ? err.message : String(err),
@@ -4037,7 +4132,7 @@ export class LocationSharingService {
       // A binary with the native grant has already registered their trail with the stash inside
       // `importDocTicket`; an older one needs the HTTP fallback. No push token — see
       // `syncStashGrants`.
-      if (this.stashEnabled() && typeof mod.grantStash !== 'function') {
+      if (this.stashReadable() && typeof mod.grantStash !== 'function') {
         void this.stash.registerNamespace({ readTicket: card.docTicket }).catch(() => {
           /* best-effort */
         });
@@ -4101,7 +4196,8 @@ export class LocationSharingService {
     if (!this.replicaSub) {
       this.replicaSub =
         mod.addListener?.('onReplicaChanged', (event: OnReplicaChangedEvent) => {
-          this.scheduleReplicaRefresh(event.authors);
+          if (event.authors.length === 0) void this.readStashAnswer();
+          else this.scheduleReplicaRefresh(event.authors);
         }) ?? null;
     }
     try {
@@ -4133,6 +4229,21 @@ export class LocationSharingService {
       this.replicaRefreshTimer = null;
       void this.readReplicaInto('trail.refresh.replica', { 'replica.authors': authors.length });
     }, TRAIL_CHANGE_COALESCE_MS);
+  }
+
+  /**
+   * The stash has answered the pull in flight for every friend: read it in at once and say so. Not
+   * through the coalescing timer, because the roster may be shimmering until this lands (`catch-up.ts`).
+   */
+  private async readStashAnswer(): Promise<void> {
+    if (this.status === 'stopped') return;
+    const startedAt = this.trailSyncInFlight?.startedAt ?? Date.now();
+    if (this.replicaRefreshTimer !== null) {
+      clearTimeout(this.replicaRefreshTimer);
+      this.replicaRefreshTimer = null;
+    }
+    await this.readReplicaInto('trail.refresh.stash', {});
+    this.notifyCaughtUp(startedAt);
   }
 
   /**
@@ -4196,6 +4307,10 @@ export class LocationSharingService {
           // An ack that cannot be delivered only costs the runtime its timeout.
         }
       }
+      // The rest of the batch this capture came from has already lit its hexes in native. Nothing
+      // else collects them until a friend's entry lands or a pull ends, so an open map stood still.
+      // Off screen there is no map to light; `onEnterForeground` collects those.
+      if (AppState.currentState !== 'background') await this.takeOwnVisited();
     }
   }
 
@@ -4375,6 +4490,47 @@ export class LocationSharingService {
   }
 
   /**
+   * Move every exploration hex the native drain saw since the last call into the exploration
+   * store, which lights them on an open map.
+   *
+   * {@link takeOwnPublished} gives one position per five-minute slot, and a res-9 hex is ~350 m
+   * across: on 2026-12-04 a walk with the app closed came back as every other hex, and a train ride
+   * as one in ten. The drain keeps the first ACCEPTED fix in each hex it enters (`own_log.rs`,
+   * "Visited hexes"), published or not. These never enter the own trail: that is keyed on the
+   * `seq` each position went out under, and these went nowhere.
+   *
+   * Best-effort and never throws. The native side forgets on take, so a store that fails here
+   * loses those hexes; the published positions still reach it through the trail backfill.
+   */
+  private async takeOwnVisited(): Promise<number> {
+    const mod = this.mod;
+    if (typeof mod?.takeOwnVisited !== 'function') return 0;
+    let taken: NativeLocationFix[];
+    try {
+      taken = await mod.takeOwnVisited();
+    } catch {
+      return 0;
+    }
+    if (taken.length === 0) return 0;
+    const fixes: LocationFix[] = taken.map((nf) => ({
+      lat: nf.lat,
+      lon: nf.lon,
+      accuracyM: nf.accuracyM,
+      headingDeg: nf.headingDeg,
+      ts: nf.ts,
+    }));
+    try {
+      await (this.explorationSink ?? sharedExplorationStore()).recordFixes(fixes);
+    } catch (err) {
+      getTelemetry().log('warn', 'exploration: could not store visited hexes', {
+        reason: err instanceof Error ? err.message : String(err),
+        count: fixes.length,
+      });
+    }
+    return fixes.length;
+  }
+
+  /**
    * Announce that the retained trail changed, coalescing bursts into a single fan-out.
    * See {@link TRAIL_CHANGE_COALESCE_MS} for why this must never be per-fix.
    */
@@ -4420,7 +4576,7 @@ export class LocationSharingService {
       backgroundAccess: this.backgroundAccess,
       lastSyncRecovered: this.lastSyncRecovered,
       stash: this.stashState(),
-      delivery: this.deliveryState(),
+      officialRepeater: this.officialRepeaterState(),
       transportDiagnostics: {
         snapshot: this.transportDiagnostics,
         updatedAt: this.transportDiagnosticsUpdatedAt,
@@ -4620,6 +4776,9 @@ export class LocationSharingService {
     // finished pairing while we were backgrounded is reconciled now, not in four seconds.
     this.pairingPoll.foreground();
     void this.engine?.flush();
+    // Hexes entered while we were away are already on this phone: light them now, not after the
+    // pull below, which waits on the network.
+    void this.takeOwnVisited();
     void this.syncTrail(0);
     // Re-derive rather than trust what start-up decided. Authorization moves in both
     // directions without us: iOS settles a fresh grant a beat after the request resolves, and

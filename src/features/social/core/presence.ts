@@ -3,6 +3,9 @@ import { formatDistanceValue, type DistanceUnit } from '@/features/settings/core
 import {
   FIX_STATE_NO_FIX,
   FIX_STATE_PARKED,
+  LIMIT_APPROXIMATE,
+  LIMIT_FOREGROUND_ONLY,
+  LIMIT_LOW_BATTERY,
   type FixTransport,
   type Friend,
   type LocationFix,
@@ -304,6 +307,32 @@ export function formatAge(ageMs: number): string {
   return `${days} day${days === 1 ? '' : 's'}`;
 }
 
+/** Something the friend's own phone told us is wrong on its side (`LocationFix.limits`). */
+export type PresenceWarningKind = 'foreground-only' | 'low-battery' | 'approximate';
+
+export interface PresenceWarning {
+  kind: PresenceWarningKind;
+  /** The whole message: beside the triangle on the card, and in place of "out of contact". */
+  label: string;
+}
+
+/**
+ * The most important problem the friend's phone reported in its newest envelope, or `null`.
+ *
+ * Read off the NEWEST fix only: the sender stamps what is true when it seals, so an older envelope's
+ * bits are history. Foreground-only first, because it explains a silence completely; then a low
+ * battery, which explains the silence that follows it; then approximate location, which explains a
+ * dot that is kilometres off but not a silence.
+ */
+export function presenceWarning(presence: FriendPresence): PresenceWarning | null {
+  const bits = presence.fix?.limits ?? 0;
+  if (bits & LIMIT_FOREGROUND_ONLY)
+    return { kind: 'foreground-only', label: 'No location permission' };
+  if (bits & LIMIT_LOW_BATTERY) return { kind: 'low-battery', label: 'Low battery' };
+  if (bits & LIMIT_APPROXIMATE) return { kind: 'approximate', label: 'Approximate location' };
+  return null;
+}
+
 /**
  * The one line the UI shows under a friend, in the terms this model exists to keep apart.
  *
@@ -312,6 +341,12 @@ export function formatAge(ageMs: number): string {
  */
 export function describePresence(presence: FriendPresence): string {
   const { state, positionAgeMs, contactAgeMs } = presence;
+  // A silence the friend's phone explained in advance is not "out of contact": say why instead,
+  // with how long it has been, so the reader knows what to ask them to change.
+  const warning = presenceWarning(presence);
+  if (warning && (state === 'out-of-contact' || state === 'lapsed')) {
+    return `${warning.label} · ${formatAge(contactAgeMs ?? 0)}`;
+  }
   switch (state) {
     case 'unknown':
       return 'Waiting for location';

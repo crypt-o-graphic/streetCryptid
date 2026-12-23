@@ -86,8 +86,8 @@ jobs:
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@8d2750c68a42422c14e847fe6c8ac0403b4cbd6f # v3.12.0
 
-      # The same build the release publishes, never pushed. Reads the release's layer cache and
-      # writes none, so a pull request cannot seed what main ships.
+      # The amd64 half of the build the release publishes, never pushed. Reads the release's layer
+      # cache and writes none, so a pull request cannot seed what main ships.
       - name: Build image
         uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
         with:
@@ -95,4 +95,4 @@ jobs:
           file: repeater/server/Dockerfile
           push: false
           platforms: linux/amd64
-          cache-from: type=gha,scope=trail-stash
+          cache-from: type=gha,scope=repeater-image-amd64

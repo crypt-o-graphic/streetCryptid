@@ -1,10 +1,9 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
-import { DeliveryOptions } from '@/features/settings/components/delivery-options';
 import { InMemoryKV } from '@/features/social/net/background/persistent-kv';
 import {
-  loadDeliveryMode,
-  saveDeliveryMode,
+  loadOfficialRepeaterUse,
+  saveOfficialRepeaterUse,
   saveStashOptIn,
 } from '@/features/social/net/persistence';
 
@@ -18,19 +17,11 @@ jest.mock('expo-router', () => ({ useRouter: () => ({ back: jest.fn() }) }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));
-let mockStashConfigured = true;
-jest.mock('iroh-location', () => ({
-  getStashConfig: () =>
-    mockStashConfigured ? { baseUrl: 'https://stash.example.test', ticket: 'test-ticket' } : null,
-}));
 jest.mock('../../components/cryptid-profile-editor', () => ({
   CryptidProfileEditor: () => null,
 }));
 jest.mock('../../components/onboarding-splash', () => ({
   OnboardingSplash: () => null,
-}));
-jest.mock('@/features/settings/components/delivery-options', () => ({
-  DeliveryOptions: () => null,
 }));
 
 const mockSaveProfile = jest.fn();
@@ -52,7 +43,7 @@ const PROFILE: CryptidProfile = {
   presetId: null,
 };
 
-describe('delivery onboarding', () => {
+describe('account onboarding', () => {
   let renderer: ReactTestRenderer;
   const onSaveStart = jest.fn();
   const onComplete = jest.fn();
@@ -60,7 +51,6 @@ describe('delivery onboarding', () => {
   beforeEach(() => {
     jest.clearAllMocks();
     mockKV = new InMemoryKV();
-    mockStashConfigured = true;
     mockSaveProfile.mockResolvedValue(PROFILE);
   });
   afterEach(() => {
@@ -77,22 +67,18 @@ describe('delivery onboarding', () => {
     act(() => renderer.root.findByType(OnboardingSplash).props.onContinue());
   }
 
-  /** Past the persona step and the privacy intro, which stands between it and delivery. */
-  async function openDelivery() {
+  /** Past the persona step, onto the privacy letter — the last screen. */
+  async function openPrivacy() {
     await act(async () => {
       const editor = renderer.root.findByType(CryptidProfileEditor);
       await editor.props.onSave(PROFILE);
       editor.props.onDone();
     });
-    await act(async () => {
-      renderer.root.findByProps({ testID: 'onboarding-privacy-continue' }).props.onPress();
-    });
-    return renderer.root.findAllByType(DeliveryOptions)[0];
   }
 
   async function finish() {
     await act(async () => {
-      renderer.root.findByProps({ testID: 'onboarding-delivery-continue' }).props.onPress();
+      renderer.root.findByProps({ testID: 'onboarding-privacy-continue' }).props.onPress();
     });
   }
 
@@ -111,148 +97,64 @@ describe('delivery onboarding', () => {
     expect(onSaveStart).not.toHaveBeenCalled();
   });
 
-  it('defaults new users to stash and does not complete after the profile step', async () => {
+  it('shows the privacy letter after the persona and stores nothing until it continues', async () => {
+    const writes = jest.spyOn(mockKV, 'set');
     await render();
-    const delivery = await openDelivery();
-    expect(delivery.props.selected).toBe('stash');
+    await openPrivacy();
+    expect(renderer.root.findByProps({ testID: 'privacy-onboarding' })).toBeTruthy();
+    expect(writes).not.toHaveBeenCalled();
     expect(mockSaveProfile).not.toHaveBeenCalled();
     expect(onComplete).not.toHaveBeenCalled();
   });
 
-  it('writes delivery before the profile completion marker', async () => {
+  it('starts a new install carrying on the official repeater, before the completion marker', async () => {
     mockSaveProfile.mockImplementation(async () => {
-      expect(await loadDeliveryMode(mockKV)).toBe('stash');
+      expect(await loadOfficialRepeaterUse(mockKV)).toBe('carry');
       expect(onSaveStart).toHaveBeenCalledTimes(1);
       return PROFILE;
     });
     await render();
-    await openDelivery();
+    await openPrivacy();
     await finish();
     expect(mockSaveProfile).toHaveBeenCalledWith(PROFILE);
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it.each(['explicit', 'legacy'])('preserves an existing %s mutual choice', async (kind) => {
-    if (kind === 'explicit') await saveDeliveryMode(mockKV, 'mutual');
+  it.each(['explicit', 'legacy'])('keeps an existing %s choice not to use it', async (kind) => {
+    if (kind === 'explicit') await saveOfficialRepeaterUse(mockKV, 'off');
     else await saveStashOptIn(mockKV, false);
     await render();
-    expect((await openDelivery()).props.selected).toBe('mutual');
+    await openPrivacy();
     await finish();
-    expect(await loadDeliveryMode(mockKV)).toBe('mutual');
+    expect(await loadOfficialRepeaterUse(mockKV)).toBe('off');
   });
 
-  it('persists a changed route and keeps the draft when going back', async () => {
+  it('keeps the draft when going back from the letter', async () => {
     await render();
-    const delivery = await openDelivery();
-    act(() => {
-      delivery.props.onSelect('mutual');
-      renderer.root.findByProps({ accessibilityLabel: 'Back to privacy' }).props.onPress();
-    });
+    await openPrivacy();
     act(() => {
       renderer.root.findByProps({ accessibilityLabel: 'Back to profile' }).props.onPress();
     });
-    const editor = renderer.root.findByType(CryptidProfileEditor);
-    expect(editor.props.initialProfile).toEqual(PROFILE);
-    act(() => editor.props.onDone());
-    act(() => {
-      renderer.root.findByProps({ testID: 'onboarding-privacy-continue' }).props.onPress();
-    });
-    expect(renderer.root.findByType(DeliveryOptions).props.selected).toBe('mutual');
-    await finish();
-    expect(await loadDeliveryMode(mockKV)).toBe('mutual');
+    expect(renderer.root.findByType(CryptidProfileEditor).props.initialProfile).toEqual(PROFILE);
   });
 
   it('keeps setup open after a failed profile save and permits retry', async () => {
     mockSaveProfile.mockRejectedValueOnce(new Error('full'));
     await render();
-    await openDelivery();
+    await openPrivacy();
     await finish();
     expect(onComplete).not.toHaveBeenCalled();
-    expect(renderer.root.findByType(DeliveryOptions)).toBeTruthy();
     expect(JSON.stringify(renderer.toJSON())).toContain('Couldn’t finish setup');
     await finish();
     expect(onComplete).toHaveBeenCalledTimes(1);
   });
 
-  it('does not save a profile if delivery persistence fails', async () => {
+  it('does not save a profile if the repeater default cannot be stored', async () => {
     jest.spyOn(mockKV, 'set').mockRejectedValueOnce(new Error('full'));
     await render();
-    await openDelivery();
+    await openPrivacy();
     await finish();
     expect(mockSaveProfile).not.toHaveBeenCalled();
     expect(onComplete).not.toHaveBeenCalled();
-  });
-
-  it('waits for preferences to load and can retry a failed read without overwriting a choice', async () => {
-    await saveDeliveryMode(mockKV, 'mutual');
-    jest.spyOn(mockKV, 'get').mockRejectedValueOnce(new Error('busy'));
-    await render();
-    await openDelivery();
-    expect(renderer.root.findAllByType(DeliveryOptions)).toHaveLength(0);
-    expect(
-      renderer.root.findByProps({ testID: 'onboarding-delivery-continue' }).props.disabled
-    ).toBe(true);
-    await finish();
-    expect(mockSaveProfile).not.toHaveBeenCalled();
-    await act(async () => {
-      renderer.root
-        .findByProps({ accessibilityLabel: 'Retry loading delivery settings' })
-        .props.onPress();
-    });
-    expect(renderer.root.findByType(DeliveryOptions).props.selected).toBe('mutual');
-    expect(
-      renderer.root.findByProps({ testID: 'onboarding-delivery-continue' }).props.disabled
-    ).toBe(false);
-  });
-
-  it('does not show a transient stash selection while a saved choice is hydrating', async () => {
-    let resolveRead!: (value: string) => void;
-    jest.spyOn(mockKV, 'get').mockImplementationOnce(
-      () =>
-        new Promise((resolve) => {
-          resolveRead = resolve;
-        })
-    );
-    await render();
-    await openDelivery();
-    expect(renderer.root.findAllByType(DeliveryOptions)).toHaveLength(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Loading delivery preferences');
-    expect(
-      renderer.root.findByProps({ testID: 'onboarding-delivery-continue' }).props.disabled
-    ).toBe(true);
-    await act(async () => resolveRead('mutual'));
-    expect(renderer.root.findByType(DeliveryOptions).props.selected).toBe('mutual');
-  });
-
-  it('keeps the new default visible when this build has no stash', async () => {
-    mockStashConfigured = false;
-    await render();
-    const delivery = await openDelivery();
-    expect(delivery.props.selected).toBe('stash');
-    expect(delivery.props.availability).toEqual({ stashConfigured: false });
-    await finish();
-    expect(await loadDeliveryMode(mockKV)).toBe('stash');
-  });
-
-  it('reads the privacy intro between the persona and the route, and stores nothing there', async () => {
-    const writes = jest.spyOn(mockKV, 'set');
-    await render();
-    await act(async () => {
-      const editor = renderer.root.findByType(CryptidProfileEditor);
-      await editor.props.onSave(PROFILE);
-      editor.props.onDone();
-    });
-
-    // The intro, not the picker: its last line promises the route choice is the NEXT screen.
-    expect(renderer.root.findByProps({ testID: 'privacy-onboarding' })).toBeTruthy();
-    expect(renderer.root.findAllByType(DeliveryOptions)).toHaveLength(0);
-    expect(writes).not.toHaveBeenCalled();
-    expect(mockSaveProfile).not.toHaveBeenCalled();
-
-    await act(async () => {
-      renderer.root.findByProps({ testID: 'onboarding-privacy-continue' }).props.onPress();
-    });
-    expect(renderer.root.findAllByProps({ testID: 'privacy-onboarding' })).toHaveLength(0);
-    expect(renderer.root.findByType(DeliveryOptions)).toBeTruthy();
   });
 });
