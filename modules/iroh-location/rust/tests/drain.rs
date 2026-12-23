@@ -174,6 +174,9 @@ struct FakeSink {
     recoveries: Mutex<Vec<Vec<String>>>,
     /// What recovery reports: a peer mid-exchange.
     recovering: Mutex<bool>,
+    /// New friends the next recovery pass finds it can finally seal for. Taken by that pass, as
+    /// sealing for them clears the real debt.
+    owed: Mutex<u32>,
     /// The harness's wall clock, which this sink can move. See `stall_ms`.
     wall: Arc<AtomicU64>,
     /// Wall time each send takes — a process suspended mid-send and resumed at the next wake.
@@ -255,6 +258,7 @@ impl PublishSink for FakeSink {
         RecoveryOutcome {
             in_progress: *self.recovering.lock().unwrap(),
             restored: 0,
+            owed_introductions: std::mem::take(&mut *self.owed.lock().unwrap()),
         }
     }
 
@@ -1920,6 +1924,117 @@ async fn an_introduction_is_not_suspended_by_a_critical_battery() {
     let out = h.engine().publish_introduction(base + 1_000).await.unwrap();
     assert!(!out.suspended);
     assert_eq!(out.published, 1);
+}
+
+// ── A new friend who could not be sealed for yet ────────────────────────────────────────────
+//
+// The follower of a pair cannot seal for the leader until it has taken in the leader's first
+// envelope, so its introduction drops the one friend it is for. Recovery takes that envelope in
+// AFTER the seal. On 2026-12-22 it did so 23 ms later, and nothing sealed again for 6 min 44 s.
+
+/// A harness that captured at `base`, with everything it sent forgotten.
+async fn captured_at(base: u64) -> Harness {
+    let h = Harness::new();
+    h.engine()
+        .ingest(fix(base, 20.0), healthy_battery(), INTERVAL, base)
+        .await
+        .unwrap();
+    h.sink.sent.lock().unwrap().clear();
+    *h.sink.flushes.lock().unwrap() = 0;
+    h
+}
+
+#[tokio::test]
+async fn an_introduction_that_recovery_unblocks_is_sealed_again_in_the_same_drain() {
+    let base = INTERVAL * 10;
+    let h = captured_at(base).await;
+    *h.sink.owed.lock().unwrap() = 1;
+
+    let out = h.engine().publish_introduction(base + 1_000).await.unwrap();
+
+    assert_eq!(out.published, 2, "once without them, once with");
+    assert_eq!(out.pending, 0);
+    let sent = h.sink.sent.lock().unwrap().clone();
+    assert_eq!(sent.iter().map(|s| s.1).collect::<Vec<_>>(), [base, base]);
+    assert!(sent[1].0 > sent[0].0, "a seq of its own");
+    assert_eq!(
+        *h.sink.flushes.lock().unwrap(),
+        1,
+        "one push carries both: the radio is woken once"
+    );
+    assert_eq!(
+        h.sink.recoveries.lock().unwrap().len(),
+        2,
+        "one pass for the capture, one for the introduction, none for the second seal"
+    );
+}
+
+#[tokio::test]
+async fn a_wake_with_nothing_due_still_pays_an_owed_introduction_once_and_off_the_grid() {
+    let base = INTERVAL * 10;
+    let h = captured_at(base).await;
+    let slot = h.gate.get().last_published_slot;
+    *h.sink.owed.lock().unwrap() = 1;
+
+    for tick in 1..=3 {
+        h.engine()
+            .heartbeat(Motion::Unknown, healthy_battery(), INTERVAL, base + tick)
+            .await
+            .unwrap();
+    }
+
+    assert_eq!(
+        h.sink.sent.lock().unwrap().len(),
+        1,
+        "paid once, not per wake"
+    );
+    assert_eq!(*h.sink.flushes.lock().unwrap(), 1);
+    assert_eq!(h.gate.get().last_published_slot, slot, "extra, not early");
+}
+
+#[tokio::test]
+async fn an_owed_introduction_is_not_piled_onto_a_failing_send() {
+    let base = INTERVAL * 10;
+    let h = captured_at(base).await;
+    *h.sink.fail_after.lock().unwrap() = Some(0);
+    *h.sink.owed.lock().unwrap() = 1;
+
+    let out = h.engine().publish_introduction(base + 1_000).await.unwrap();
+
+    assert_eq!(out.published, 0);
+    assert_eq!(
+        out.pending, 1,
+        "the queued one covers them when it goes out"
+    );
+}
+
+#[tokio::test]
+async fn a_critical_battery_does_not_wake_up_to_pay_an_introduction() {
+    let base = INTERVAL * 10;
+    let h = captured_at(base).await;
+    *h.sink.owed.lock().unwrap() = 1;
+
+    let out = h
+        .engine()
+        .heartbeat(
+            Motion::Parked,
+            battery_at(0.03, false),
+            INTERVAL,
+            base + INTERVAL,
+        )
+        .await
+        .unwrap();
+
+    assert!(out.suspended);
+    assert!(h.sink.sent.lock().unwrap().is_empty());
+}
+
+#[tokio::test]
+async fn a_phone_that_has_never_captured_owes_nothing_it_could_send() {
+    let h = Harness::new();
+    *h.sink.owed.lock().unwrap() = 1;
+    h.engine().drain(INTERVAL * 10).await.unwrap();
+    assert!(h.sink.sent.lock().unwrap().is_empty());
 }
 
 // ── Sealed for nobody, and recovery ──────────────────────────────────────────────────────────

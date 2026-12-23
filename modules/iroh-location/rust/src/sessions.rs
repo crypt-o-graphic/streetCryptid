@@ -911,6 +911,35 @@ impl SessionManager {
         Ok(false)
     }
 
+    /// Whether `peer` paired with us, can be sealed for now, and never has been.
+    ///
+    /// The follower of a new pair has no sending chain until it takes in the leader's first
+    /// envelope, and both phones introduce themselves at ACKNOWLEDGE. So the follower's
+    /// introduction usually drops the one friend it is for (`no_sending_chain`), and what makes the
+    /// chain moments later is a read or [`keep_alive`](Self::keep_alive), neither of which
+    /// publishes. This is that debt, read off the ratchet itself: nothing to store, nothing to
+    /// expire, and the first envelope sealed for them clears it.
+    ///
+    /// Pairing sessions only, told apart by the origin only [`install_paired`](Self::install_paired)
+    /// stamps: a fixed skew before the session was made, where a restart's is the leader's own
+    /// clock. A restarted session is a friend who has seen us before, and the next scheduled
+    /// envelope is soon enough. A lapsed friend is never owed: the seal would drop them again, and
+    /// the debt would be paid on every drain for good.
+    pub fn owes_introduction(&self, peer: &[u8], now_ms: u64) -> bool {
+        let Ok(_guard) = self.lock() else {
+            return false;
+        };
+        let Ok(Some(record)) = self.store.load_record(peer) else {
+            return false;
+        };
+        record.current.as_ref().is_some_and(|entry| {
+            entry.state.resync_ts() == entry.created_ms.saturating_sub(PAIRING_ORIGIN_SKEW_MS)
+                && entry.pending_boot.is_none()
+                && entry.state.has_never_sent()
+                && !entry.state.is_lapsed(now_ms, self.t_lapse_ms())
+        })
+    }
+
     /// Install `state` as a follower's session in use and persist it. Caller holds `critical`.
     fn adopt(
         &self,

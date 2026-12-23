@@ -494,6 +494,12 @@ const JS_BACKGROUND_TASKS_SUPPORTED = false;
 
 const BUMP_EXPIRY_CHECK_MS = 1000;
 
+/**
+ * How much newer than our last accepted position a reading must be to be worth a second envelope
+ * to a new friend. A moving phone's last capture is seconds old and already went out.
+ */
+const FRESH_INTRODUCTION_MIN_AGE_MS = 30_000;
+
 /** How long shutdown waits for acknowledge-time friend wiring before going ahead without it. */
 const FRIEND_WIRING_TEARDOWN_TIMEOUT_MS = 2000;
 
@@ -933,6 +939,16 @@ export class LocationSharingService {
   private heartbeatTimer: ReturnType<typeof setInterval> | null = null;
   private backgroundSharing = false;
   private backgroundAccess: BackgroundAccess = 'unknown';
+  /** See {@link setCurrentFixReader}. */
+  private readCurrentFix: (() => Promise<LocationFix | null>) | null = null;
+  /** Fresh positions still on their way to a new friend. See {@link introduceWithFreshFix}. */
+  private readonly freshIntroductions = new Set<Promise<void>>();
+  /**
+   * Friends {@link introduceAgain} has already spent its one try on, cleared by pairing again. A
+   * publish writes our own replica and a replica write can cause a read, so without a cap a friend
+   * who somehow stayed unsealable would turn this into a publish loop.
+   */
+  private readonly reintroduced = new Set<string>();
   /** Acknowledge-time friend wiring still in flight. See {@link awaitFriendWiring}. */
   private readonly friendWiring = new Set<Promise<void>>();
   /** Post-ready steps still in flight. See {@link startPostReadyWork}. */
@@ -2060,6 +2076,126 @@ export class LocationSharingService {
     }
   }
 
+  /** Wait for a new friend's fresh position to go out. For tests; shutdown never waits on GPS. */
+  async awaitFreshIntroductions(): Promise<void> {
+    while (this.freshIntroductions.size > 0) {
+      await Promise.allSettled([...this.freshIntroductions]);
+    }
+  }
+
+  /**
+   * How to ask where the phone is right now: bounded, never prompting, `null` when it cannot say.
+   * The mounted app supplies it; a headless service has none and sends no fresh introduction.
+   */
+  setCurrentFixReader(reader: (() => Promise<LocationFix | null>) | null): void {
+    this.readCurrentFix = reader;
+  }
+
+  /**
+   * Follow the introduction with where the phone is NOW.
+   *
+   * The introduction reuses the last accepted position, which on a parked phone can be old: on
+   * 2026-12-22 a new friend's first sight of someone was 65 minutes stale. The app is on screen at
+   * ACKNOWLEDGE, so it can simply ask. Second, not instead: people leave the app within seconds of
+   * tapping, and a GPS read that has not answered by then must not cost them the first dot.
+   *
+   * Nothing keeps the app awake for this. If it goes off screen first the read is dropped, and the
+   * native runtime's next capture carries the position as it always has.
+   */
+  private async introduceWithFreshFix(
+    friend: Friend,
+    reading: Promise<LocationFix | null>
+  ): Promise<void> {
+    const span = getTelemetry().startSpan('pair.fresh_fix', {
+      attributes: { 'sc.peer': friend.endpointId.slice(0, 10) },
+    });
+    const started = Date.now();
+    try {
+      const fix = await reading;
+      span.setAttribute('wait_ms', Date.now() - started);
+      const skip = await this.whyNoFreshIntroduction(friend, fix);
+      if (skip || !fix) {
+        span.setAttribute('outcome', skip ?? 'no-fix');
+      } else {
+        const outcome = await this.publishFixNow(fix);
+        span.setAttributes({
+          outcome: outcome.rejection ?? 'sent',
+          published: outcome.published,
+        });
+      }
+      span.setStatus('ok');
+    } catch (error) {
+      // The last known position already went out, and the next slot carries a newer one.
+      span.recordError(error);
+    } finally {
+      span.end();
+    }
+  }
+
+  private async whyNoFreshIntroduction(
+    friend: Friend,
+    fix: LocationFix | null
+  ): Promise<string | null> {
+    if (!fix) return 'no-fix';
+    // Capturing is what the sharing switch turns off, so a read made for a friend obeys it.
+    if (!(await loadSharingEnabled(this.kv).catch(() => false))) return 'sharing-off';
+    if (!this.isReady()) return 'not-ready';
+    if (!this.isFriendWeShareWith(friend.endpointId)) return 'withdrawn';
+    if (AppState.currentState === 'background') return 'off-screen';
+    const sent = this.latestLocalFix;
+    if (sent && fix.ts - sent.ts < FRESH_INTRODUCTION_MIN_AGE_MS) return 'already-fresh';
+    return null;
+  }
+
+  private isFriendWeShareWith(endpointId: string): boolean {
+    return (
+      this.state.friends[endpointId] !== undefined &&
+      !this.removingFriends.has(endpointId) &&
+      pool.isSharingWith(this.state, endpointId)
+    );
+  }
+
+  /**
+   * Introduce ourselves again to a friend our last envelope could not be sealed for, now that a
+   * read has opened one of theirs.
+   *
+   * The pair's follower (the higher endpoint id) has no sending chain until it takes in the
+   * leader's first envelope. Both phones introduce at ACKNOWLEDGE, so its introduction usually
+   * drops the friend it is for (`no_sending_chain`). The native drain notices and pays this itself
+   * (`RecoveryOutcome::owed_introductions`), which covers an envelope that had already arrived,
+   * every background wake, and a restart. What it cannot see is an envelope arriving while the app
+   * is open and no drain is due: that read is ours, so this is the one case left to us.
+   *
+   * On screen only. Off screen the next native drain pays, inside a budget it already has.
+   */
+  private async introduceAgain(opened: ReadonlySet<string>): Promise<void> {
+    const mod = this.mod;
+    if (opened.size === 0 || AppState.currentState === 'background') return;
+    if (typeof mod?.lastSealReport !== 'function') return;
+    const report = await mod.lastSealReport().catch(() => null);
+    const owed = [...opened].filter(
+      (endpointId) =>
+        !this.reintroduced.has(endpointId) &&
+        report?.droppedPeers?.includes(`${endpointId}:no_sending_chain`) &&
+        this.isFriendWeShareWith(endpointId)
+    );
+    if (owed.length === 0) return;
+    // Before the await, so an overlapping read cannot send it twice.
+    owed.forEach((endpointId) => this.reintroduced.add(endpointId));
+    const span = getTelemetry().startSpan('pair.reintroduce', {
+      attributes: { 'sc.peer': owed[0]!.slice(0, 10), peers: owed.length },
+    });
+    try {
+      await this.publishIntroduction();
+      span.setStatus('ok');
+    } catch (error) {
+      // The next scheduled publish is sealed for them regardless.
+      span.recordError(error);
+    } finally {
+      span.end();
+    }
+  }
+
   private async wireUpNewFriend(friend: Friend): Promise<void> {
     const span = getTelemetry().startSpan('pair.connect_friend', {
       attributes: {
@@ -2068,6 +2204,9 @@ export class LocationSharingService {
       },
     });
     const started = Date.now();
+    this.reintroduced.delete(friend.endpointId);
+    // Asked now, while the app is certainly on screen; used after the introduction has gone out.
+    const reading = this.readCurrentFix?.().catch(() => null) ?? null;
     try {
       for (const [name, step] of [
         ['connect', () => this.connectFriend(friend)],
@@ -2095,6 +2234,13 @@ export class LocationSharingService {
             [`${name}_failed`]: true,
           });
           this.reportError(error);
+        }
+        // Beside the wiring, not a step of it: neither the trail sync nor shutdown waits on GPS.
+        if (name === 'introduction' && reading) {
+          const fresh = this.introduceWithFreshFix(friend, reading).finally(() => {
+            this.freshIntroductions.delete(fresh);
+          });
+          this.freshIntroductions.add(fresh);
         }
       }
       span.setAttribute('total_ms', Date.now() - started);
@@ -2760,21 +2906,12 @@ export class LocationSharingService {
       if (!mod || !this.isReady()) {
         throw new Error('Friend sync is not ready to publish a location.');
       }
-      const battery = await readBatteryForNative();
-      let outcome = await this.nativeDrain().ingest(fix, battery, SHARE_INTERVAL_MS);
+      const outcome = await this.publishFixNow(fix);
       if (outcome.rejection) {
         throw new Error(`The location gate refused this fix: ${outcome.rejection}.`);
       }
-      span.setAttribute('slot_published', outcome.published);
-      if (outcome.published === 0) {
-        const raw = await mod.publishIntroduction();
-        outcome = { ...outcome, published: raw.published, pending: raw.pending };
-      }
+      span.setAttribute('slot_published', outcome.slotPublished);
       span.setAttribute('published', outcome.published);
-      this.recordLocalFix(fix);
-      await this.takeOwnPublished();
-      await this.takeOwnVisited();
-      this.notifyTrailChanged();
       const seq = typeof mod.currentSeq === 'function' ? await mod.currentSeq() : 0;
       span.setAttribute('sc.seq', seq);
       span.setStatus('ok');
@@ -2785,6 +2922,29 @@ export class LocationSharingService {
     } finally {
       span.end();
     }
+  }
+
+  /**
+   * Put one fix through the ordinary native pipeline and make sure it leaves now: into the current
+   * slot when that is still open, otherwise as an off-grid introduction of the position just
+   * accepted. A fix the gate refuses goes nowhere, and the outcome says why.
+   */
+  private async publishFixNow(fix: LocationFix): Promise<DrainOutcome & { slotPublished: number }> {
+    const mod = this.mod;
+    if (!mod) throw new Error('Friend sync is not ready to publish a location.');
+    const battery = await readBatteryForNative();
+    let outcome = await this.nativeDrain().ingest(fix, battery, SHARE_INTERVAL_MS);
+    const slotPublished = outcome.published;
+    if (outcome.rejection) return { ...outcome, slotPublished };
+    if (slotPublished === 0) {
+      const raw = await mod.publishIntroduction();
+      outcome = { ...outcome, published: raw.published, pending: raw.pending };
+    }
+    this.recordLocalFix(fix);
+    await this.takeOwnPublished();
+    await this.takeOwnVisited();
+    this.notifyTrailChanged();
+    return { ...outcome, slotPublished };
   }
 
   /**
@@ -2975,8 +3135,10 @@ export class LocationSharingService {
     const events = await this.mod.readLatest().catch(() => [] as NativeRatchetEvent[]);
 
     let recoveredFriendFixes = 0;
+    const opened = new Set<string>();
     for (const nf of events) {
       if (known.has(nf.author)) {
+        opened.add(nf.author);
         this.recordRatchetActivity(nf.author, nf.kind === 'null' ? 'null' : 'fix', nf.seq);
       }
       if (!nf.fix) continue;
@@ -3065,6 +3227,8 @@ export class LocationSharingService {
       }
       this.replicaWatermarks.set(nf.author, { ts: nf.fix.ts, seq: nf.seq });
     }
+    // Not awaited: a publish can wait on the network, and this read is what paints the map.
+    void this.introduceAgain(opened);
     return recoveredFriendFixes;
   }
 

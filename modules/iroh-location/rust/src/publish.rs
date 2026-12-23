@@ -230,6 +230,10 @@ pub struct RecoveryOutcome {
     pub in_progress: bool,
     /// Sessions restarted this pass.
     pub restored: u32,
+    /// Friends we share with who paired, can be sealed for now, and never have been: their
+    /// introduction went out before their session could send. The drain pays it at once. See
+    /// `SessionManager::owes_introduction`.
+    pub owed_introductions: u32,
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -919,8 +923,6 @@ impl<S: PublishSink> DrainEngine<'_, S> {
     ) -> Result<Drained, PublishError> {
         let recipients = self.recipients.get();
         let watchers = self.recipients.watchers();
-        let mut published = 0u32;
-        let mut reached = 0u32;
         let mut push_deferred = false;
 
         // Read once for the whole drain: every envelope this wake seals is minted under the same
@@ -933,62 +935,9 @@ impl<S: PublishSink> DrainEngine<'_, S> {
                 _ => 0,
             };
 
-        while let Some(mut fix) = self.queue.peek() {
-            // A counter that cannot persist DOES stop us: handing out a seq we failed to record
-            // is the one failure that corrupts rather than delays.
-            let seq = self.seq.next()?;
-            let ts = fix.ts;
-
-            // Stamp the envelope, here and nowhere earlier. `fix.ts` says when the POSITION was
-            // measured and deliberately does not move on a heartbeat; this says when the envelope
-            // was SEALED, which is the only moment we can prove the sending process was alive.
-            // Two clocks, and the gap between them is exactly "parked" — a fresh envelope carrying
-            // an hours-old position. One clock is what made a parked friend and a dead one render
-            // identically.
-            //
-            // And "when" is read now, per envelope, not when the call began: the process may have
-            // been suspended inside the lock wait or the previous envelope's send. See `WallClock`.
-            fix.state = state_stamp;
-            fix.limits = Some(limits).filter(|bits| *bits != 0);
-            fix.published_delta_s = Some(
-                clock
-                    .at(self.clock)
-                    .saturating_sub(ts)
-                    .saturating_div(1000)
-                    .min(u32::MAX as u64) as u32,
-            );
-            let Ok(sealed) = self.sink.publish(seq, fix, recipients.clone()).await else {
-                break;
-            };
-            // Committed whether or not anyone could open it. A fix sealed for nobody is not worth
-            // retrying — the next slot will be sealed under the same sessions — and retaining it
-            // would back the queue up behind a condition only recovery can clear.
-            self.queue.commit()?;
-            published += 1;
-            let mut delivered = sealed.reached_anyone();
-
-            // The watcher lane, on the same cadence and best-effort by design. The fix has already
-            // gone out and been committed; a watch-only edge carries no position, so a failure here
-            // must not retain (and re-publish) a fix that already left. Its own seq, so the two
-            // lanes cannot supersede each other in one last-write-wins slot.
-            if !watchers.is_empty() {
-                let Ok(null_seq) = self.seq.next() else {
-                    // The counter is gone; the next iteration's fix lane will stop on it too.
-                    if delivered {
-                        reached += 1;
-                    }
-                    break;
-                };
-                if let Ok(sealed) = self.sink.publish_null(null_seq, ts, watchers.clone()).await {
-                    // A null envelope a watcher can open is a real delivery: it carries our
-                    // ratchet contribution, which is what keeps their edge from lapsing.
-                    delivered |= sealed.reached_anyone();
-                }
-            }
-            if delivered {
-                reached += 1;
-            }
-        }
+        let (mut published, mut reached) = self
+            .seal_queued(clock, &recipients, &watchers, state_stamp, limits)
+            .await?;
 
         // After the fixes, so a slow recovery pass never delays them — and so a session it
         // restores is used from the next drain rather than half-way through this one. Every
@@ -1000,6 +949,31 @@ impl<S: PublishSink> DrainEngine<'_, S> {
         } else {
             self.sink.recover(peers).await
         };
+
+        // A friend who just paired and could not be sealed for until this pass took in their first
+        // envelope (`RecoveryOutcome::owed_introductions`). Everything above went out without them,
+        // and the next slot may be hours off on a parked phone, so the last known position is
+        // sealed once more. In here, and not as a wake or a timer of its own, so it shares this
+        // drain's lock, its budget and its single push. Off the grid like any introduction.
+        //
+        // Not while something is still queued: the send is failing, and what is queued will be
+        // sealed for them when it recovers.
+        if recovery.owed_introductions > 0 && self.queue.pending() == 0 {
+            let known = self
+                .gate
+                .get()
+                .last_known_fix
+                .as_ref()
+                .map(LocationFix::from);
+            if let Some(known) = known {
+                self.queue.enqueue(known)?;
+                let again = self
+                    .seal_queued(clock, &recipients, &watchers, state_stamp, limits)
+                    .await?;
+                published += again.0;
+                reached += again.1;
+            }
+        }
 
         // One push per drain, not one per envelope: reconciliation moves everything the namespace
         // holds, so pushing per fix would pay a dial per fix to send a superset of the same thing.
@@ -1044,6 +1018,81 @@ impl<S: PublishSink> DrainEngine<'_, S> {
             reached,
             push_deferred,
         })
+    }
+
+    /// Seal everything queued for `recipients`, oldest first, stopping at the first failure.
+    /// Returns `(published, reached)`. The caller holds the run lock.
+    async fn seal_queued(
+        &self,
+        clock: CallClock,
+        recipients: &[String],
+        watchers: &[String],
+        state_stamp: Option<u8>,
+        limits: u8,
+    ) -> Result<(u32, u32), PublishError> {
+        let mut published = 0u32;
+        let mut reached = 0u32;
+        while let Some(mut fix) = self.queue.peek() {
+            // A counter that cannot persist DOES stop us: handing out a seq we failed to record
+            // is the one failure that corrupts rather than delays.
+            let seq = self.seq.next()?;
+            let ts = fix.ts;
+
+            // Stamp the envelope, here and nowhere earlier. `fix.ts` says when the POSITION was
+            // measured and deliberately does not move on a heartbeat; this says when the envelope
+            // was SEALED, which is the only moment we can prove the sending process was alive.
+            // Two clocks, and the gap between them is exactly "parked" — a fresh envelope carrying
+            // an hours-old position. One clock is what made a parked friend and a dead one render
+            // identically.
+            //
+            // And "when" is read now, per envelope, not when the call began: the process may have
+            // been suspended inside the lock wait or the previous envelope's send. See `WallClock`.
+            fix.state = state_stamp;
+            fix.limits = Some(limits).filter(|bits| *bits != 0);
+            fix.published_delta_s = Some(
+                clock
+                    .at(self.clock)
+                    .saturating_sub(ts)
+                    .saturating_div(1000)
+                    .min(u32::MAX as u64) as u32,
+            );
+            let Ok(sealed) = self.sink.publish(seq, fix, recipients.to_vec()).await else {
+                break;
+            };
+            // Committed whether or not anyone could open it. A fix sealed for nobody is not worth
+            // retrying — the next slot will be sealed under the same sessions — and retaining it
+            // would back the queue up behind a condition only recovery can clear.
+            self.queue.commit()?;
+            published += 1;
+            let mut delivered = sealed.reached_anyone();
+
+            // The watcher lane, on the same cadence and best-effort by design. The fix has already
+            // gone out and been committed; a watch-only edge carries no position, so a failure here
+            // must not retain (and re-publish) a fix that already left. Its own seq, so the two
+            // lanes cannot supersede each other in one last-write-wins slot.
+            if !watchers.is_empty() {
+                let Ok(null_seq) = self.seq.next() else {
+                    // The counter is gone; the next iteration's fix lane will stop on it too.
+                    if delivered {
+                        reached += 1;
+                    }
+                    break;
+                };
+                if let Ok(sealed) = self
+                    .sink
+                    .publish_null(null_seq, ts, watchers.to_vec())
+                    .await
+                {
+                    // A null envelope a watcher can open is a real delivery: it carries our
+                    // ratchet contribution, which is what keeps their edge from lapsing.
+                    delivered |= sealed.reached_anyone();
+                }
+            }
+            if delivered {
+                reached += 1;
+            }
+        }
+        Ok((published, reached))
     }
 
     /// Read-modify-write one field of the gate state. The store is last-write-wins and every field

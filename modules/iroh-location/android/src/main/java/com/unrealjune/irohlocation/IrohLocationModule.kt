@@ -817,7 +817,10 @@ class IrohLocationModule : Module() {
     /// platform until the export-parity test found it: every new friend waited for the next slot.
     AsyncFunction("publishIntroduction") Coroutine
       { ->
-        ingestOutcomeToMap(requireNode().publishIntroduction(System.currentTimeMillis().toULong()))
+        ingestOutcomeToMap(
+          // No budget: Android's process is not on a background-task clock.
+          requireNode().publishIntroduction(System.currentTimeMillis().toULong(), null)
+        )
       }
 
     /// Start/stop the native foreground service. The app calls these when the user turns sharing
