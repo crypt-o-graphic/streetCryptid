@@ -1765,6 +1765,152 @@ describe('LocationSharingService — pairing / profile wiring', () => {
       expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
     });
 
+    // The introduction reuses the last accepted position, 65 minutes old on 2026-12-22.
+    describe('following it with where the phone is now', () => {
+      const now = 1_800_000_000_000;
+      const reading = { lat: 47.6, lon: -122.3, accuracyM: 5, headingDeg: 0, ts: now };
+      let sharing: jest.SpyInstance;
+      beforeEach(() => {
+        sharing = jest.spyOn(persistence, 'loadSharingEnabled').mockResolvedValue(true);
+      });
+      afterEach(() => sharing.mockRestore());
+
+      const settle = async (svc: LocationSharingService) => {
+        await svc.awaitFriendWiring();
+        await svc.awaitFreshIntroductions();
+      };
+      const outcome = () => poolSpans('pair.fresh_fix')[0]?.details;
+
+      it('asks once the friend is acknowledged, and publishes the answer', async () => {
+        const { svc } = await pairAndWatch();
+        const read = jest.fn(async () => reading);
+        svc.setCurrentFixReader(read);
+        expect(read).not.toHaveBeenCalled();
+
+        await svc.acknowledgeDiscoveredFriend();
+        await settle(svc);
+        expect(read).toHaveBeenCalledTimes(1);
+        expect(mockHolder.mod.calls.ingestFix).toBe(1);
+        // The open slot carried it, so the one introduction is still the only one.
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
+        expect(outcome()).toMatchObject({
+          attributes: expect.objectContaining({ outcome: 'sent', published: 1 }),
+        });
+      });
+
+      it('sends it off the grid when the slot is already filled', async () => {
+        const { svc } = await pairAndWatch();
+        svc.setCurrentFixReader(async () => reading);
+        const ingest = mockHolder.mod.ingestFix.bind(mockHolder.mod);
+        mockHolder.mod.ingestFix = async () => ({ ...(await ingest()), published: 0 });
+        await svc.acknowledgeDiscoveredFriend();
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(2);
+      });
+
+      it('does not hold the introduction or the wiring for a slow GPS', async () => {
+        const { svc } = await pairAndWatch();
+        svc.setCurrentFixReader(() => new Promise(() => {}));
+        await svc.acknowledgeDiscoveredFriend();
+        await svc.awaitFriendWiring();
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
+        expect(mockHolder.mod.calls.ingestFix).toBe(0);
+      });
+
+      it('is never asked for a friend who is rejected', async () => {
+        const { svc } = await pairAndWatch();
+        const read = jest.fn(async () => reading);
+        svc.setCurrentFixReader(read);
+        await svc.rejectDiscoveredFriend();
+        await settle(svc);
+        expect(read).not.toHaveBeenCalled();
+      });
+
+      it('captures nothing while sharing is switched off', async () => {
+        sharing.mockResolvedValue(false);
+        const { svc } = await pairAndWatch();
+        svc.setCurrentFixReader(async () => reading);
+        await svc.acknowledgeDiscoveredFriend();
+        await settle(svc);
+        expect(mockHolder.mod.calls.ingestFix).toBe(0);
+        expect(outcome()).toMatchObject({
+          attributes: expect.objectContaining({ outcome: 'sharing-off' }),
+        });
+      });
+
+      it('drops a reading that lands after the friend is gone', async () => {
+        const { svc } = await pairAndWatch();
+        let answer!: (fix: typeof reading) => void;
+        svc.setCurrentFixReader(() => new Promise((resolve) => (answer = resolve)));
+        await svc.acknowledgeDiscoveredFriend();
+        await svc.awaitFriendWiring();
+        await svc.removeFriend('cc330099');
+        answer(reading);
+        await settle(svc);
+        expect(mockHolder.mod.calls.ingestFix).toBe(0);
+        expect(outcome()).toMatchObject({
+          attributes: expect.objectContaining({ outcome: 'withdrawn' }),
+        });
+      });
+    });
+
+    // The pair's follower (the higher endpoint id) cannot seal for the leader until it has taken in
+    // the leader's first envelope, so its introduction usually goes out WITHOUT the new friend.
+    describe('when our introduction could not be sealed for the new friend', () => {
+      const theirFix = {
+        author: 'cc330099',
+        seq: 1,
+        kind: 'fix' as const,
+        fix: { lat: 47.6, lon: -122.3, accuracyM: 5, headingDeg: 0, ts: 1_000 },
+      };
+      const settle = async (svc: LocationSharingService) => {
+        await svc.awaitFriendWiring();
+        await new Promise((resolve) => setTimeout(resolve, 0));
+      };
+      const pairedButDropped = async () => {
+        const { svc } = await pairAndWatch();
+        mockHolder.mod.droppedPeers = ['cc330099:no_sending_chain'];
+        await svc.acknowledgeDiscoveredFriend();
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
+        return svc;
+      };
+
+      it('introduces itself again on the first envelope it opens from them, once', async () => {
+        const svc = await pairedButDropped();
+        mockHolder.mod.latest = [theirFix];
+        await svc.syncTrail(0);
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(2);
+        expect(poolSpans('pair.reintroduce')).toHaveLength(1);
+
+        // Capped even though the report still names them: this must not become a publish loop.
+        await svc.syncTrail(0);
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(2);
+      });
+
+      it('does not introduce twice when the first one reached them', async () => {
+        const { svc } = await pairAndWatch();
+        mockHolder.mod.droppedPeers = [];
+        mockHolder.mod.latest = [theirFix];
+        await svc.acknowledgeDiscoveredFriend();
+        await settle(svc);
+        await svc.syncTrail(0);
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
+      });
+
+      it('sends nothing to a friend removed before they were heard from', async () => {
+        const svc = await pairedButDropped();
+        await svc.removeFriend('cc330099');
+        mockHolder.mod.latest = [theirFix];
+        await svc.syncTrail(0);
+        await settle(svc);
+        expect(mockHolder.mod.calls.publishIntroduction).toBe(1);
+      });
+    });
+
     // THE regression from 2026-09-17 00:50 UTC. The friend's network wiring was awaited by
     // ACKNOWLEDGE, and it held the node-wide native lock across a dial to an internet-unreachable
     // peer — so the

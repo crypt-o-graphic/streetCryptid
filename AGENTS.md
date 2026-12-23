@@ -660,7 +660,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   It is driven from ACKNOWLEDGE rather than `ready` because the reveal screen still offers REJECT,
   and it deliberately does not advance `last_published_slot` (the cadence is what the stash reads),
   does not write `last_state` (pairing says nothing about having parked), and is not battery-
-  suspended (one envelope, at a moment the user chose).
+  suspended (one envelope, at a moment the user chose). Two things follow it, and neither may move
+  into the handshake:
+  - **The pair's follower (the higher endpoint id) usually cannot seal for its new friend yet**, so
+    its introduction goes out without them (`no_sending_chain`). That is the ratchet working; do NOT
+    give the responder a chain at bootstrap. The debt is read off the persisted session
+    (`SessionManager::owes_introduction`: a pairing session that can send and never has), and the
+    drain whose recovery pass finds it re-seals once, inside its own lock, budget and single push.
+    On 2026-12-22 the chain existed 23 ms after the seal and the friend still waited 6 min 44 s.
+    JS covers only the read that opens the friend's first envelope with no drain due
+    (`introduceAgain`), once per pairing: a publish writes our replica and that can cause a read.
+  - **Then where the phone is NOW** (`introduceWithFreshFix`), because `last_known_fix` can be an
+    hour old. It is asked for at ACKNOWLEDGE, never prompts, obeys the sharing switch, and goes
+    through the ordinary gate. Nothing waits for it, and no background assertion may be held for it:
+    the iOS one (`PublishAssertion.Lane.introduction`) covers the send alone.
 - **The PAIRING wire is the opposite, and the rule above does not carry over to it.** `PairMsg` is
   ed25519-signed, and `pair_signing_bytes` signs a re-encode of the DECODED struct — so a peer that
   does not know a newly appended field drops it, reconstructs different bytes, and fails the

@@ -1515,3 +1515,34 @@ fn randomized_sessions_always_converge() {
         run_random_case(seed, 80);
     }
 }
+
+/// What the drain re-seals for: a pair that could not be sealed for at the tap, and can now.
+#[test]
+fn only_a_new_pair_is_owed_an_introduction_and_only_until_the_first_one() {
+    let now = T0;
+    let (mut leader, mut follower) = two();
+    pair(&leader, &follower, now);
+    assert!(
+        !follower.m().owes_introduction(&leader.id, now),
+        "cannot send yet, so there is nothing to pay with"
+    );
+    let first = leader.send(&[follower.id], 0, now).unwrap();
+    assert!(!leader.m().owes_introduction(&follower.id, now));
+    // A pass, not a read: the debt is visible the moment the chain exists.
+    follower.pass(&[leader.id], &[&first], &none(), now);
+    assert!(follower.m().owes_introduction(&leader.id, now));
+    follower.send(&[leader.id], 0, now).unwrap();
+    assert!(!follower.m().owes_introduction(&leader.id, now));
+
+    // A restart also leaves both sides unsent, and owes neither: they have met.
+    let later = now + 60_000;
+    let prekey = follower.m().prekeys_for_publication(later).unwrap()[0].clone();
+    leader
+        .m()
+        .restart_as_leader(&follower.id, &prekey, None, later)
+        .unwrap();
+    assert!(!leader.m().owes_introduction(&follower.id, later));
+    let restarted = leader.send(&[follower.id], 0, later).unwrap();
+    follower.pass(&[leader.id], &[&restarted], &none(), later);
+    assert!(!follower.m().owes_introduction(&leader.id, later));
+}

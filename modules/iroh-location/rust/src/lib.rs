@@ -2522,6 +2522,7 @@ impl LocationNode {
             withdrawn = tracing::field::Empty,
             await_prekey = tracing::field::Empty,
             no_key = tracing::field::Empty,
+            owed_introductions = tracing::field::Empty,
             control_written = tracing::field::Empty,
             error = tracing::field::Empty,
         );
@@ -2600,9 +2601,22 @@ impl LocationNode {
             span.record("await_prekey", report.await_prekey);
             span.record("no_key", no_key);
             span.record("control_written", control_written);
+            // Asked after the pass, which may just have given a new friend's session its sending
+            // chain. Of the sharing set only: a watch-only friend is owed no position.
+            let sharing = match self.recipient_store().await {
+                Ok(store) => store.get(),
+                Err(_) => Vec::new(),
+            };
+            let owed_introductions = sharing
+                .iter()
+                .filter_map(|hex| decode_endpoint(hex).ok())
+                .filter(|peer| friends.contains(peer) && manager.owes_introduction(peer, now))
+                .count() as u32;
+            span.record("owed_introductions", owed_introductions);
             publish::RecoveryOutcome {
                 in_progress: control_written,
                 restored: report.primed + report.restarted,
+                owed_introductions,
             }
         }
         .instrument(span)
@@ -6810,12 +6824,19 @@ impl LocationNode {
     /// their first sight of you is otherwise your next scheduled publish — p90 92 minutes on a
     /// parked iPhone. See [`publish::DrainEngine::publish_introduction`] for what it deliberately
     /// does NOT touch (the slot cursor, the parked/live stamp, the battery suspension).
+    ///
+    /// `budget_ms` bounds the push as [`Self::ingest_fix_within`] does, for a phone that may have
+    /// been pocketed since the tap; `None` is the ordinary [`docs::PUSH_TIMEOUT_SECS`].
     pub async fn publish_introduction(
         &self,
         now_ms: u64,
+        budget_ms: Option<u64>,
     ) -> Result<publish::IngestOutcome, LocationError> {
+        let sink = match budget_ms {
+            Some(budget_ms) => NodeSink::within(self, budget_ms),
+            None => NodeSink::unbounded(self),
+        };
         let ports = DrainPorts::of(self).await?;
-        let sink = NodeSink::unbounded(self);
         ports
             .engine(self, &sink)
             .publish_introduction(now_ms)

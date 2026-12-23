@@ -704,8 +704,7 @@ public final class IrohLocationModule: Module {
     AsyncFunction("publishIntroduction") { () async throws -> [String: Any?] in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
       return ingestOutcomeToDict(
-        try await node.publishIntroduction(
-          nowMs: UInt64(Date().timeIntervalSince1970 * 1000)))
+        try await BackgroundLocationRuntime.shared.publishIntroduction(on: node))
     }
 
     /// Start/stop the native background runtime. The app calls these when the user turns sharing on

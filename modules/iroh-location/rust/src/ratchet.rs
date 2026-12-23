@@ -607,6 +607,16 @@ impl RatchetState {
         self.cks.is_some()
     }
 
+    /// Whether this session could send right now and never has.
+    ///
+    /// Durable, because both counters are part of the persisted state, and exact: the ratchet only
+    /// steps on a new key from the peer, and after the first one the peer only makes a new key by
+    /// opening something we sent. So an empty chain (`ns`) whose predecessor was also empty (`pn`)
+    /// is a session nothing was ever sealed under. See `SessionManager::owes_introduction`.
+    pub fn has_never_sent(&self) -> bool {
+        self.cks.is_some() && self.ns == 0 && self.pn == 0
+    }
+
     /// Accept an authenticated header and derive the key that opens its wrap.
     ///
     /// Signature verification and AAD binding happen **before** this is called, preserving the
