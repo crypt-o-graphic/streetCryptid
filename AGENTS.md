@@ -987,7 +987,10 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   into SVG text and having Skia parse it back, for every layer of every publication, was 43% of
   region render time on the 2026-10-18 profile. A stroke width or dash interval drawn under
   `drawTileLayers` must be divided by `k`. A blur must see one path for the whole region
-  (`assembleRegionPath`), or it draws a false park edge on every tile seam.
+  (`assembleRegionPath`), or it draws a false park edge on every tile seam. An OUTLINED area is
+  the opposite: it must draw tile by tile under `clipToTile`, or the flat cut where a neighbour's
+  clip buffer ends is stroked as a wall through every house it crosses
+  (`bun scripts/map-shot.ts --places tileseam --zooms 17`).
 - **Say who consumes an offscreen image** (`render/offscreen.ts`). `same-thread` stays a GPU
   texture; `ui` is read back to CPU memory because Skia's GPU contexts are per thread. RN Skia's
   `drawAsImageFromPicture` always reads back, which stalled the JS thread on the GPU three extra

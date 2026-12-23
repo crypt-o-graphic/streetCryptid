@@ -6,7 +6,7 @@ import vtpbf from 'vt-pbf';
 import { DecodingGeometrySource, inflateTilePart, jsTileDecoder } from '../decode-source';
 import { EMPTY_GEOMETRY } from '../geometry-source';
 import type { TileByteSource } from '../tile-bytes';
-import type { TileCoord } from '../tile-math';
+import { tileWorldRect, type TileCoord } from '../tile-math';
 
 const TILE: TileCoord = { z: 14, x: 2624, y: 5722 };
 
@@ -33,6 +33,12 @@ function placeTileBytes(name = 'Testville', layer = 'place'): Uint8Array {
 }
 
 describe('DecodingGeometrySource', () => {
+  it('stamps each tile with the world rect it owns, whatever origin its decoder used', async () => {
+    const source = new DecodingGeometrySource(sourceOf(placeTileBytes()));
+    const { parts } = await source.getTile(TILE);
+    expect(parts.map((part) => part.rect)).toEqual([tileWorldRect(TILE)]);
+  });
+
   it('null bytes decode to empty geometry', async () => {
     const source = new DecodingGeometrySource(sourceOf(null));
     expect(await source.getTile(TILE)).toBe(EMPTY_GEOMETRY);
