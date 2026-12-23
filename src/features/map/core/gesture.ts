@@ -54,6 +54,19 @@ export function shouldTrackScaleMotion(
   return Math.abs(Math.log2(current.k / lastTracked.k)) >= READOUT_ZOOM_STRIDE;
 }
 
+/** Vertical drag of a one-finger zoom that doubles (or halves) the scale. */
+export const QUICK_ZOOM_DOUBLING_PX = 150;
+
+/**
+ * Scale factor for a one-finger zoom (tap, then touch again and drag) whose finger has travelled
+ * `dy` px from where it landed, +y down the screen. Up zooms in and down zooms out, as in Apple
+ * Maps: pushing the finger away moves into the map, pulling it back moves out.
+ */
+export function quickZoomFactor(dy: number): number {
+  'worklet';
+  return Math.pow(2, -dy / QUICK_ZOOM_DOUBLING_PX);
+}
+
 /** Zoom + pan limits, precomputed into anchor-space pixels for worklet use. */
 export interface ViewLimits {
   /** Composed-scale range: k ∈ [kMin, kMax] ⇔ zoom ∈ [minZoom, maxZoom]. */
