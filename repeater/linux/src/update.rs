@@ -11,13 +11,16 @@
 //! architecture's tarball with its SHA-256 (the `macos-updates` appcast is the same idea). It is
 //! only ever moved forward.
 //!
-//! **What is trusted.** The feed and the archive come over HTTPS from GitHub (redirects only to
-//! HTTPS, at most five), and the archive must hash to the feed's SHA-256 — the same trust a person
-//! extends by downloading a release, and the Windows updater's. There is no separate signature yet.
-//! Everything else is checked before anything is replaced: the feed's tag and file name must be
-//! exactly the ones the workflow publishes for that version and this architecture, only the one
-//! binary is taken from the archive, the unpacked binary must report the version the feed promised
-//! (which also proves it runs on this glibc), and an update never moves backwards.
+//! **What is trusted.** The release key (ed25519), as on the ESP32 boards: the feed carries a
+//! signature over each build's architecture, version and SHA-256, checked against [`PUBLIC_KEY`]
+//! before anything is downloaded, and the archive must hash to the signed SHA-256. The private half
+//! is a repository secret that only the release job uses, so neither GitHub nor a token that can
+//! publish a release is enough to run code here. Both also come over HTTPS (redirects only to
+//! HTTPS, at most five). Everything else is checked before anything is replaced: the feed's tag and
+//! file name must be exactly the ones the workflow publishes for that version and this
+//! architecture, only the one binary is taken from the archive, the unpacked binary must report the
+//! version the feed promised (which also proves it runs on this glibc), and an update never moves
+//! backwards.
 //!
 //! **How it is swapped.** Under a lock, the installed binary is kept as `.previous`, the new one is
 //! renamed over it (atomic), and a daemon that was running is restarted — `Type=notify`, so
@@ -32,6 +35,7 @@ use std::process::Command;
 use std::time::Duration;
 
 use anyhow::{anyhow, bail, Context, Result};
+use ed25519_dalek::{Signature, VerifyingKey};
 use semver::Version;
 use serde::Deserialize;
 use sha2::{Digest, Sha256};
@@ -45,6 +49,12 @@ pub const REPOSITORY: &str = "https://github.com/crypt-o-graphic/streetCryptid";
 /// The fixed prerelease whose `latest.json` names the newest Linux release.
 pub const FEED_TAG: &str = "linux-updates";
 pub const FEED_ASSET: &str = "latest.json";
+/// The release key's public half, hex (`openssl pkey -pubout -outform DER | tail -c 32`). The
+/// release workflow refuses to publish if its LINUX_UPDATE_SIGNING_KEY secret is not the other half.
+pub const PUBLIC_KEY: &str = "eb19a8c517cf941333d03f7cd605ab5e1344d88d080a9510fdf9ca03ba1e295c";
+/// What a signature covers, before the build's own fields; bumping it retires every signature made
+/// for the old format.
+const SIGNED_PREFIX: &str = "streetcryptid-linux-repeater v1";
 
 const MAX_FEED_BYTES: usize = 64 * 1024;
 const MAX_ARCHIVE_BYTES: usize = 128 << 20;
@@ -67,6 +77,34 @@ pub struct Manifest {
 pub struct Asset {
     pub name: String,
     pub sha256: String,
+    /// The release key's signature over [`signed`], hex.
+    pub signature: String,
+}
+
+/// The bytes the release key signs for one build. `arch` is this machine's own, not the feed's, so
+/// a build signed for another architecture does not verify here.
+fn signed(arch: &str, version: &Version, sha256: &str) -> String {
+    format!("{SIGNED_PREFIX}\narch={arch}\nversion={version}\nsha256={sha256}\n")
+}
+
+fn hex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    if text.len() != 2 * N || !text.bytes().all(|b| b.is_ascii_hexdigit()) {
+        return None;
+    }
+    let mut bytes = [0; N];
+    for (i, byte) in bytes.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(&text[2 * i..2 * i + 2], 16).ok()?;
+    }
+    Some(bytes)
+}
+
+/// The release key this build trusts. A key of small order (all zeroes, say) would accept forged
+/// signatures, so it is no key at all.
+fn release_key() -> Result<VerifyingKey> {
+    hex(PUBLIC_KEY)
+        .and_then(|key| VerifyingKey::from_bytes(&key).ok())
+        .filter(|key| !key.is_weak())
+        .ok_or_else(|| anyhow!("this build carries no release key, so it cannot check an update"))
 }
 
 /// One architecture's build of the newest release, checked against what the workflow publishes.
@@ -80,7 +118,8 @@ pub struct Release {
 }
 
 impl Manifest {
-    pub fn release_for(&self, arch: &str, repository: &str) -> Result<Release> {
+    /// This architecture's build, if `key` signed it.
+    pub fn release_for(&self, arch: &str, repository: &str, key: &VerifyingKey) -> Result<Release> {
         let version = Version::parse(&self.version)
             .map_err(|_| anyhow!("the update feed names an unreadable version"))?;
         // The canonical spelling only: it goes into a URL and a path below.
@@ -102,6 +141,13 @@ impl Manifest {
         if sha256.len() != 64 || !sha256.bytes().all(|b| b.is_ascii_hexdigit()) {
             bail!("the update feed's checksum for {arch} is malformed");
         }
+        let signature = hex(&asset.signature)
+            .map(|bytes| Signature::from_bytes(&bytes))
+            .ok_or_else(|| anyhow!("the update feed's signature for {arch} is malformed"))?;
+        key.verify_strict(signed(arch, &version, &sha256).as_bytes(), &signature)
+            .map_err(|_| {
+                anyhow!("release {version} for {arch} is not signed by the release key")
+            })?;
         Ok(Release {
             url: format!("{repository}/releases/download/{}/{}", self.tag, asset.name),
             sha256,
@@ -316,7 +362,7 @@ fn latest(runtime: &tokio::runtime::Runtime, client: &reqwest::Client) -> Result
     let manifest: Manifest =
         serde_json::from_slice(&body).map_err(|_| anyhow!("the update feed is unreadable"))?;
     manifest
-        .release_for(std::env::consts::ARCH, REPOSITORY)
+        .release_for(std::env::consts::ARCH, REPOSITORY, &release_key()?)
         .map(Some)
 }
 
@@ -491,33 +537,59 @@ pub fn update(system: bool, check: bool) -> Result<()> {
 mod tests {
     use super::*;
 
-    fn manifest(version: &str, tag: &str, name: &str, sha256: &str) -> Manifest {
+    use ed25519_dalek::{Signer, SigningKey};
+
+    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+    const NAME: &str = "streetcryptid-repeater-1.4.0-x86_64-linux.tar.gz";
+
+    fn test_key() -> SigningKey {
+        SigningKey::from_bytes(&[7; 32])
+    }
+
+    fn sign(key: &SigningKey, text: &str) -> String {
+        key.sign(text.as_bytes())
+            .to_bytes()
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect()
+    }
+
+    /// An x86_64 build in the feed, with `signature` as given.
+    fn manifest(version: &str, tag: &str, name: &str, sha256: &str, signature: &str) -> Manifest {
         serde_json::from_value(serde_json::json!({
             "version": version,
             "tag": tag,
-            "assets": { "x86_64": { "name": name, "sha256": sha256 } },
+            "assets": { "x86_64": { "name": name, "sha256": sha256, "signature": signature } },
         }))
         .unwrap()
     }
 
-    const SHA: &str = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789ABCDEF";
+    /// Signed for exactly what it says, so only the check under test can refuse it.
+    fn signed_manifest(version: &str, tag: &str, name: &str, sha256: &str) -> Manifest {
+        let text = format!("{SIGNED_PREFIX}\narch=x86_64\nversion={version}\nsha256={sha256}\n");
+        manifest(version, tag, name, sha256, &sign(&test_key(), &text))
+    }
+
+    #[test]
+    fn this_build_carries_a_release_key() {
+        release_key().expect("PUBLIC_KEY is the public half of LINUX_UPDATE_SIGNING_KEY");
+    }
 
     #[test]
     fn the_feed_names_exactly_the_published_asset() {
-        let release = manifest(
-            "1.4.0",
-            "linux-v1.4.0",
-            "streetcryptid-repeater-1.4.0-x86_64-linux.tar.gz",
-            SHA,
-        )
-        .release_for("x86_64", "https://example.test/r")
-        .unwrap();
+        let release = signed_manifest("1.4.0", "linux-v1.4.0", NAME, SHA)
+            .release_for(
+                "x86_64",
+                "https://example.test/r",
+                &test_key().verifying_key(),
+            )
+            .unwrap();
         assert_eq!(
             release,
             Release {
                 version: Version::new(1, 4, 0),
                 url: "https://example.test/r/releases/download/linux-v1.4.0/streetcryptid-repeater-1.4.0-x86_64-linux.tar.gz".into(),
-                sha256: SHA.to_ascii_lowercase(),
+                sha256: SHA.into(),
                 member: "streetcryptid-repeater-1.4.0-x86_64-linux/streetcryptid-repeater".into(),
             }
         );
@@ -525,12 +597,12 @@ mod tests {
 
     #[test]
     fn a_feed_that_says_anything_else_is_refused() {
-        let good = "streetcryptid-repeater-1.4.0-x86_64-linux.tar.gz";
+        let key = test_key().verifying_key();
         for (version, tag, name, sha) in [
-            ("1.4.0", "linux-v1.3.0", good, SHA),
-            ("1.4.0", "v1.4.0", good, SHA),
-            ("01.4.0", "linux-v01.4.0", good, SHA),
-            ("1.4.0+x", "linux-v1.4.0+x", good, SHA),
+            ("1.4.0", "linux-v1.3.0", NAME, SHA),
+            ("1.4.0", "v1.4.0", NAME, SHA),
+            ("01.4.0", "linux-v01.4.0", NAME, SHA),
+            ("1.4.0+x", "linux-v1.4.0+x", NAME, SHA),
             ("1.4.0", "linux-v1.4.0", "../../../etc/passwd", SHA),
             (
                 "1.4.0",
@@ -538,19 +610,54 @@ mod tests {
                 "streetcryptid-repeater-1.4.0-aarch64-linux.tar.gz",
                 SHA,
             ),
-            ("1.4.0", "linux-v1.4.0", good, &SHA[1..]),
-            ("1.4.0", "linux-v1.4.0", good, &SHA.replace('a', "g")),
+            ("1.4.0", "linux-v1.4.0", NAME, &SHA[1..]),
+            ("1.4.0", "linux-v1.4.0", NAME, &SHA.replace('a', "g")),
         ] {
             assert!(
-                manifest(version, tag, name, sha)
-                    .release_for("x86_64", REPOSITORY)
+                signed_manifest(version, tag, name, sha)
+                    .release_for("x86_64", REPOSITORY, &key)
                     .is_err(),
                 "accepted {version} {tag} {name} {sha}"
             );
         }
-        assert!(manifest("1.4.0", "linux-v1.4.0", good, SHA)
-            .release_for("aarch64", REPOSITORY)
+        assert!(signed_manifest("1.4.0", "linux-v1.4.0", NAME, SHA)
+            .release_for("aarch64", REPOSITORY, &key)
             .is_err());
+    }
+
+    #[test]
+    fn only_the_release_key_signs_a_build() {
+        let key = test_key().verifying_key();
+        let accepts = |signature: &str| {
+            manifest("1.4.0", "linux-v1.4.0", NAME, SHA, signature)
+                .release_for("x86_64", REPOSITORY, &key)
+                .is_ok()
+        };
+        let text = |arch: &str, version: &str, sha: &str| {
+            format!("{SIGNED_PREFIX}\narch={arch}\nversion={version}\nsha256={sha}\n")
+        };
+        let good = text("x86_64", "1.4.0", SHA);
+        assert!(accepts(&sign(&test_key(), &good)));
+        // Someone else's key, and the release key over another build.
+        assert!(!accepts(&sign(&SigningKey::from_bytes(&[8; 32]), &good)));
+        for other in [
+            text("aarch64", "1.4.0", SHA),
+            text("x86_64", "1.3.0", SHA),
+            text("x86_64", "1.4.0", &SHA.replace('a', "b")),
+            good.replace(SIGNED_PREFIX, "streetcryptid-esp32-firmware v1"),
+        ] {
+            assert!(!accepts(&sign(&test_key(), &other)), "accepted {other}");
+        }
+        for malformed in ["", "00", &"zz".repeat(64), &"é".repeat(64)] {
+            assert!(!accepts(malformed), "accepted {malformed:?}");
+        }
+        // A feed without signatures is not a feed.
+        assert!(serde_json::from_value::<Manifest>(serde_json::json!({
+            "version": "1.4.0",
+            "tag": "linux-v1.4.0",
+            "assets": { "x86_64": { "name": NAME, "sha256": SHA } },
+        }))
+        .is_err());
     }
 
     #[test]

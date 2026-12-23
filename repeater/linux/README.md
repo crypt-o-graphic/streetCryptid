@@ -115,11 +115,11 @@ needs in `--state-dir`.
 updates: fifteen minutes after boot and every six hours after that (spread over an hour), it runs
 `streetcryptid-repeater update` (`--system` for the machine's), which:
 
-1. reads `latest.json` from the `linux-updates` release on GitHub, and stops there unless it names a
-   newer version than the installed binary reports;
+1. reads `latest.json` from the `linux-updates` release on GitHub, checks that the release key signed
+   it (ed25519; the public half is compiled into the binary, the private half is used only by the
+   release job), and stops there unless it names a newer version than the installed binary reports;
 2. downloads that version's tarball for this architecture over HTTPS and checks it against the
-   SHA-256 the feed gives (the release's `SHA256SUMS`), then checks the binary inside reports the
-   version it should;
+   signed SHA-256, then checks the binary inside reports the version it should;
 3. swaps it in atomically beside the old one, restarts the daemon if it was running, and puts the
    old binary back (and restarts that) if the new one does not start.
 

@@ -19,8 +19,10 @@ qrcode = { version = "0.14", default-features = false }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 # `update`: the release feed and archive over HTTPS (the same reqwest and rustls the stash already
-# links, verifying against the system's certificates), checked by SHA-256 and unpacked in memory.
+# links, verifying against the system's certificates), checked against the release
+# key (ed25519, as the ESP32 boards do) and SHA-256, and unpacked in memory.
 reqwest = { version = "0.13", default-features = false, features = ["rustls"] }
+ed25519-dalek = "2"
 sha2 = "0.10"
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
 tar = { version = "0.4", default-features = false }
