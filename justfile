@@ -348,7 +348,7 @@ deps-fix:
 # Test the on-device icon generator's Kotlin output parser (JVM unit tests).
 # Not part of `check-all`: needs the Android SDK and a generated android/ (run `just prebuild`).
 test-android:
-    cd android && ./gradlew :cryptid-generator:testDebugUnitTest
+    cd android && ./gradlew :cryptid-generator:testDebugUnitTest :iroh-location:testDebugUnitTest
 
 # --- Native module: iroh-location (Rust + WASM) ------------------------------
 

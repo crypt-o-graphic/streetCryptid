@@ -355,6 +355,12 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       friendCount.current = next.friends.length;
       if (active) setSnapshot(next);
     });
+    // Where the phone is now, for a friend who has just paired. Never prompts: this runs on its own,
+    // and the OS dialog must not precede the in-app disclosure.
+    service.setCurrentFixReader(async () => {
+      const provider = (foregroundLocationProviderRef.current ??= new ExpoLocationProvider());
+      return (await provider.hasPermission()) ? provider.getCurrentWithin() : null;
+    });
     // Drawn before it is announced, so the shimmer ends on the new positions and not on the old.
     const offCaughtUp = service.onCaughtUp((pullStartedAt) => {
       if (!active) return;

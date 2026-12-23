@@ -181,6 +181,9 @@ const PLACES: readonly Place[] = [
   { id: 'seattle', label: 'Seattle — downtown / Capitol Hill', lat: 47.6097, lon: -122.3331 },
   // Small detached houses on a grid: the building outline worst case.
   { id: 'queenanne', label: 'Seattle — Queen Anne houses', lat: 47.6325, lon: -122.357 },
+  // The same houses across a z14 tile's north edge: a flat line through a row of
+  // roofs here means a tile's clip buffer is being outlined.
+  { id: 'tileseam', label: 'Seattle — houses on a tile edge', lat: 47.63578, lon: -122.357 },
   // Forested hills around a basin, a lake and the sea within one range view:
   // what the terrain parkland, ground cover and peak labels are tuned on.
   { id: 'kyoto', label: 'Kyoto — basin, Higashiyama, Lake Biwa', lat: 35.0116, lon: 135.7681 },
@@ -632,37 +635,57 @@ function drawStructures(
   field: ReturnType<typeof buildCellField> | null,
   pixelRatio: number
 ): void {
-  const paths = { ...buildStructurePaths(geometry, spec) };
-  // Buildings the way the app draws them: each tile's binned paths, assembled
-  // into one region path by matrix (`tile-paths.ts` `assembleRegionPath`).
-  {
-    const scale = scaleFor(spec.zoom);
-    const k = scale / TILE_PATH_UNITS;
+  const scale = scaleFor(spec.zoom);
+  const k = scale / TILE_PATH_UNITS;
+  // Aeroway lines come from the whole region; outlined areas draw tile by tile
+  // under the app's per-tile clip (`tile-paths.ts` `clipToTile`).
+  const { aeroLines } = buildStructurePaths(geometry, spec);
+  const tiles = geometry.parts.map((tile) => {
+    const m = [
+      k,
+      0,
+      (tile.originX - spec.rect.minX) * scale,
+      0,
+      k,
+      (tile.originY - spec.rect.minY) * scale,
+      0,
+      0,
+      1,
+    ];
     const out = new CanvasKit.PathBuilder();
-    for (const tile of geometry.parts) {
-      const m = [
-        k,
-        0,
-        (tile.originX - spec.rect.minX) * scale,
-        0,
-        k,
-        (tile.originY - spec.rect.minY) * scale,
-        0,
-        0,
-        1,
-      ];
-      for (const bin of buildingBinSvgs(tile.buildings)) {
-        if (bin.minZoom > spec.zoom) continue;
-        const p = CanvasKit.Path.MakeFromSVGString(bin.svg);
-        if (!p) continue;
-        out.addPath(p, m);
-        p.delete();
-      }
+    for (const bin of buildingBinSvgs(tile.buildings)) {
+      if (bin.minZoom > spec.zoom) continue;
+      const p = CanvasKit.Path.MakeFromSVGString(bin.svg);
+      if (!p) continue;
+      out.addPath(p, m);
+      p.delete();
     }
     const built = out.detachAndDelete();
-    paths.buildings = built.toSVGString();
+    const buildings: string = built.toSVGString();
     built.delete();
-  }
+    const { aeroAreas } = buildStructurePaths({ parts: [tile], places: [] }, spec);
+    return { rect: tile.rect, buildings, aeroAreas };
+  });
+  const eachTile = (drawTile: (tile: (typeof tiles)[number]) => void) => {
+    for (const tile of tiles) {
+      canvas.save();
+      if (tile.rect) {
+        const { minX, minY, maxX, maxY } = tile.rect;
+        canvas.clipRect(
+          CanvasKit.LTRBRect(
+            (minX - spec.rect.minX) * scale,
+            (minY - spec.rect.minY) * scale,
+            (maxX - spec.rect.minX) * scale,
+            (maxY - spec.rect.minY) * scale
+          ),
+          CanvasKit.ClipOp.Intersect,
+          false
+        );
+      }
+      drawTile(tile);
+      canvas.restore();
+    }
+  };
   let ink = palette.building;
 
   const paintOf = (alpha: number, width: number | null, dash?: readonly [number, number]) => {
@@ -701,19 +724,21 @@ function drawStructures(
 
   // Same painter's order as `drawStructures` in render/region-shader.ts.
   for (const kind of ['apron', 'aerodrome'] as const satisfies readonly AeroAreaKind[]) {
-    const svg = paths.aeroAreas[kind];
-    if (!svg) continue;
     const style = AERO_AREA_STYLE[kind];
-    draw(svg, style.fillAlpha, null);
-    draw(
-      svg,
-      style.strokeAlpha,
-      AERODROME_STROKE_WIDTH,
-      kind === 'aerodrome' ? AERODROME_DASH : undefined
-    );
+    eachTile(({ aeroAreas }) => {
+      const svg = aeroAreas[kind];
+      if (!svg) return;
+      draw(svg, style.fillAlpha, null);
+      draw(
+        svg,
+        style.strokeAlpha,
+        AERODROME_STROKE_WIDTH,
+        kind === 'aerodrome' ? AERODROME_DASH : undefined
+      );
+    });
   }
   for (const kind of ['taxiway', 'runway'] as const satisfies readonly AeroLineKind[]) {
-    const svg = paths.aeroLines[kind];
+    const svg = aeroLines[kind];
     const width = aeroLineWidthFor(kind, spec.zoom);
     if (svg && width !== null) {
       // Both solid: a runway is a road that happens to be very straight.
@@ -721,46 +746,46 @@ function drawStructures(
     }
   }
   const buildingStyle = buildingsFromTileZoom(spec.tileZoom) ? buildingStyleFor(spec.zoom) : null;
-  if (buildingStyle && paths.buildings) {
+  if (buildingStyle) {
     const explored = field ? CanvasKit.Path.MakeFromSVGString(exploredCellPath(field, spec)) : null;
     if (field) {
       canvas.save();
       if (explored) canvas.clipPath(explored, CanvasKit.ClipOp.Difference, true);
       ink = buildingGhostInk(palette.building, palette.bg);
-      draw(paths.buildings, buildingStyle.fillAlpha * BUILDING_GHOST_ALPHA, null);
-      if (buildingStyle.strokeWidth !== null) {
-        draw(
-          paths.buildings,
-          BUILDING_STROKE_ALPHA * BUILDING_GHOST_ALPHA,
-          buildingStyle.strokeWidth
-        );
-      }
+      eachTile(({ buildings }) => {
+        draw(buildings, buildingStyle.fillAlpha * BUILDING_GHOST_ALPHA, null);
+        if (buildingStyle.strokeWidth !== null) {
+          draw(buildings, BUILDING_STROKE_ALPHA * BUILDING_GHOST_ALPHA, buildingStyle.strokeWidth);
+        }
+      });
       ink = palette.building;
       canvas.restore();
     }
     if (!field || explored) {
       canvas.save();
       if (explored) canvas.clipPath(explored, CanvasKit.ClipOp.Intersect, true);
-      draw(paths.buildings, buildingStyle.fillAlpha, null);
-      // Hatch clipped to the footprints — mirrors `drawBuildingHatch`.
-      if (buildingStyle.hatch) {
-        const clip = CanvasKit.Path.MakeFromSVGString(paths.buildings);
-        const hatch = CanvasKit.Path.MakeFromSVGString(buildHatchPath(spec));
-        if (clip && hatch) {
-          clip.setFillType(CanvasKit.FillType.Winding);
-          canvas.save();
-          canvas.clipPath(clip, CanvasKit.ClipOp.Intersect, true);
-          const paint = paintOf(BUILDING_HATCH_ALPHA, BUILDING_HATCH_WIDTH);
-          canvas.drawPath(hatch, paint);
-          paint.delete();
-          canvas.restore();
+      eachTile(({ buildings }) => {
+        draw(buildings, buildingStyle.fillAlpha, null);
+        // Hatch clipped to the footprints — mirrors `drawBuildingHatch`.
+        if (buildingStyle.hatch) {
+          const clip = CanvasKit.Path.MakeFromSVGString(buildings);
+          const hatch = CanvasKit.Path.MakeFromSVGString(buildHatchPath(spec));
+          if (clip && hatch) {
+            clip.setFillType(CanvasKit.FillType.Winding);
+            canvas.save();
+            canvas.clipPath(clip, CanvasKit.ClipOp.Intersect, true);
+            const paint = paintOf(BUILDING_HATCH_ALPHA, BUILDING_HATCH_WIDTH);
+            canvas.drawPath(hatch, paint);
+            paint.delete();
+            canvas.restore();
+          }
+          clip?.delete();
+          hatch?.delete();
         }
-        clip?.delete();
-        hatch?.delete();
-      }
-      if (buildingStyle.strokeWidth !== null) {
-        draw(paths.buildings, BUILDING_STROKE_ALPHA, buildingStyle.strokeWidth);
-      }
+        if (buildingStyle.strokeWidth !== null) {
+          draw(buildings, BUILDING_STROKE_ALPHA, buildingStyle.strokeWidth);
+        }
+      });
       canvas.restore();
     }
     explored?.delete();

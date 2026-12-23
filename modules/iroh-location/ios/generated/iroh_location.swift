@@ -1272,8 +1272,11 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * their first sight of you is otherwise your next scheduled publish — p90 92 minutes on a
      * parked iPhone. See [`publish::DrainEngine::publish_introduction`] for what it deliberately
      * does NOT touch (the slot cursor, the parked/live stamp, the battery suspension).
+     *
+     * `budget_ms` bounds the push as [`Self::ingest_fix_within`] does, for a phone that may have
+     * been pocketed since the tap; `None` is the ordinary [`docs::PUSH_TIMEOUT_SECS`].
      */
-    func publishIntroduction(nowMs: UInt64) async throws  -> IngestOutcome
+    func publishIntroduction(nowMs: UInt64, budgetMs: UInt64?) async throws  -> IngestOutcome
     
     /**
      * Sign + publish our profile to the dedicated profile namespace, returning the new epoch.
@@ -2879,14 +2882,17 @@ open func pruneTrail(olderThanTs: UInt64)async throws   {
      * their first sight of you is otherwise your next scheduled publish — p90 92 minutes on a
      * parked iPhone. See [`publish::DrainEngine::publish_introduction`] for what it deliberately
      * does NOT touch (the slot cursor, the parked/live stamp, the battery suspension).
+     *
+     * `budget_ms` bounds the push as [`Self::ingest_fix_within`] does, for a phone that may have
+     * been pocketed since the tap; `None` is the ordinary [`docs::PUSH_TIMEOUT_SECS`].
      */
-open func publishIntroduction(nowMs: UInt64)async throws  -> IngestOutcome  {
+open func publishIntroduction(nowMs: UInt64, budgetMs: UInt64?)async throws  -> IngestOutcome  {
     return
         try  await uniffiRustCallAsync(
             rustFutureFunc: {
                 uniffi_iroh_location_fn_method_locationnode_publish_introduction(
                     self.uniffiCloneHandle(),
-                    FfiConverterUInt64.lower(nowMs)
+                    FfiConverterUInt64.lower(nowMs),FfiConverterOptionUInt64.lower(budgetMs)
                 )
             },
             pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
@@ -13096,7 +13102,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_prune_trail() != 22166) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_iroh_location_checksum_method_locationnode_publish_introduction() != 32077) {
+    if (uniffi_iroh_location_checksum_method_locationnode_publish_introduction() != 45084) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_publish_profile() != 57330) {

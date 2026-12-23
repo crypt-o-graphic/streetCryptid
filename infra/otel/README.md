@@ -118,13 +118,13 @@ bg.refresh         (the OS-scheduled periodic wake; bg.refresh.expired if iOS cu
 │                  `bg.wake` span any more, and no `bg.backfill`.
 └ bg.dispatch      (branch: mounted | headless)
   └ engine.stamp   (call, motion, fix_state_before, fix_state)  ─ native; at the decision, BEFORE the push
-  └ own_log.visited_batch (batch, accepted, recorded)  ─ native, iOS; the earlier positions of a Core Location batch, exploration hexes only, never published
+  └ own_log.visited_batch (batch, accepted, recorded)  ─ native; the earlier positions of a batched delivery (Core Location, or Android at speed), exploration hexes only, never published
   └ engine.ingest  (motion, fix_state_before, fix_state, decision, sc.drop_reason?, fix.accuracy_m, fix.accuracy_bucket)
     └ outbox.enqueue (coalesced / overflow?)
     └ outbox.drain   (published/retained, publish.failed reason)
       └ publish.fix        (sc.seq)
         └ docs.write       (sc.entry_hash, sc.envelope, dropped, sc.drop_reason?, dropped_peers?)  ─ LOCAL replica; live engine broadcasts it
-      └ session.recover    (desynced, primed, advanced, restarted, requested, withdrawn, await_prekey, no_key, control_written)  ─ §4.6, once per drain
+      └ session.recover    (desynced, primed, advanced, restarted, requested, withdrawn, await_prekey, no_key, owed_introductions, control_written)  ─ §4.6, once per drain
       └ trail.push         (entries_sent, finished, push.budget_ms, push.durable_via)  ─ reconciliation ─►  stash.entry.received (sc.entry_hash)
         ├ trail.push.live       (waiting on the node lock)
         ├ trail.push.open       (doc handle + event subscription)
@@ -239,6 +239,8 @@ spans now, which also means the collector's `spanmetrics` connector counts them 
 | `pair.finalize`            | the ratchet install + ticket imports — `ratchet=false` is a friend who will drop every publish with `no_session`                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
 | `pair.acknowledge` (JS)    | the human's last word: `accept`, `ms`. It exists because `pool.friend_added` only fires on SUCCESS, so a wedged acknowledge left no record of having been pressed                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                      |
 | `pair.connect_friend` (JS) | what happens AFTER the friend is adopted — per-step `*_ms` / `*_failed` for subscribe, my_subscription, introduction, trail_sync                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                       |
+| `pair.fresh_fix` (JS)      | where the phone is now, sent after the introduction: `wait_ms` (GPS), `outcome` = `sent` \| `already-fresh` \| `no-fix` \| `sharing-off` \| `off-screen` \| `withdrawn` \| `not-ready` \| the gate's rejection                                                                                                                                                                                                                                                                                                                                                                                                                                                                                                         |
+| `pair.reintroduce` (JS)    | a read opened a new friend's first envelope and our introduction had gone out without them (`no_sending_chain`), so it was sent again. The native drain does the same without a span of its own: `session.recover{owed_introductions > 0}` followed by a second `publish.fix`                                                                                                                                                                                                                                                                                                                                                                                                                                          |
 
 Two readings worth knowing:
 
@@ -795,7 +797,11 @@ provider delivers there), and `authorization` (`denied`) when a provider refuses
 moving/stopped machine, so `location.state` is what the stationary ticker would conclude (`moving`
 = a delivery inside the current slot), `desired_accuracy_m` is 0 and the fence fields are always
 false. `location.node_owner = native` means no JS is wired: the app process is gone and the service
-is carrying the phone alone.
+is carrying the phone alone. While moving, a pulse's `location.detail` is `interval_s=N`, the
+sampling interval the phone's speed asked for (`MovingCadence.kt`: 60 walking, 5 in a car, 1 in a
+plane; at most 5 while the app is on screen, where nothing is batched). Below 60, off screen, the
+provider may batch up to a minute of positions, and `location.deliveries`
+counts deliveries, not positions; the rest of each batch is in `own_log.visited_batch`.
 
 It ships because the service now configures the exporter itself. Until then only JS did, so an
 Android process the OS had restarted without React published and pulled in total silence: on

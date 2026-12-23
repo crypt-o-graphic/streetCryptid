@@ -28,18 +28,27 @@ own (the console is USB-Serial-JTAG, no serial chip), and with 16 MB of flash it
 MB, against ~9.6 MB for the reTerminal's speed-first build). The release job fails rather than
 publish one that has outgrown its slot.
 
-**The screen** (`src/display`) says it is a streetCryptid repeater and what it is doing, nothing
-more; setup is the app's Bluetooth flow, never a QR code:
+**The screen** (`src/display`) says it is a streetCryptid repeater and what it is doing:
 
-- **waiting for setup**: an open padlock and where to find setup in the app;
+- **waiting for setup**: the streetCryptid logo in a phone, and a QR code
+  (`https://streetcrypt.id/repeater/setup#id=<short id>`) that opens the app's Bluetooth setup and
+  starts looking for this board; "Scan to set up" and the board's short id under it;
+- **a phone has started setup**: "Continue on your phone", unchanged until setup is over (the app
+  claims the board on its own once it is online);
 - **online**: its name, a closed padlock once it has an owner (yellow "no owner yet" before), and
   how many people it carries and how many connections are open;
-- **setup button held**: the whole screen red with how far the hold has gone, then "Restarting".
+- **setup button held**: the whole screen red with how far the hold has gone (the dongle); at five
+  seconds the board resets (below) and the screen draws the setup screen, which on the e-paper is
+  the flash that says to let go, and the board restarts into setup once it has.
 
 The reTerminal's e-paper takes ~20 s and a visible flash to redraw, so it redraws only when the
-phase, name or owner changes, and for new counts at most every 15 minutes; a held button and a
-restart show on its LED instead (fast blink, then lit). The dongle's LCD follows everything at
-once, and its RGB LED adds colour: blue breathing for setup, green online, red while held.
+phase, name or owner changes, and for new counts at most every 15 minutes. Even then it refreshes
+only the window that changed, and only that part flashes, with a whole-panel refresh every 20th
+time to clear what windows leave behind (the windowed refresh of the reTerminal dashboard firmware,
+which ran on this panel). It remembers across a restart what the panel shows, and draws nothing if
+that is already right. A held button shows on its LED (fast blink). The dongle's LCD follows
+everything at once, and its RGB LED adds colour: blue breathing for setup, cyan while the phone has
+it, green online, red while held.
 
 The dongle's screen settings come from LilyGO's own driver and have not been seen on a panel: if
 the picture is shifted or mirrored, `GAP` and `MADCTL` in `src/display/lcd.rs` are what to change.
@@ -117,8 +126,9 @@ it against the signed hash, and reboots into it.
 ## Setting it up
 
 > **First time?** A new board needs no button: with no Wi-Fi saved it starts in setup on its own,
-> so flash it, power it, and add it from the app (below). The **setup button** is for later, to
-> move a board to another network, and **which button it is depends on the board**:
+> so flash it, power it, and add it from the app (below). The **setup button** is for later: it
+> **resets** the board, to set it up again or hand it to someone else, and **which button it is
+> depends on the board**:
 >
 > | Board                   | Setup button                    |
 > | ----------------------- | ------------------------------- |
@@ -126,9 +136,14 @@ it against the signed hash, and reboots into it.
 > | LilyGO T-Dongle-S3 Plus | BOOT, its only button (GPIO0)   |
 >
 > `button <gpio>` on the serial console picks another (any free button to ground). Hold it for 5
-> seconds (a screen turns red and counts the hold down) and the board reboots into setup. `button` alone says which one it is
-> using, and the board prints it at every boot (`Setup button: GPIO…`). Without a button, `setup`
-> on the console does the same.
+> seconds (a screen turns red and counts the hold down) and the board **resets**: it forgets its
+> owner, everyone it carried, its name and its Wi-Fi network, and reboots into setup. It keeps its
+> identity, and that is how the reset reaches the owner: the next time their phone reaches the
+> board, it finds it belongs to nobody and takes it off their repeaters, which their friends'
+> phones and the owner's other repeaters then hear. Setting it up again from the owner's phone
+> claims it back. `button` alone says which one it is using, and the board prints it at every
+> boot (`Setup button: GPIO…`). Without a button, `reset` on the console does the same; `setup`
+> reboots into setup keeping the network and the owner (to rename it, or see the QR code again).
 
 From the phone, over Bluetooth LE (`src/setup.rs`, protocol in `repeater/protocol/src/setup.rs`):
 in streetCryptid, **Settings → Repeaters → Add a repeater → New board over Bluetooth**. The app finds
@@ -139,7 +154,8 @@ online and claims it with the link the board hands back, as if its QR code had b
 A board is in setup, and advertises as `streetCryptid <4 hex>`, while it has no Wi-Fi saved, while
 its saved Wi-Fi does not answer (it keeps retrying that network every minute), or after its setup
 button (above; `button` on the console, kept in NVS, or `SC_SETUP_BUTTON_GPIO` at build time for
-the default, `-1` none) was held for 5 seconds, which reboots into setup. A board asked into setup
+the default, `-1` none) was held for 5 seconds, which resets it, or `setup` on the console. A board
+asked into setup with a network still saved
 waits 10 minutes before trying its saved network again, and never tries it while a phone is
 connected. Setup ends once the board is claimed (as soon as the phone disconnects, at most a
 minute later), when the phone says it is done with a claimed board, or 15 minutes after it opened; then the Bluetooth stack is torn down and its memory released
@@ -155,7 +171,9 @@ in setup could stand in the middle; a claimed board never hands out a claim link
 In setup the serial console also asks for the Wi-Fi network and password (not echoed), and it
 prints the claim link and its QR code while unclaimed — scan it with the owner's phone, as for any
 repeater. Commands: `help`, `status` (identity, claim, heap), `name <name>`, `wifi` (forget the
-network and reboot into setup), `setup` (reboot into setup, keeping the network), `button
+network and reboot into setup), `setup` (reboot into setup, keeping the network and owner),
+`reset` (as holding the button: forget the owner, everyone carried, the name and the network),
+`button
 [<gpio>|off|default]` (which GPIO is the setup button), `update [on|off|now]`, `release`,
 `reboot`. For development: `bench [aes|kx|chacha]` (crypto on
 this core; `chacha` crashes it, see below) and `prof <secs>` (a sampling profile of core 1, the
@@ -215,6 +233,14 @@ sites, not bytes, and compare dumps taken at the same load. Load comes from
   connections. Without it, peers abandoned handshakes the saturated core had not finished and
   retried, and noq's connection-id table took all 8 MiB within two minutes while fewer than ten
   connections were ever open.
+- **Quiet connections are closed when room runs short** (`StashNode::set_reaper`). iroh pings
+  every connection to keep it alive, so one a peer is not using is never closed for idleness,
+  and each holds ~80 KiB of PSRAM. On 2026-12-15 thirty-four peers held theirs open for hours,
+  free PSRAM sat near 1 MiB, and admission refused about a thousand new ones, the owner's phone
+  among them. Now, below 3 MiB free or past 24 connections, the connection with no stream data
+  for longest (45 s at least) is closed every few seconds, before admission's 2 MiB floor is
+  reached; a peer dials again when it has something to say. `status` lists open connections by
+  protocol and how long the quietest have been idle.
 - **noq-proto is vendored** (`third_party/noq-proto`, NOTICE). Its per-connection path tables were
   B-trees whose leaves reserve eleven entries for the one path a connection usually has, and it
   issued twelve connection ids per path, each a routing-table entry; on this target it issues

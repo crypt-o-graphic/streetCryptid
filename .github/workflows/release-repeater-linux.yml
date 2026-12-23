@@ -12,6 +12,12 @@ name: Release / repeater linux
 # A `linux-v*` tag pushed by hand publishes that version on its own, and the workflow's dispatch
 # can force a bump. The tag this workflow creates does not start it again: GITHUB_TOKEN pushes
 # never trigger workflows.
+#
+# Installed repeaters update themselves from the feed on the `linux-updates` release, which is signed
+# here, and only here, with the LINUX_UPDATE_SIGNING_KEY secret; they check it against the public key
+# compiled into them (repeater/linux/src/update.rs). Rotating the key means a release signed with the
+# old key whose binary carries the new public key, before the secret changes; the check below that
+# the two match has to be relaxed for that one release.
 
 on:
   push:
@@ -129,11 +135,52 @@ jobs:
     permissions:
       contents: write
     steps:
+      # For the public key the feed is checked against before it is signed.
+      - name: Check out repository
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
       - uses: actions/download-artifact@634f93cb2916e3fdff6788551b99b062d0335ce0 # v5
         with:
           pattern: repeater-linux-*
           path: dist
           merge-multiple: true
+      - name: Sign the update feed
+        # What `streetcryptid-repeater update` reads: each build's SHA-256, signed (ed25519) with the
+        # release key. Before anything is published, so a missing or wrong key releases nothing.
+        env:
+          SIGNING_KEY: ${{ secrets.LINUX_UPDATE_SIGNING_KEY }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -p feed
+          work="$(mktemp -d)"
+          trap 'rm -f "$work/key"' EXIT
+          printf '%s\n' "$SIGNING_KEY" > "$work/key"
+          # The public half the binary carries must be this key's, or no install could update.
+          pub="$(grep -A2 'const PUBLIC_KEY' repeater/linux/src/update.rs | grep -oE '[0-9a-f]{64}' | head -1)"
+          derived="$(openssl pkey -in "$work/key" -pubout -outform DER | tail -c 32 | xxd -p -c 64)"
+          if [[ -z "$pub" || "$pub" != "$derived" ]]; then
+            echo "LINUX_UPDATE_SIGNING_KEY does not match PUBLIC_KEY in repeater/linux/src/update.rs." >&2
+            exit 1
+          fi
+          assets='{}'
+          for arch in x86_64 aarch64; do
+            name="streetcryptid-repeater-${VERSION}-${arch}-linux.tar.gz"
+            sha="$(sha256sum "dist/$name" | cut -d' ' -f1)"
+            # Exactly what src/update.rs rebuilds and checks (`signed`).
+            printf 'streetcryptid-linux-repeater v1\narch=%s\nversion=%s\nsha256=%s\n' \
+              "$arch" "$VERSION" "$sha" > "$work/signed"
+            openssl pkeyutl -sign -rawin -inkey "$work/key" -in "$work/signed" -out "$work/sig"
+            assets="$(jq --arg arch "$arch" --arg name "$name" --arg sha256 "$sha" \
+              --arg signature "$(xxd -p -c 128 "$work/sig")" \
+              '.[$arch] = {name: $name, sha256: $sha256, signature: $signature}' <<<"$assets")"
+          done
+          jq -n --arg version "$VERSION" --arg tag "$TAG" --argjson assets "$assets" \
+            '{version: $version, tag: $tag, assets: $assets}' > feed/latest.json
+          cat feed/latest.json
       - name: Publish the tested commit
         env:
           GH_TOKEN: ${{ github.token }}
@@ -156,3 +203,39 @@ jobs:
           gh release create "$TAG" dist/* "${target[@]}" --prerelease --latest=false \
             --title "streetCryptid Linux repeater $VERSION" \
             --notes "The Linux repeater: one binary for the CLI and the opt-in systemd daemon, for x86_64 and aarch64 (glibc 2.35+), built and tested from $COMMIT. Unpack, then \`./streetcryptid-repeater run\` or \`install\`; see README.md. Check downloads against SHA256SUMS."
+      - name: Advance the update feed
+        # `streetcryptid-repeater update` (and the timer `install` turns on) reads
+        # releases/download/linux-updates/latest.json, checks its signature and the tarball against
+        # it, and installs it.
+        # Only after the release above exists, so the feed never names a file that is not there.
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ needs.version.outputs.tag }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p previous
+          if ! gh release view linux-updates >/dev/null 2>&1; then
+            gh release create linux-updates --target "$GITHUB_SHA" --prerelease --latest=false \
+              --title "Linux repeater update feed" \
+              --notes "The update feed only (latest.json); downloads are on linux-v releases."
+          elif gh release download linux-updates --pattern latest.json --dir previous 2>/dev/null; then
+            # A hand-pushed older tag must never move the update feed backwards.
+            advance="$(python3 - <<'PY'
+          import json, os, re
+          def key(v):
+              core, _, pre = v.partition("-")
+              ids = [(0, int(p), "") if p.isdigit() else (1, 0, p) for p in pre.split(".")] if pre else []
+              # A release sorts after every prerelease of the same version.
+              return (tuple(map(int, core.split("."))), not pre, ids)
+          current = json.load(open("previous/latest.json"))["version"]
+          print("yes" if key(os.environ["VERSION"]) > key(current) else "no")
+          PY
+            )"
+            if [[ "$advance" != yes ]]; then
+              echo "Published an older release without changing the update feed."
+              exit 0
+            fi
+          fi
+          gh release upload linux-updates feed/latest.json --clobber

@@ -1139,7 +1139,7 @@ external fun uniffi_iroh_location_fn_method_locationnode_profile_ticket(`ptr`: L
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_prune_trail(`ptr`: Long,`olderThanTs`: Long,
 ): Long
-external fun uniffi_iroh_location_fn_method_locationnode_publish_introduction(`ptr`: Long,`nowMs`: Long,
+external fun uniffi_iroh_location_fn_method_locationnode_publish_introduction(`ptr`: Long,`nowMs`: Long,`budgetMs`: RustBuffer.ByValue,
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_publish_profile(`ptr`: Long,`handle`: RustBuffer.ByValue,`cryptidName`: RustBuffer.ByValue,`sigil`: RustBuffer.ByValue,`color`: RustBuffer.ByValue,
 ): Long
@@ -1718,7 +1718,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_method_locationnode_prune_trail() != 22166) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_iroh_location_checksum_method_locationnode_publish_introduction() != 32077) {
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_publish_introduction() != 45084) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_publish_profile() != 57330) {
@@ -3264,8 +3264,11 @@ public interface LocationNodeInterface {
      * their first sight of you is otherwise your next scheduled publish — p90 92 minutes on a
      * parked iPhone. See [`publish::DrainEngine::publish_introduction`] for what it deliberately
      * does NOT touch (the slot cursor, the parked/live stamp, the battery suspension).
+     *
+     * `budget_ms` bounds the push as [`Self::ingest_fix_within`] does, for a phone that may have
+     * been pocketed since the tap; `None` is the ordinary [`docs::PUSH_TIMEOUT_SECS`].
      */
-    suspend fun `publishIntroduction`(`nowMs`: kotlin.ULong): IngestOutcome
+    suspend fun `publishIntroduction`(`nowMs`: kotlin.ULong, `budgetMs`: kotlin.ULong?): IngestOutcome
     
     /**
      * Sign + publish our profile to the dedicated profile namespace, returning the new epoch.
@@ -5060,15 +5063,18 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
      * their first sight of you is otherwise your next scheduled publish — p90 92 minutes on a
      * parked iPhone. See [`publish::DrainEngine::publish_introduction`] for what it deliberately
      * does NOT touch (the slot cursor, the parked/live stamp, the battery suspension).
+     *
+     * `budget_ms` bounds the push as [`Self::ingest_fix_within`] does, for a phone that may have
+     * been pocketed since the tap; `None` is the ordinary [`docs::PUSH_TIMEOUT_SECS`].
      */
     @Throws(LocationException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
-    override suspend fun `publishIntroduction`(`nowMs`: kotlin.ULong) : IngestOutcome {
+    override suspend fun `publishIntroduction`(`nowMs`: kotlin.ULong, `budgetMs`: kotlin.ULong?) : IngestOutcome {
         return uniffiRustCallAsync(
         callWithHandle { uniffiHandle ->
             UniffiLib.uniffi_iroh_location_fn_method_locationnode_publish_introduction(
                 uniffiHandle,
-                FfiConverterULong.lower(`nowMs`),
+                FfiConverterULong.lower(`nowMs`),FfiConverterOptionalULong.lower(`budgetMs`),
             )
         },
         { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },

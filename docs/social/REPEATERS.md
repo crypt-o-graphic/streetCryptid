@@ -376,7 +376,8 @@ over an unreadable one.
 
 **A board with no screen hands the link over Bluetooth** (`repeater/protocol/src/setup.rs`,
 `repeater/esp32/src/setup.rs`). An ESP32 has no console anyone is looking at, so while it has no
-working Wi-Fi (or its setup button was held for 5 s) it serves a GATT setup service. The phone
+working Wi-Fi (or its setup button was held for 5 s, which resets it: see **Releasing a machine**
+below) it serves a GATT setup service. The phone
 (Settings → Repeaters → Add a repeater → New board over Bluetooth) finds it, with
 CompanionDeviceManager on Android and a plain CoreBluetooth scan on iOS, offers to name it (the
 board keeps the name and signs it into the cert it issues at the claim, as **Naming a machine**
@@ -400,8 +401,16 @@ gone (§10), or someone wants to hand the machine to another owner. The daemon h
 `trail-stash release` (run with the repeater stopped: it removes `roster.bin`, and the next start
 releases everything it carried and prints a new claim link); the Windows app has RELEASE THIS
 REPEATER on its running page, and the Linux repeater `streetcryptid-repeater release`, which send
-the host's `release` command and show the new code at once. Either keeps the machine's identity. The roster's owner, if there still is one,
-sees the machine stop answering and can remove it. A machine the owner removed releases itself the
+the host's `release` command and show the new code at once; an ESP32 board resets when its setup
+button is held for 5 s (or `reset` on its console), forgetting its Wi-Fi and name too. Each keeps
+the machine's identity, and that is how the release reaches everyone else: when the owner's phone
+next dials the machine (a delivery, a roster fetch, the repeater settings' name refresh) and it
+answers as belonging to nobody (`NotClaimed`, or `BadClaimSecret` to the zero-secret repeat
+claim), the phone signs a `RemoveRepeater` for it (`repeater::forget_reset` in the app's core),
+which reaches the roster's other machines and friends' cards like any removal. Only the machine
+can say that about itself, since the QUIC handshake authenticates who answered, and a machine
+whose listing changed since the dial (claimed again meanwhile) is kept. Claiming it back after
+that is an ordinary claim; its `AddRepeater` comes after the removal and lists it again. A machine the owner removed releases itself the
 moment the removal reaches it (§6.2), so it needs no trip to the machine either way.
 
 **Naming a machine.** The person at the machine can name it ("Living room PC"): the Windows app's

@@ -63,6 +63,9 @@ final class PublishAssertion: @unchecked Sendable {
     case push
     /// The earlier positions of a delivery batch, recorded as exploration hexes only.
     case batch
+    /// The app introducing itself to a friend it just paired with. The one lane that starts on
+    /// screen: people tap ACKNOWLEDGE and pocket the phone (2 s apart on 2026-12-22).
+    case introduction
   }
 
   /// What the expiration handler knew, for the span it emits.

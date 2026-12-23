@@ -36,6 +36,7 @@ internal class LocationRuntimeReporter(
   private val scope: CoroutineScope,
   private val slotIntervalMs: () -> Long,
   private val distanceFilterM: () -> Float,
+  private val pulseDetail: () -> String?,
 ) {
   private val lock = Any()
   private var deliveries = 0u
@@ -115,7 +116,7 @@ internal class LocationRuntimeReporter(
         when {
           ok -> {
             stalled = false
-            build(LocationRuntimeKind.PULSE, reason = null, latencyMs, detail = null, reset = true)
+            build(LocationRuntimeKind.PULSE, reason = null, latencyMs, pulseDetail(), reset = true)
           }
           !stalled -> {
             stalled = true

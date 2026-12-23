@@ -32,8 +32,8 @@ use iroh::endpoint::RecvStream;
 use iroh::{Endpoint, EndpointAddr};
 use serde::{Deserialize, Serialize};
 use streetcryptid_repeater::roster::{
-    Action, EndpointId, Inserted, OpBody, OpId, Policy, Roster, RosterError, RosterId, RosterState,
-    SignedOp,
+    Action, CertBody, EndpointId, Inserted, OpBody, OpId, Policy, Roster, RosterError, RosterId,
+    RosterState, SignedOp,
 };
 use streetcryptid_repeater::wire::{
     self, declared_len, decode_body, encode, Refusal, Request, Response, ALPN, MAX_CARRIERS,
@@ -1021,6 +1021,17 @@ pub async fn refresh_names(
     .await;
     let mut relisted = 0;
     for (id, listed, answer) in answers.into_iter().flatten() {
+        // The zero secret is refused as a bad secret only by a machine that belongs to nobody
+        // (one claimed by someone else says `AlreadyClaimed`): it was reset.
+        if let Response::Refused {
+            reason: Refusal::BadClaimSecret | Refusal::NotClaimed,
+        } = answer
+        {
+            if let Some(was) = state.repeaters.get(&id) {
+                forget_reset_logged(key, book, &roster, &id, was);
+            }
+            continue;
+        }
         let Response::Claimed { cert } = answer else {
             continue;
         };
@@ -1215,6 +1226,7 @@ pub fn pending_invites(book: &RosterBook, roster: &RosterId) -> BTreeSet<Endpoin
 
 async fn publish_to(
     endpoint: &Endpoint,
+    key: &SigningKey,
     book: &RosterBook,
     roster: &RosterId,
     targets: &BTreeSet<EndpointId>,
@@ -1222,6 +1234,11 @@ async fn publish_to(
     let Some((heads, ops)) = book.snapshot(roster) else {
         return 0;
     };
+    // What each machine was listed as when we dialled it, for [`forget_reset`].
+    let listed = book
+        .state(roster)
+        .map(|state| state.repeaters)
+        .unwrap_or_default();
     let sent: BTreeSet<OpId> = ops.iter().map(SignedOp::id).collect();
     let request = Request::Publish { ops };
     // In parallel: each call is bounded by `CALL_TIMEOUT`, and a sleeping laptop must not hold
@@ -1254,6 +1271,14 @@ async fn publish_to(
             }) if book.is_removed(roster, &repeater) => {
                 if let Err(e) = book.mark_delivered(roster, &repeater, heads.clone()) {
                     tracing::warn!(error = %e, "repeater: could not record a delivery");
+                }
+            }
+            // A machine we list that belongs to nobody was reset at the machine: take it off.
+            Ok(Response::Refused {
+                reason: Refusal::NotClaimed,
+            }) => {
+                if let Some(was) = listed.get(&repeater) {
+                    forget_reset_logged(key, book, roster, &repeater, was);
                 }
             }
             Ok(other) => tracing::warn!(response = ?other, "repeater: publish refused"),
@@ -1306,14 +1331,15 @@ impl DeliveryGate {
 /// an `Enroll`, `Withdraw` or `Remove` made while a repeater slept reaches it the next time both
 /// are up — not only when this phone happens to change the same roster again. Returns how many
 /// repeaters took one.
-pub async fn deliver(endpoint: &Endpoint, me: &EndpointId, book: &RosterBook) -> usize {
+pub async fn deliver(endpoint: &Endpoint, key: &SigningKey, book: &RosterBook) -> usize {
+    let me = key.verifying_key().to_bytes();
     let mut by_roster: BTreeMap<RosterId, BTreeSet<EndpointId>> = BTreeMap::new();
-    for (roster, repeater) in book.undelivered(me) {
+    for (roster, repeater) in book.undelivered(&me) {
         by_roster.entry(roster).or_default().insert(repeater);
     }
     let mut reached = 0;
     for (roster, targets) in by_roster {
-        reached += publish_to(endpoint, book, &roster, &targets).await;
+        reached += publish_to(endpoint, key, book, &roster, &targets).await;
     }
     reached
 }
@@ -1324,41 +1350,117 @@ pub async fn deliver(endpoint: &Endpoint, me: &EndpointId, book: &RosterBook) ->
 /// that roster's machines our endpoint id and address before we opted into anything. What changed
 /// on a roster that removed us reaches us on its owner's card, which the stash and the owner's
 /// repeaters hold sealed (`crate::profile_seal`).
-pub async fn refresh(endpoint: &Endpoint, me: &EndpointId, book: &RosterBook) -> usize {
+pub async fn refresh(endpoint: &Endpoint, key: &SigningKey, book: &RosterBook) -> usize {
+    let me = key.verifying_key().to_bytes();
     let rosters: Vec<RosterId> = book
         .states()
         .into_iter()
-        .filter(|state| state.owner == *me || state.carried.contains(me))
+        .filter(|state| state.owner == me || state.carried.contains(&me))
         .map(|state| state.id)
         .collect();
     let mut fetched = 0;
     for roster in rosters {
-        if fetch_roster(endpoint, book, &roster).await {
+        if fetch_roster(endpoint, key, book, &roster).await {
             fetched += 1;
         }
     }
     fetched
 }
 
-/// Take `roster` from the first of its repeaters that answers a `Fetch`. Whether one did.
-pub async fn fetch_roster(endpoint: &Endpoint, book: &RosterBook, roster: &RosterId) -> bool {
+/// Take `roster` from the first of its repeaters that answers a `Fetch`. Whether one did. A
+/// machine of a roster `key` owns that answers as belonging to nobody is taken off it on the way
+/// ([`forget_reset`]).
+pub async fn fetch_roster(
+    endpoint: &Endpoint,
+    key: &SigningKey,
+    book: &RosterBook,
+    roster: &RosterId,
+) -> bool {
     let Some(state) = book.state(roster) else {
         return false;
     };
-    for repeater in state.repeaters.keys() {
+    for (repeater, listed) in &state.repeaters {
         let Ok(addr) = endpoint_addr(repeater) else {
             continue;
         };
-        if let Ok(Response::Roster { ops }) = call(endpoint, addr, &Request::Fetch).await {
-            // What a machine hands back it holds: our `Enroll` among it is confirmed.
-            book.confirm(
-                roster,
-                &ops.iter().map(SignedOp::id).collect::<BTreeSet<OpId>>(),
-            );
-            return book.ingest(ops).is_ok();
+        match call(endpoint, addr, &Request::Fetch).await {
+            Ok(Response::Roster { ops }) => {
+                // What a machine hands back it holds: our `Enroll` among it is confirmed.
+                book.confirm(
+                    roster,
+                    &ops.iter().map(SignedOp::id).collect::<BTreeSet<OpId>>(),
+                );
+                return book.ingest(ops).is_ok();
+            }
+            Ok(Response::Refused {
+                reason: Refusal::NotClaimed,
+            }) => forget_reset_logged(key, book, roster, repeater, listed),
+            _ => {}
         }
     }
     false
+}
+
+/// Take a machine that was reset off the roster `key` owns (REPEATERS.md §4.1): `repeater`, listed
+/// as `listed` when it was dialled, answered as belonging to nobody. Holding its setup button (an
+/// ESP32 board), `release` at its console, or the Windows app's RELEASE forget the roster on the
+/// machine and nowhere else; this is how that reaches everyone else. The owner signs the
+/// `RemoveRepeater`, and [`deliver`] takes it to the roster's other machines and the card to
+/// friends, whose phones stop pushing there. Only the machine itself can say it is unclaimed (the
+/// QUIC handshake authenticates who answered), so nobody else can get a machine dropped this way.
+///
+/// Not when the listing changed since the dial: a machine claimed again meanwhile (the owner set
+/// it up again a moment ago) has a newer cert, and is ours again. A phone that does not own the
+/// roster signs nothing; the owner's phone will. Whether a removal was signed.
+pub fn forget_reset(
+    key: &SigningKey,
+    book: &RosterBook,
+    roster: &RosterId,
+    repeater: &EndpointId,
+    listed: &CertBody,
+    now_ms: u64,
+) -> Result<bool, RepeaterError> {
+    let Some(state) = book.state(roster) else {
+        return Ok(false);
+    };
+    if state.owner != key.verifying_key().to_bytes()
+        || state.repeaters.get(repeater) != Some(listed)
+    {
+        return Ok(false);
+    }
+    book.sign(
+        roster,
+        key,
+        Action::RemoveRepeater {
+            repeater: *repeater,
+        },
+        now_ms,
+    )?;
+    Ok(true)
+}
+
+fn forget_reset_logged(
+    key: &SigningKey,
+    book: &RosterBook,
+    roster: &RosterId,
+    repeater: &EndpointId,
+    listed: &CertBody,
+) {
+    match forget_reset(
+        key,
+        book,
+        roster,
+        repeater,
+        listed,
+        crate::isolation::now_ms(),
+    ) {
+        Ok(true) => tracing::info!(
+            repeater = %crate::telemetry::short_hex(repeater),
+            "repeater: a machine was reset; taken off the roster"
+        ),
+        Ok(false) => {}
+        Err(e) => tracing::warn!(error = %e, "repeater: could not take a reset machine off"),
+    }
 }
 
 /// How long a push to carriers alone waits for one of them to confirm it holds what was pushed
@@ -1467,7 +1569,7 @@ pub async fn grant(
 #[cfg(test)]
 mod tests {
     use super::*;
-    use streetcryptid_repeater::roster::{CertBody, RepeaterCert};
+    use streetcryptid_repeater::roster::RepeaterCert;
 
     #[test]
     fn an_enrollment_waits_until_a_repeater_holds_it() {
@@ -1550,6 +1652,75 @@ mod tests {
                 .unwrap();
         }
         roster
+    }
+
+    #[test]
+    fn a_machine_reset_at_the_machine_is_taken_off_by_its_owner_only() {
+        let dir = scratch("reset");
+        let book = RosterBook::open(&dir).unwrap();
+        let roster = roster_with(&book, 1, &[10, 11], &[1, 2]);
+        let listed = book.state(&roster).unwrap().repeaters[&id(10)].clone();
+
+        // A member's phone hears it too, and signs nothing: only the owner removes machines.
+        assert!(!forget_reset(&key(2), &book, &roster, &id(10), &listed, 5).unwrap());
+        assert!(book.state(&roster).unwrap().repeaters.contains_key(&id(10)));
+
+        // The owner's phone takes it off; its sibling stays, and the removal is owed to it.
+        assert!(forget_reset(&key(1), &book, &roster, &id(10), &listed, 5).unwrap());
+        let state = book.state(&roster).unwrap();
+        assert!(!state.repeaters.contains_key(&id(10)));
+        assert!(state.repeaters.contains_key(&id(11)));
+        assert!(book.is_removed(&roster, &id(10)));
+        assert!(book.undelivered(&id(1)).contains(&(roster, id(11))));
+        // Once is enough: it is no longer listed.
+        assert!(!forget_reset(&key(1), &book, &roster, &id(10), &listed, 6).unwrap());
+    }
+
+    #[test]
+    fn a_machine_claimed_again_since_the_dial_is_kept() {
+        let dir = scratch("reset-reclaimed");
+        let book = RosterBook::open(&dir).unwrap();
+        let roster = roster_with(&book, 1, &[10], &[1]);
+        let dialled = book.state(&roster).unwrap().repeaters[&id(10)].clone();
+        // Set up again while the dial that found it unclaimed was on the wire: a newer cert.
+        let cert = RepeaterCert::issue(
+            &key(10),
+            &CertBody {
+                roster,
+                owner: id(1),
+                repeater: id(10),
+                issued_ms: 9,
+                name: Some("Kitchen".into()),
+            },
+        );
+        book.sign(&roster, &key(1), Action::AddRepeater { cert }, 9)
+            .unwrap();
+        assert!(!forget_reset(&key(1), &book, &roster, &id(10), &dialled, 10).unwrap());
+        assert!(book.state(&roster).unwrap().repeaters.contains_key(&id(10)));
+    }
+
+    #[test]
+    fn a_reset_machine_can_be_claimed_back() {
+        let dir = scratch("reset-readd");
+        let book = RosterBook::open(&dir).unwrap();
+        let roster = roster_with(&book, 1, &[10], &[1]);
+        let listed = book.state(&roster).unwrap().repeaters[&id(10)].clone();
+        assert!(forget_reset(&key(1), &book, &roster, &id(10), &listed, 5).unwrap());
+        // The owner sets it up again: the claim's `AddRepeater` comes after the removal.
+        let cert = RepeaterCert::issue(
+            &key(10),
+            &CertBody {
+                roster,
+                owner: id(1),
+                repeater: id(10),
+                issued_ms: 6,
+                name: None,
+            },
+        );
+        book.sign(&roster, &key(1), Action::AddRepeater { cert }, 6)
+            .unwrap();
+        assert!(book.state(&roster).unwrap().repeaters.contains_key(&id(10)));
+        assert!(!book.is_removed(&roster, &id(10)));
     }
 
     #[test]

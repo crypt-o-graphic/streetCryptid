@@ -1322,3 +1322,111 @@ async fn a_restarted_reader_receives_without_anyone_reimporting_its_friends() {
         tokio::time::sleep(std::time::Duration::from_millis(50)).await;
     }
 }
+
+// ── a new friend's first dot ────────────────────────────────────────────────────────────────
+
+fn wall_ms() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64
+}
+
+const SLOT_MS: u64 = 5 * 60_000;
+
+fn battery() -> iroh_location::gate::BatteryState {
+    iroh_location::gate::BatteryState {
+        level: 0.9,
+        charging: false,
+        low_power: false,
+    }
+}
+
+/// A new pair whose follower captured a position at the returned time, before it had any friends,
+/// and has just acknowledged the leader. `(leader, follower, captured_at)`.
+async fn newly_paired(
+    a: &Arc<LocationNode>,
+    b: &Arc<LocationNode>,
+) -> (Arc<LocationNode>, Arc<LocationNode>, u64) {
+    bootstrap_pair(a, b).await;
+    mirror_keys(a, b).await;
+    let (leader, follower) = initiator_first(a, b);
+    let (leader, follower) = (leader.clone(), follower.clone());
+    let now = wall_ms();
+    let captured = follower
+        .ingest_fix(fix_at(now), battery(), SLOT_MS, now)
+        .await
+        .expect("the follower captures");
+    assert!(captured.accepted);
+    follower
+        .set_sharing_recipients(vec![hex(&leader.endpoint_id())], vec![])
+        .await
+        .expect("acknowledged");
+    (leader, follower, now)
+}
+
+/// **2026-12-22.** The leader acknowledged first and its introduction was already in the follower's
+/// replica, unread, when the follower acknowledged. The follower sealed for nobody, took the
+/// leader's key in 23 ms later, and the leader saw nothing until the next scheduled publish.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_followers_introduction_reaches_a_leader_who_acknowledged_first() {
+    let _network_test = NETWORK_TEST_LOCK.lock().await;
+    let (a, b, stash) = (start_node().await, start_node().await, start_node().await);
+    let (leader, follower, captured_at) = newly_paired(&a, &b).await;
+
+    leader
+        .docs_write_ratcheted(1, fix_at(1_000), vec![hex(&follower.endpoint_id())])
+        .await
+        .expect("the leader introduces itself");
+    replicate(&leader, &stash, &follower).await;
+
+    let out = follower
+        .publish_introduction(wall_ms(), None)
+        .await
+        .expect("the follower introduces itself");
+    assert_eq!(out.reached, 1, "someone can open it: {out:?}");
+    replicate(&follower, &stash, &leader).await;
+    assert!(reads(&leader, &follower, captured_at).await);
+    // Taking the leader's key in did not eat the position that came with it.
+    assert!(reads(&follower, &leader, 1_000).await);
+
+    for node in [leader, follower, stash] {
+        node.shutdown().await.expect("shutdown");
+    }
+}
+
+/// The other order: the follower acknowledged first, then its process died. The debt is in the
+/// ratchet rather than in memory, so the next wake that finds the leader's envelope pays it, with
+/// no slot due and no app open, and pays it once.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_introduction_owed_across_a_restart_is_paid_by_the_next_wake_and_only_once() {
+    let _network_test = NETWORK_TEST_LOCK.lock().await;
+    let (a, b, stash) = (start_node().await, start_node().await, start_node().await);
+    let (leader, follower, captured_at) = newly_paired(&a, &b).await;
+
+    let out = follower
+        .publish_introduction(wall_ms(), None)
+        .await
+        .unwrap();
+    assert_eq!(out.reached, 0, "nothing has arrived from the leader yet");
+    let follower = restart(follower).await;
+
+    leader
+        .docs_write_ratcheted(1, fix_at(1_000), vec![hex(&follower.endpoint_id())])
+        .await
+        .expect("the leader introduces itself");
+    replicate(&leader, &stash, &follower).await;
+
+    // The slot the capture filled is still current, so nothing but the debt can publish here.
+    let wake = || follower.heartbeat_fix(battery(), SLOT_MS, captured_at, None);
+    let out = wake().await.unwrap();
+    assert_eq!((out.enqueued, out.reached), (0, 1), "{out:?}");
+    replicate(&follower, &stash, &leader).await;
+    assert!(reads(&leader, &follower, captured_at).await);
+    let out = wake().await.unwrap();
+    assert_eq!(out.published, 0, "paid once, not on every wake: {out:?}");
+
+    for node in [leader, follower, stash] {
+        node.shutdown().await.expect("shutdown");
+    }
+}

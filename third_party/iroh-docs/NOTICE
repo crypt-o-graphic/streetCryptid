@@ -63,6 +63,8 @@ Modifications by the streetCryptid project
   * src/actor.rs: `ACTION_CAP` 128 instead of 1024.
       Both channels preallocate every slot (a dhat profile of a memory repeater put ~290 KB on
       each of the action inbox and one event subscription). A full channel makes the sender wait.
+  * src/engine/live.rs: the live actor's replica-event inbox (`REPLICA_EVENTS_CAP`) 64 instead
+    of 1024 (2026-12-15; the same profile put ~288 KB on it, preallocated).
   * src/store/fs.rs: the in-memory store's redb page cache is 256 KiB. Its backend is already RAM,
     so the cache only holds second copies of pages.
 

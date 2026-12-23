@@ -31,6 +31,7 @@ import type {
   TransitMode,
   TransitWay,
   WorldPoint,
+  WorldRect,
 } from '../core/types';
 import { AERO_AREA_KINDS, AERO_LINE_KINDS, GROUND_KINDS, TRANSIT_MODES } from '../core/types';
 
@@ -119,6 +120,13 @@ export const EMPTY_PACKED_AERO_LINES: PackedAeroLines = {
 export interface PackedTile {
   readonly originX: number;
   readonly originY: number;
+  /**
+   * The world rect this tile owns, without its clip buffer. Stamped by the source
+   * that decoded it ({@link withTileRect}): the origin is not a substitute, because
+   * the JS decoder packs every tile relative to world (0, 0). Absent on geometry
+   * that never came from a tile.
+   */
+  readonly rect?: WorldRect;
   readonly streets: PackedStreets;
   /** Label-only road lines from OpenMapTiles `transportation_name`. */
   readonly labelStreets: PackedStreets;
@@ -181,6 +189,11 @@ export const EMPTY_PACKED_STREETS: PackedStreets = {
   pointOff: new Uint32Array(1),
   coords: new Float32Array(0),
 };
+
+/** Record which tile's world rect a freshly decoded tile covers. */
+export function withTileRect(geometry: PackedGeometry, rect: WorldRect): PackedGeometry {
+  return { ...geometry, parts: geometry.parts.map((part) => ({ ...part, rect })) };
+}
 
 /** Concatenate per-tile geometry into one region batch — just list joins. */
 export function mergePacked(parts: readonly PackedGeometry[]): PackedGeometry {

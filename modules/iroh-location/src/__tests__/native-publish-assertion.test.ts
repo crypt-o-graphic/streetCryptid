@@ -58,11 +58,35 @@ describe('native publish runs under a background assertion (iOS)', () => {
   it('takes the assertion synchronously, before the Task hop', () => {
     const helper = runtime.slice(runtime.indexOf('private func publish('));
     const body = helper.slice(0, helper.indexOf('\n  }\n'));
-    const begin = body.indexOf('PublishAssertion(');
+    const begin = body.indexOf('= makeAssertion(');
     const hop = body.indexOf('Task {');
     expect(begin).toBeGreaterThan(-1);
     expect(hop).toBeGreaterThan(begin);
     expect(body.slice(hop)).toMatch(/assertion\.finish\(\)/);
+    const make = runtime.slice(runtime.indexOf('private func makeAssertion('));
+    expect(make.slice(0, make.indexOf('\n  }\n'))).toMatch(/return PublishAssertion\(/);
+  });
+
+  it('holds an introduction for its own budgeted send and nothing else', () => {
+    const helper = runtime.slice(runtime.indexOf('func publishIntroduction('));
+    const body = helper.slice(0, helper.indexOf('\n  }\n'));
+    const begin = body.indexOf('= makeAssertion(.introduction)');
+    // `defer`, so a send that throws still ends it: one left open gets the process killed.
+    const finish = body.indexOf('defer { assertion.finish() }');
+    const send = body.indexOf('node.publishIntroduction(');
+    expect(begin).toBeGreaterThan(-1);
+    expect(finish).toBeGreaterThan(begin);
+    expect(send).toBeGreaterThan(finish);
+    expect(body).toMatch(/budgetMs: budgetMs/);
+    // The two awaits are reading the budget and the send. Anything else would be a wait iOS is
+    // being asked to keep the process up for.
+    expect(body.match(/await/g)).toHaveLength(2);
+    // And the module goes through it rather than calling the node bare.
+    const module = code(
+      readFileSync(path.join(MODULE_ROOT, 'ios/IrohLocationModule.swift'), 'utf8')
+    );
+    expect(module).toMatch(/BackgroundLocationRuntime\.shared\.publishIntroduction\(on: node\)/);
+    expect(module).not.toMatch(/node\.publishIntroduction\(/);
   });
 
   it('begins the OS assertion in the initializer, not lazily', () => {

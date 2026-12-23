@@ -773,6 +773,84 @@ button.outline:hover {
   font-weight: 600;
 }
 
+/* The ESP32 flasher: one board's whole install in a box, the button at the bottom. */
+.flasher {
+  display: flex;
+  flex-direction: column;
+  gap: 16px;
+  padding: clamp(16px, 3vw, 22px);
+  border: 1px solid var(--glass-border);
+  border-radius: 16px;
+  background: var(--inset);
+}
+
+.flasher-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 4px 12px;
+  padding-bottom: 12px;
+  border-bottom: 1px solid var(--hairline);
+}
+
+.flasher-name {
+  font: 500 20px/1.2 var(--f-display);
+  letter-spacing: 0.01em;
+  color: var(--ink);
+}
+
+.flasher-head .flash-version {
+  font: 500 11px/1 var(--f-mono);
+  letter-spacing: 0.12em;
+  text-transform: uppercase;
+  color: var(--green);
+}
+
+.flasher-steps {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  counter-reset: flash;
+  font-size: 14.5px;
+  line-height: 1.55;
+  color: var(--steel);
+}
+
+.flasher-steps > li {
+  position: relative;
+  padding-left: 30px;
+  counter-increment: flash;
+}
+
+.flasher-steps > li::before {
+  content: counter(flash);
+  position: absolute;
+  top: 1px;
+  left: 0;
+  display: grid;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  border-radius: 50%;
+  background: var(--amber);
+  font: 600 11px/1 var(--f-mono);
+  color: var(--panel);
+}
+
+.flasher-steps strong {
+  color: var(--ink);
+  font-weight: 600;
+}
+
+.flasher .flash-install {
+  display: flex;
+  justify-content: center;
+}
+
 .options {
   display: flex;
   flex-direction: column;

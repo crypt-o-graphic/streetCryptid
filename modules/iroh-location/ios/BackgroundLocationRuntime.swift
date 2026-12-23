@@ -2418,8 +2418,36 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
   private func publish(
     _ lane: PublishAssertion.Lane, _ work: @escaping (PublishAssertion) async -> Void
   ) {
+    let assertion = makeAssertion(lane)
+    Task {
+      await work(assertion)
+      // A publish deletes the wake kit; the last one of a burst leaves a new one behind.
+      WakeKitMinter.request()
+      assertion.finish()
+    }
+  }
+
+  /// Seal and push our position for a friend who just paired, under the same assertion as every
+  /// other publish, so leaving the app right after ACKNOWLEDGE does not suspend it half-way.
+  ///
+  /// Held for this one call and nothing else. In particular never while the app waits on a GPS
+  /// read: an assertion is for work that is running, and one held across a wait is how a process
+  /// comes to be killed for it. The push gets what iOS has left, like every other lane's, since the
+  /// app may already be off screen by the time a slow dial lets this start.
+  func publishIntroduction(on node: LocationNode) async throws -> IngestOutcome {
+    let assertion = makeAssertion(.introduction)
+    defer { assertion.finish() }
+    let budgetMs = await assertion.pushBudgetMs()
+    let outcome = try await node.publishIntroduction(
+      nowMs: UInt64(Date().timeIntervalSince1970 * 1000), budgetMs: budgetMs)
+    notePushDeferred(outcome)
+    return outcome
+  }
+
+  /// Take an assertion now, on the calling thread, reporting how it or an earlier one ended.
+  private func makeAssertion(_ lane: PublishAssertion.Lane) -> PublishAssertion {
     let reporter: LocationRuntimeReporter = self.reporter
-    let assertion = PublishAssertion(
+    return PublishAssertion(
       lane: lane,
       onStranded: { count in
         // An earlier process was killed holding assertions — jetsam, a watchdog, a crash.
@@ -2435,12 +2463,6 @@ final class BackgroundLocationRuntime: NSObject, CLLocationManagerDelegate {
         NSLog("[iroh-location] background time expired mid-publish (\(detail))")
         NativeRefreshTask.ensureScheduled()
       })
-    Task {
-      await work(assertion)
-      // A publish deletes the wake kit; the last one of a burst leaves a new one behind.
-      WakeKitMinter.request()
-      assertion.finish()
-    }
   }
 
   /// A drain that sealed and had no time to push: count it, and make sure a wake is coming to

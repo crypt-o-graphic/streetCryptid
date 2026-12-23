@@ -729,7 +729,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   It is driven from ACKNOWLEDGE rather than `ready` because the reveal screen still offers REJECT,
   and it deliberately does not advance `last_published_slot` (the cadence is what the stash reads),
   does not write `last_state` (pairing says nothing about having parked), and is not battery-
-  suspended (one envelope, at a moment the user chose).
+  suspended (one envelope, at a moment the user chose). Two things follow it, and neither may move
+  into the handshake:
+  - **The pair's follower (the higher endpoint id) usually cannot seal for its new friend yet**, so
+    its introduction goes out without them (`no_sending_chain`). That is the ratchet working; do NOT
+    give the responder a chain at bootstrap. The debt is read off the persisted session
+    (`SessionManager::owes_introduction`: a pairing session that can send and never has), and the
+    drain whose recovery pass finds it re-seals once, inside its own lock, budget and single push.
+    On 2026-12-22 the chain existed 23 ms after the seal and the friend still waited 6 min 44 s.
+    JS covers only the read that opens the friend's first envelope with no drain due
+    (`introduceAgain`), once per pairing: a publish writes our replica and that can cause a read.
+  - **Then where the phone is NOW** (`introduceWithFreshFix`), because `last_known_fix` can be an
+    hour old. It is asked for at ACKNOWLEDGE, never prompts, obeys the sharing switch, and goes
+    through the ordinary gate. Nothing waits for it, and no background assertion may be held for it:
+    the iOS one (`PublishAssertion.Lane.introduction`) covers the send alone.
 - **The PAIRING wire is the opposite, and the rule above does not carry over to it.** `PairMsg` is
   ed25519-signed, and `pair_signing_bytes` signs a re-encode of the DECODED struct — so a peer that
   does not know a newly appended field drops it, reconstructs different bytes, and fails the
@@ -1022,6 +1035,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   slots missed; `publish.rs`, `dial_gate::parked_heartbeat_floor`). That deliberately trades
   away the uniform-cadence rule above while parked: the stash can now tell a parked phone from a
   moving one by how often it publishes.
+- **Android samples by speed, because it asks by time and iOS asks by distance** (`MovingCadence.kt`).
+  The moving request was one position a minute at any speed, which skips four ~350 m hexes in five
+  in a car: on 2026-12-21, on one plane, a Pixel 10 took 4 deliveries in the five minutes an iPhone
+  took 175. The interval now runs from 60 s (walking) to 1 s (airliner), up at once and down after
+  2 min slower or a slot with no delivery. Fast requests are batched up to 60 s, so the CPU is not
+  woken per position: the newest is the capture and the rest go to `recordVisited`. Ending a
+  batched request flushes it first, and a flushed position from before the stop re-centres the stop
+  instead of reading as a departure. The gate's 100 m/s jump test still refuses most cruise-altitude
+  positions on both platforms. **Batching is for a pocket only**: while the app is on screen
+  (`setOnScreen`) nothing is held, the interval is at most 5 s and the distance filter is iOS's
+  (20 m walking, 30 cycling, 50 driving; 50 off screen), because the marker and the hexes
+  are drawn from each delivery and a batch is a map that stands still for a minute. JS collects
+  the visited hexes after each capture (`handleNativeCapture`) and at once on foreground, not only
+  when a friend's entry lands.
 - Guard newly added native exports anyway (`typeof mod.configureTelemetry === 'function'`). Not
   because of bindgen now, but because a phone can be running an older binary than the JS bundle.
 
@@ -1042,7 +1069,10 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   into SVG text and having Skia parse it back, for every layer of every publication, was 43% of
   region render time on the 2026-10-18 profile. A stroke width or dash interval drawn under
   `drawTileLayers` must be divided by `k`. A blur must see one path for the whole region
-  (`assembleRegionPath`), or it draws a false park edge on every tile seam.
+  (`assembleRegionPath`), or it draws a false park edge on every tile seam. An OUTLINED area is
+  the opposite: it must draw tile by tile under `clipToTile`, or the flat cut where a neighbour's
+  clip buffer ends is stroked as a wall through every house it crosses
+  (`bun scripts/map-shot.ts --places tileseam --zooms 17`).
 - **Say who consumes an offscreen image** (`render/offscreen.ts`). `same-thread` stays a GPU
   texture; `ui` is read back to CPU memory because Skia's GPU contexts are per thread. RN Skia's
   `drawAsImageFromPicture` always reads back, which stalled the JS thread on the GPU three extra

@@ -9,6 +9,8 @@ import {
   inviteCandidates,
   offeredCount,
   isWebClaimLink,
+  isWebSetupLink,
+  setupLinkBoard,
   pairingOffers,
   repeaterErrorCopy,
   repeatersByMachine,
@@ -468,5 +470,21 @@ describe('combineLiveness', () => {
       lastContactAgeMs: 2_000,
     });
     expect(combineLiveness([undefined, null])).toBeNull();
+  });
+});
+
+describe('setup links', () => {
+  it('reads the board a setup QR code names', () => {
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup#id=2f89')).toBe('2f89');
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup/?id=AB12')).toBe('ab12');
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup#id=2f8')).toBeNull();
+    expect(setupLinkBoard('https://streetcrypt.id/repeater/setup')).toBeNull();
+  });
+
+  it('is never a claim link, and a claim link is never one', () => {
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/setup#id=2f89')).toBe(true);
+    expect(isWebClaimLink('https://streetcrypt.id/repeater/setup#id=2f89')).toBe(false);
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/claim#t=a&s=b')).toBe(false);
+    expect(isWebSetupLink('https://streetcrypt.id/repeater/setups')).toBe(false);
   });
 });

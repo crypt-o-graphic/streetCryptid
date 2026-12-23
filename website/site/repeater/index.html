@@ -318,6 +318,12 @@
                     signed in. Add <code>--linger</code> to keep it running after you sign out.
                   </li>
                   <li>
+                    It installs new releases by itself, only ones signed with streetCryptid's
+                    release key, and keeps the same identity and settings. Add
+                    <code>--auto-update off</code> to update by hand with
+                    <code>sudo ./streetcryptid-repeater update --system</code>.
+                  </li>
+                  <li>
                     Run <code>./streetcryptid-repeater settings --keep-awake on</code> so the
                     machine doesn't sleep on mains power. Diagnostics stay off unless you add
                     <code>--telemetry on</code>.
@@ -452,19 +458,19 @@
               <li>
                 <h2>Set it up from your phone</h2>
                 <p>
-                  In streetCryptid, go to <strong>Settings</strong> &gt;
-                  <strong>Repeaters</strong> &gt; <strong>Add a repeater</strong> &gt;
-                  <strong>New board over Bluetooth</strong>. Name it, pick its Wi-Fi network, and
-                  the app claims it.
+                  Scan the QR code on its screen with your phone's camera, or in streetCryptid go to
+                  <strong>Settings</strong> &gt; <strong>Repeaters</strong> &gt;
+                  <strong>Add a repeater</strong> &gt; <strong>New board over Bluetooth</strong>.
+                  Name it, pick its Wi-Fi network, and the app claims it.
                 </p>
               </li>
 
               <li>
                 <h2>Leave it plugged in</h2>
                 <p>
-                  It updates itself. To move it to another network, hold its setup button for 5
-                  seconds: the green button on top of a reTerminal E1002, BOOT on a T-Dongle-S3
-                  Plus.
+                  It updates itself. To reset it, to move it to another network or give it away,
+                  hold its setup button for 5 seconds: the green button on top of a reTerminal
+                  E1002, BOOT on a T-Dongle-S3 Plus. Then set it up again from your phone.
                 </p>
               </li>
             </ol>

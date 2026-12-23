@@ -3,9 +3,9 @@ import { gunzipSync } from 'fflate';
 import type { GeometrySource, PreviewListener } from './geometry-source';
 import { EMPTY_GEOMETRY, mergeGeometry } from './geometry-source';
 import { decodeMvtTile } from './mvt-mapping';
-import { packGeometry, type PackedGeometry } from './packed-geometry';
+import { packGeometry, withTileRect, type PackedGeometry } from './packed-geometry';
 import type { TileByteSource, TilePayload } from './tile-bytes';
-import type { TileCoord } from './tile-math';
+import { tileWorldRect, type TileCoord } from './tile-math';
 import { addMapPerfMetric, captureMapPerfMetricScope, perfNow } from '../perf/map-perf';
 
 /**
@@ -85,10 +85,14 @@ export class DecodingGeometrySource implements GeometrySource {
     const parts = payload === null ? [] : partsOf(payload);
     if (!parts.length) return EMPTY_GEOMETRY;
     const decodeStarted = metrics ? perfNow() : 0;
-    const geometry = await this.decode(parts, tile);
+    const geometry = await this.decodeTile(parts, tile);
     addMapPerfMetric('tileDecodeCalls', 1, metrics);
     if (metrics) addMapPerfMetric('tileDecodeMs', perfNow() - decodeStarted, metrics);
     return geometry;
+  }
+
+  private async decodeTile(parts: readonly Uint8Array[], tile: TileCoord): Promise<PackedGeometry> {
+    return withTileRect(await this.decode(parts, tile), tileWorldRect(tile));
   }
 
   async getPreview(tiles: readonly TileCoord[], onStage: PreviewListener): Promise<void> {
@@ -96,7 +100,7 @@ export class DecodingGeometrySource implements GeometrySource {
       const geometry = mergeGeometry(
         await Promise.all(
           entries.map(({ tile, bytes }) =>
-            bytes && bytes.byteLength ? this.decode([bytes], tile) : EMPTY_GEOMETRY
+            bytes && bytes.byteLength ? this.decodeTile([bytes], tile) : EMPTY_GEOMETRY
           )
         )
       );

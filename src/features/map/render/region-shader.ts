@@ -29,7 +29,7 @@ import {
   type Rgb,
 } from '../core/types';
 import type { MapRegion } from '../engine/map-engine';
-import type { PackedGeometry } from '../tiles/packed-geometry';
+import type { PackedGeometry, PackedTile } from '../tiles/packed-geometry';
 import { buildCellStateImage } from './cell-state-image';
 import { cellLatticePath, cellRimPath, exploredCellPath } from './cell-overlay-paths';
 import { GHOST_LATTICE_WIDTH } from '../core/hex-lattice';
@@ -43,6 +43,7 @@ import {
   aeroLinePath,
   assembleRegionPath,
   buildingBins,
+  clipToTile,
   drawTileLayers,
   transitPath,
 } from './tile-paths';
@@ -345,9 +346,10 @@ function drawCellOverlays(
  *
  * Drawn back to front — apron fill, aerodrome boundary, taxiways, runways, then
  * buildings (see {@link AERO_AREA_DRAW_ORDER}) — so the ground reads first and
- * the terminal sits on top of the apron it stands on. Fills use NON-ZERO winding for the reason `mask-image.ts`
- * documents: neighbouring MVT tiles share a clip buffer, so area features
- * genuinely overlap and even-odd would XOR the overlap into a hole.
+ * the terminal sits on top of the apron it stands on. Outlined areas draw tile
+ * by tile, each clipped to the ground its tile owns ({@link clipToTile}):
+ * neighbouring MVT tiles share a clip buffer, and stroking both copies draws the
+ * buffer's cut edge straight through every building it crosses.
  *
  * The ink is `palette.building` — its own scheme entry, because this layer has
  * to read as built *material* rather than as a label drawn over the field. Older
@@ -382,7 +384,7 @@ function drawStructures(
       style.strokeAlpha > 0
         ? strokePaint(ink, AERODROME_STROKE_WIDTH, style.strokeAlpha * reveal)
         : null;
-    drawTileLayers(canvas, tiles, origin, scale, (tile, k) => {
+    const draw = (tile: PackedTile, k: number) => {
       const path = aeroAreaPath(tile, kindIndex);
       if (!path) return;
       if (fill) canvas.drawPath(path, fill);
@@ -395,7 +397,8 @@ function drawStructures(
         if (dash) stroke.setPathEffect(dash);
       }
       canvas.drawPath(path, stroke);
-    });
+    };
+    drawTileLayers(canvas, tiles, origin, scale, draw, { clip: true });
   }
 
   // Taxiways under runways: a runway is the landmark and must never be crossed
@@ -421,47 +424,64 @@ function drawStructures(
 
   const buildingStyle = buildingsFromTileZoom(region.spec.tileZoom) ? buildingStyleFor(zoom) : null;
   if (buildingStyle) {
-    // One region path (clips need one): every footprint big enough at this zoom.
-    const path = assembleRegionPath(tiles, origin, scale, (tile) =>
-      buildingBins(tile)
-        .filter((bin) => bin.minZoom <= zoom)
-        .map((bin) => bin.path)
-    );
-    if (path) {
+    // One path per tile (the hatch clip needs one): every footprint big enough at this zoom.
+    const footprints = tiles.flatMap((tile) => {
+      const path = assembleRegionPath([tile], origin, scale, () =>
+        buildingBins(tile)
+          .filter((bin) => bin.minZoom <= zoom)
+          .map((bin) => bin.path)
+      );
+      return path ? [{ tile, path }] : [];
+    });
+    const eachTile = (draw: (path: SkPath) => void) => {
+      for (const { tile, path } of footprints) {
+        canvas.save();
+        clipToTile(canvas, tile, origin, scale);
+        draw(path);
+        canvas.restore();
+      }
+    };
+    if (footprints.length) {
       const explored = explorationEnabled
         ? Skia.Path.MakeFromSVGString(exploredCellPath(region.cellField, region.spec))
         : null;
+      const { fillAlpha, strokeWidth } = buildingStyle;
       if (explorationEnabled) {
         canvas.save();
         if (explored) canvas.clipPath(explored, ClipOp.Difference, true);
         const ghost = buildingGhostInk(ink, palette.bg);
-        canvas.drawPath(
-          path,
-          fillPaint(ghost, buildingStyle.fillAlpha * BUILDING_GHOST_ALPHA * reveal)
-        );
-        if (buildingStyle.strokeWidth !== null) {
-          canvas.drawPath(
-            path,
-            strokePaint(
-              ghost,
-              buildingStyle.strokeWidth,
-              BUILDING_STROKE_ALPHA * BUILDING_GHOST_ALPHA * reveal
-            )
-          );
-        }
+        const fill = fillPaint(ghost, fillAlpha * BUILDING_GHOST_ALPHA * reveal);
+        const stroke =
+          strokeWidth === null
+            ? null
+            : strokePaint(
+                ghost,
+                strokeWidth,
+                BUILDING_STROKE_ALPHA * BUILDING_GHOST_ALPHA * reveal
+              );
+        eachTile((path) => {
+          canvas.drawPath(path, fill);
+          if (stroke) canvas.drawPath(path, stroke);
+        });
         canvas.restore();
       }
       if (!explorationEnabled || explored) {
         canvas.save();
         if (explored) canvas.clipPath(explored, ClipOp.Intersect, true);
-        canvas.drawPath(path, fillPaint(ink, buildingStyle.fillAlpha * reveal));
-        if (buildingStyle.hatch) drawBuildingHatch(canvas, path, region, ink, reveal);
-        if (buildingStyle.strokeWidth !== null) {
-          canvas.drawPath(
-            path,
-            strokePaint(ink, buildingStyle.strokeWidth, BUILDING_STROKE_ALPHA * reveal)
-          );
-        }
+        const fill = fillPaint(ink, fillAlpha * reveal);
+        const hatch = buildingStyle.hatch
+          ? Skia.Path.MakeFromSVGString(buildHatchPath(region.spec))
+          : null;
+        const hatchPaint = strokePaint(ink, BUILDING_HATCH_WIDTH, BUILDING_HATCH_ALPHA * reveal);
+        const stroke =
+          strokeWidth === null
+            ? null
+            : strokePaint(ink, strokeWidth, BUILDING_STROKE_ALPHA * reveal);
+        eachTile((path) => {
+          canvas.drawPath(path, fill);
+          if (hatch) drawBuildingHatch(canvas, path, hatch, hatchPaint);
+          if (stroke) canvas.drawPath(path, stroke);
+        });
         canvas.restore();
       }
       explored?.dispose();
@@ -473,25 +493,17 @@ function drawStructures(
 
 /**
  * The diagonal hatch that gives footprints a material of their own, clipped to
- * the batched building path.
+ * one tile's batched building path.
  *
- * One region-wide hatch path clipped once, rather than per-footprint hatching:
- * a city region holds thousands of buildings, and they all want the same lines.
+ * One region-wide hatch path shared by every tile, rather than per-footprint
+ * hatching: a city region holds thousands of buildings, they all want the same
+ * lines, and the lines have to run on unbroken across a tile boundary.
  * Drawn between the fill and the outline so the outline stays the crispest edge.
  */
-function drawBuildingHatch(
-  canvas: SkCanvas,
-  clip: SkPath,
-  region: MapRegion,
-  ink: Rgb,
-  reveal: number
-): void {
-  const hatch = Skia.Path.MakeFromSVGString(buildHatchPath(region.spec));
-  if (!hatch) return;
-
+function drawBuildingHatch(canvas: SkCanvas, clip: SkPath, hatch: SkPath, paint: SkPaint): void {
   canvas.save();
   canvas.clipPath(clip, ClipOp.Intersect, true);
-  canvas.drawPath(hatch, strokePaint(ink, BUILDING_HATCH_WIDTH, BUILDING_HATCH_ALPHA * reveal));
+  canvas.drawPath(hatch, paint);
   canvas.restore();
 }
 

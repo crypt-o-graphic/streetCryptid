@@ -1,4 +1,4 @@
-import { type Href, useRouter } from 'expo-router';
+import { type Href, useLocalSearchParams, useRouter } from 'expo-router';
 import type {
   NativeRepeaterSetupAccessory,
   NativeRepeaterSetupInfo,
@@ -64,12 +64,18 @@ export type SetupStep =
  * a minute); STARTING polls for the claim link while it syncs its clock and starts its node. A
  * board that is already claimed (its owner held the button to move it to another network) ends
  * at DONE instead of the claim screen.
+ *
+ * Opened from the QR code a board's screen shows (`?board=<short id>`, `+native-intent.tsx`), FIND
+ * starts on its own: the person has just pointed the phone at the board. And the claim link goes
+ * to the claim screen with `auto`, which claims at once: setting a board up is asking to own it.
  */
 export default function SetupBoardScreen() {
   const { chrome } = useRepeaterChrome();
   const insets = useSafeAreaInsets();
   const reducedMotion = useReducedMotion();
   const router = useRouter();
+  const params = useLocalSearchParams<{ board?: string }>();
+  const fromQr = typeof params.board === 'string' && params.board.length > 0;
   const client = useMemo(() => getBoardSetupClient(), []);
   const [state, setState] = useState<SetupStep>({ step: 'find', error: null });
   const [password, setPassword] = useState('');
@@ -226,7 +232,7 @@ export default function SetupBoardScreen() {
         // The pairing (Android) has done its job; the claim goes over the internet from here.
         await client.end(true);
         router.replace(
-          `/settings/repeaters/claim?claim=${encodeURIComponent(outcome.url)}` as Href
+          `/settings/repeaters/claim?claim=${encodeURIComponent(outcome.url)}&auto=1` as Href
         );
         return;
       }
@@ -240,6 +246,15 @@ export default function SetupBoardScreen() {
       fail(e);
     }
   }
+
+  // Scanned off the board's screen: look for it straight away, once.
+  const autoFound = useRef(false);
+  useEffect(() => {
+    if (!fromQr || autoFound.current || !client) return;
+    autoFound.current = true;
+    void find();
+    // eslint-disable-next-line react-hooks/exhaustive-deps -- once per screen, on arrival
+  }, [fromQr, client]);
 
   const boardLabel = (info: NativeRepeaterSetupInfo) => info.name ?? shortId(info.endpointId);
   let mode = 'SET UP A REPEATER';
