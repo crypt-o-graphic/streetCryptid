@@ -71,7 +71,7 @@ import type {
 } from '../core/types';
 import { projectHexLattice } from '../core/hex-lattice';
 import { locateCamera } from '../core/locate-camera';
-import { clusterMarkers } from '../core/marker-clusters';
+import { clusterMarkers, separatesByZoom } from '../core/marker-clusters';
 import { PLACED_OCEAN_CRYPTIDS } from '../core/ocean-cryptids';
 import type { LiveReadoutStore } from '../hooks/live-readout';
 import { useMapEngine } from '../hooks/use-map-engine';
@@ -158,7 +158,10 @@ const CLUSTER_OVERLAP_PX = 44;
 /**
  * Largest group still worth drawing as a full stack of avatars and name rows.
  * Past this it collapses to one `FriendClusterPuck` — a dozen stacked ASCII
- * panels is taller than the viewport and reads as noise.
+ * panels is taller than the viewport and reads as noise — but only while zooming
+ * in can still break it up. A group at one place never separates, so it always
+ * gets the stack: the puck's "tap to zoom" would otherwise be the only way to
+ * see who is there, and it would never work.
  */
 const CLUSTER_STACK_MAX = 4;
 /**
@@ -1392,8 +1395,14 @@ export function MapView({
                   .join(':');
 
                 // Too many to stack: one puck with the count, tap to zoom until
-                // the group breaks apart again.
-                if (cluster.length > CLUSTER_STACK_MAX) {
+                // the group breaks apart again — when it can. Friends at the
+                // same place stay one group at every zoom, so they get the
+                // stack instead, or nobody could ever see who is there.
+                if (
+                  cluster.length > CLUSTER_STACK_MAX &&
+                  limits &&
+                  separatesByZoom(cluster, CLUSTER_OVERLAP_PX, limits.kMax)
+                ) {
                   return (
                     <FriendClusterPuck
                       inkColor={theme.chrome.ink}

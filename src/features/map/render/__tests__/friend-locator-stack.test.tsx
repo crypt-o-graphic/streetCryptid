@@ -111,6 +111,50 @@ describe('FriendLocatorStack', () => {
     expect(first.top + first.height).toBe(second.top + second.height);
   });
 
+  it('folds a crowd at one place into four cards and a +N, keeping every name row', () => {
+    const sharedValue = { value: 0 } as SharedValue<number>;
+    const names = ['moth', 'frog', 'wisp', 'yeti', 'kelp', 'newt', 'owl'];
+
+    act(() => {
+      renderer = create(
+        <FriendLocatorStack
+          friends={names.map((name) => ({
+            id: name,
+            handle: `@${name}`,
+            sigil: '(o)',
+            color: '#45d6bd',
+            // The selected friend sorts last; its card must still be drawn.
+            selected: name === 'owl',
+          }))}
+          onPress={jest.fn()}
+          panelColor="#00111f"
+          scale={sharedValue}
+          translateX={sharedValue}
+          translateY={sharedValue}
+          x={100}
+          y={200}
+        />
+      );
+    });
+
+    const panels = renderer.root
+      .findAllByProps({ accessibilityElementsHidden: true })
+      .filter((node) => typeof node.type === 'string');
+    const texts = panels.map((panel) =>
+      panel.findAllByType('Text' as never).map((node) => node.props.children)
+    );
+    expect(panels).toHaveLength(5);
+    expect(texts.flat().flat()).toContain('+');
+    expect(JSON.stringify(texts)).toContain('3');
+    // The selected friend's card is heavier-edged; it survived the fold.
+    expect(panels.some((panel) => panel.props.style?.[1]?.borderWidth === 1.4)).toBe(true);
+    for (const name of names) {
+      expect(
+        renderer.root.findByProps({ accessibilityLabel: `Open @${name}'s location history` })
+      ).toBeDefined();
+    }
+  });
+
   it('includes YOU as an independently selectable row in an overlapping stack', () => {
     const onPress = jest.fn();
     const onPressSelf = jest.fn();
