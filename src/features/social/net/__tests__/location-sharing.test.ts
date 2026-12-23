@@ -230,12 +230,14 @@ class FakeNativeModule {
 const mockHolder: {
   mod: FakeNativeModule;
   stashConfig: { baseUrl: string; ticket: string; psk: null } | null;
-} = { mod: new FakeNativeModule(), stashConfig: null };
+  wakeConfig: { baseUrl: string; psk: string } | null;
+} = { mod: new FakeNativeModule(), stashConfig: null, wakeConfig: null };
 
 jest.mock('iroh-location', () => ({
   getIrohLocation: () => mockHolder.mod,
   tryGetIrohLocation: () => mockHolder.mod,
   getStashConfig: () => mockHolder.stashConfig,
+  getWakeConfig: () => mockHolder.wakeConfig,
 }));
 
 // Keep persistence + key storage side-effect-free in the test (fall back to in-memory).
@@ -266,6 +268,7 @@ import {
   TRAIL_CHANGE_COALESCE_MS,
   type SharingSnapshot,
 } from '../location-sharing';
+import { loadPushWake, savePushWake } from '../push-wake';
 
 /**
  * A service started here owns a 4s pairing poll (and, once sharing is on, a live-request poll).
@@ -884,6 +887,84 @@ describe('LocationSharingService — native delivery targets', () => {
     expect(latest?.stashBaseUrl).toBe('https://stash.example.com');
     // Same order as `durablePeerTickets`: the stash is always-on and usually answers immediately.
     expect(latest?.peerTickets[0]).toBe('ticket-stash');
+  });
+
+  describe('silent wake pushes', () => {
+    const WAKE = { baseUrl: 'https://wake.example.com', psk: 'key' };
+    const configurePushWake = jest.fn();
+    const start = async () => {
+      mockHolder.stashConfig = {
+        baseUrl: 'https://stash.example.com',
+        ticket: 'ticket-stash',
+        psk: null,
+      };
+      const svc = makeService({ stash: { configured: true, registerNamespace: async () => {} } });
+      await svc.init('@me', 'mothman');
+      return svc;
+    };
+    beforeEach(() => {
+      configurePushWake.mockClear();
+      mockHolder.wakeConfig = WAKE;
+      Object.assign(mockHolder.mod, { configurePushWake });
+    });
+    afterEach(() => {
+      mockHolder.wakeConfig = null;
+    });
+
+    it('are asked for by default, from the service this build names, until turned off', async () => {
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('carry');
+      expect(svc.pushWakeState()).toEqual({ available: true, on: true });
+      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+
+      await svc.setPushWake(false);
+      expect(svc.pushWakeState()).toEqual({ available: true, on: false });
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+
+      // Nothing else turns them back on.
+      await svc.setOfficialRepeaterUse('read');
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+    });
+
+    it('ask for nothing before a stored opt-out could have been read', async () => {
+      const svc = makeService();
+      await svc.setOfficialRepeaterUse('carry');
+      expect(configurePushWake).not.toHaveBeenCalled();
+    });
+
+    it('remember an opt-out across launches', async () => {
+      const kv = new Map<string, string>();
+      const store = {
+        get: async (key: string) => kv.get(key) ?? null,
+        set: async (key: string, value: string) => void kv.set(key, value),
+        remove: async (key: string) => void kv.delete(key),
+      };
+      expect(await loadPushWake(store)).toBe(true);
+      await savePushWake(store, false);
+      expect(await loadPushWake(store)).toBe(false);
+    });
+
+    it('stop when the official repeater is switched off, and come back with it', async () => {
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('read');
+      await svc.setPushWake(true);
+
+      await svc.setOfficialRepeaterUse('off');
+      expect(svc.pushWakeState()).toEqual({ available: false, on: true });
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+
+      await svc.setOfficialRepeaterUse('carry');
+      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+    });
+
+    it('are withdrawn by a build that names no service', async () => {
+      mockHolder.wakeConfig = null;
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('carry');
+      await svc.setPushWake(true);
+      expect(svc.pushWakeState().available).toBe(false);
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, '', '');
+    });
   });
 
   /**

@@ -72,6 +72,8 @@ const IOS_ONLY: Record<string, string> = {
     'iOS has no request API: the alert appears when a CBManager is created; Android asks from JS',
   ackNativeCapture:
     "answers the iOS runtime's hand-off assertion (HandOffAcks); Android's foreground service holds the process itself",
+  configurePushWake:
+    "location pushes for a parked iPhone (PushWake); Android's foreground service keeps running on its own",
   requestLocalNetworkAccess:
     'iOS has no request API: a Bonjour probe raises the alert; Android asks ACCESS_LOCAL_NETWORK from JS',
 };

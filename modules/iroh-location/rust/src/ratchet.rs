@@ -144,6 +144,14 @@ pub const STATE_LEN: usize = 1      // version
 pub struct MessageKey([u8; KEY_LEN]);
 
 impl MessageKey {
+    /// Rebuild a key that left the ratchet inside a wake-kit ticket (`wake_kit.rs`).
+    ///
+    /// The only constructor outside the chain step. "One key, one AEAD invocation" still holds,
+    /// because the kit hands each ticket out at most once and marks it spent before it does.
+    pub(crate) fn from_ticket(bytes: [u8; KEY_LEN]) -> Self {
+        Self(bytes)
+    }
+
     /// Hand the key to `f` exactly once, then scrub it.
     pub fn use_once<T>(mut self, f: impl FnOnce(&[u8; KEY_LEN]) -> T) -> T {
         let out = f(&self.0);

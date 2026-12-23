@@ -29,7 +29,8 @@ import { useRepeaters } from '../hooks/use-repeaters';
  * - OFFICIAL REPEATER: the first-party hosted one (the trail stash, in code). Two switches, because
  *   sending and receiving are separate there: carry your trail on it, and read friends from it.
  *   Carrying implies reading. Turning carrying off leaves reading on — most friends are reachable
- *   only there — and a phone that carries itself on its own repeater can stop at that.
+ *   only there — and a phone that carries itself on its own repeater can stop at that. An iPhone
+ *   that uses it is also woken by a location push (`wake/`) unless that is switched off.
  * - WHO CARRIES YOUR LOCATION: your own roster (opening Your repeaters, where its machines, policy
  *   and people live), and every other roster that carries you. Off is a Withdraw.
  * - OFFERED: rosters on friends' cards (§4.2) or offered at pairing. On asks first, in a sheet that
@@ -49,7 +50,7 @@ export default function RepeatersScreen() {
   const repeaters = useRepeaters({ refreshNames: true });
   const { status, sections, error, busyRoster } = repeaters;
   const [actionError, setActionError] = useState<string | null>(null);
-  const { snapshot, setOfficialRepeaterUse } = useLocationSharing();
+  const { snapshot, setOfficialRepeaterUse, setPushWake } = useLocationSharing();
   const [officialBusy, setOfficialBusy] = useState(false);
   const [asking, setAsking] = useState<RosterView | null>(null);
   const [askError, setAskError] = useState<string | null>(null);
@@ -118,6 +119,27 @@ export default function RepeatersScreen() {
             />
           }
         />
+        {snapshot?.pushWake.available ? (
+          <GroupRow
+            title="Allow phone to wake and sync"
+            text="Using this feature sends a device-specific identifier to streetCryptid’s wake server. We use it only to wake your phone and never log it, but bad actors could get data about you in adversarial network conditions."
+            right={
+              <RowSwitch
+                value={snapshot.pushWake.on}
+                accent={chrome.green}
+                accessibilityLabel="Allow phone to wake and sync"
+                onChange={(on) =>
+                  void run(
+                    setPushWake(on).then(
+                      () => null,
+                      () => 'Couldn’t change that. Try again.'
+                    )
+                  )
+                }
+              />
+            }
+          />
+        ) : null}
       </GroupCard>
     </Group>
   ) : null;

@@ -17,6 +17,11 @@
 > currently reads a static bearer). Keep in sync with the streetCryptid app's
 > `ARCHITECTURE.md` (§5–6, §9, §10).
 
+> **Push-to-sync was removed (2026-12-15).** It was never switched on in production, and it paired
+> push tokens with namespaces. Everything below about waking phones, push tokens, subscriptions and
+> APNs/FCM is history. The wake service (`wake/README.md`) replaces it, on a timer and knowing
+> nothing about trails.
+
 > **Repository note.** This is the extracted, self-contained server. The `§N`
 > references throughout point at the streetCryptid **app** repo's internal
 > `docs/social/ARCHITECTURE.md`, which is not shipped here — they are kept as design

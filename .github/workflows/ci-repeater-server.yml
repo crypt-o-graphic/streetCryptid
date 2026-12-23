@@ -1,7 +1,8 @@
 name: CI / repeater server
 
 # The hosted stash and the Linux repeater daemon (`repeater/server`, crate `trail-stash`) and the
-# roster/wire crate it shares with the phone (`repeater/protocol`). Called only from `ci.yml`.
+# roster/wire crate it shares with the phone (`repeater/protocol`), plus the wake service (`wake/`).
+# Called from `ci.yml` and `release-wake.yml`.
 #
 # Both crates are members of the root Cargo workspace, which also holds the phone's crates. Every
 # cargo command here names its packages: `--workspace` would build the phone too, and features on
@@ -57,6 +58,9 @@ jobs:
       - name: cargo test (live node + repeater)
         run: cargo test --locked --profile repeater-test -p trail-stash --features live -- --test-threads=4
 
+      - name: cargo test (wake service)
+        run: cargo test --locked --profile repeater-test -p streetcryptid-wake
+
   helm:
     name: Helm lint
     runs-on: ubuntu-latest
@@ -71,7 +75,9 @@ jobs:
         uses: azure/setup-helm@1a275c3b69536ee54be43f2070a358922e12c8d4 # v4.3.1
 
       - name: helm lint
-        run: helm lint --strict repeater/server/charts/trail-stash
+        run: |
+          helm lint --strict repeater/server/charts/trail-stash
+          helm lint --strict wake/charts/streetcryptid-wake --set existingSecret=lint
 
   image:
     name: Image build
@@ -96,3 +102,11 @@ jobs:
           push: false
           platforms: linux/amd64
           cache-from: type=gha,scope=repeater-image-amd64
+
+      - name: Build the wake service image
+        uses: docker/build-push-action@10e90e3645eae34f1e60eeb005ba3a3d33f178e8 # v6.19.2
+        with:
+          context: .
+          file: wake/Dockerfile
+          push: false
+          platforms: linux/amd64

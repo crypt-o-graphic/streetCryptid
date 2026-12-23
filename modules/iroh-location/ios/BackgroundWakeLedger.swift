@@ -134,6 +134,34 @@ enum BackgroundWakeLedger {
   private static let refreshOsDueAt = "sc.bg.refresh_os_due_at_ms"
   private static let refreshOsProbedAt = "sc.bg.refresh_os_probed_at_ms"
 
+  /// Location-push wakes (`PushWake`): what THIS process did to make them possible. What the
+  /// extension did with each push is `WakeExtensionLedger`'s, in the App Group.
+  private static let pushUploadFailed = "sc.bg.push_upload_failed"
+  private static let kitMinted = "sc.bg.kit_minted"
+  private static let kitMintFailed = "sc.bg.kit_mint_failed"
+  private static let kitHoldExpired = "sc.bg.kit_hold_expired"
+  /// State, not counts: not reset.
+  private static let pushRegistrationError = "sc.bg.push_registration_error"
+  private static let pushTokenAt = "sc.wake.token_at_ms"
+  private static let kitMintedAt = "sc.bg.kit_minted_at_ms"
+  private static let kitRecipients = "sc.bg.kit_recipients"
+  private static let kitMintError = "sc.bg.kit_mint_error"
+  private static let identityShareStatus = "sc.bg.identity_share_status"
+
+  /// Silent pushes (`SilentWake`), which run this process. `received` against the service's
+  /// six-hourly schedule says how many Apple and iOS let through; `fix` how many found a fresh
+  /// position.
+  private static let silentReceived = "sc.bg.silent_received"
+  private static let silentCompleted = "sc.bg.silent_completed"
+  private static let silentDeadline = "sc.bg.silent_deadline"
+  private static let silentSkipped = "sc.bg.silent_skipped"
+  private static let silentFix = "sc.bg.silent_fix"
+  private static let silentUploadFailed = "sc.bg.silent_upload_failed"
+  /// State, not counts: not reset.
+  private static let silentLastAt = "sc.bg.silent_last_at_ms"
+  private static let silentRegistrationError = "sc.bg.silent_registration_error"
+  private static let silentTokenAt = "sc.wake.bg_token_at_ms"
+
   /// Marks of an open window. Absent means nothing is being timed, which is the ordinary state of a
   /// foregrounded app.
   private static let openCpu = "sc.bg.open_cpu_ms"
@@ -516,6 +544,128 @@ enum BackgroundWakeLedger {
     defaults.set(nowMs(), forKey: refreshOsProbedAt)
   }
 
+  // MARK: - Location-push wakes
+
+  static func notePushUpload(ok: Bool) {
+    if !ok { bump(pushUploadFailed) }
+  }
+
+  /// Why iOS gave no location-push token (`not_always`, or the error's domain and code), or `nil`
+  /// once it has.
+  static func notePushRegistration(error: String?) {
+    if let error {
+      defaults.set(error, forKey: pushRegistrationError)
+    } else {
+      defaults.removeObject(forKey: pushRegistrationError)
+    }
+  }
+
+  /// A wake kit was minted (`recipients` friends in each ticket), or minting failed.
+  static func noteKitMint(recipients: Int?, error: String?) {
+    if let recipients {
+      bump(kitMinted)
+      defaults.set(nowMs(), forKey: kitMintedAt)
+      defaults.set(recipients, forKey: kitRecipients)
+      defaults.removeObject(forKey: kitMintError)
+    } else {
+      bump(kitMintFailed)
+      defaults.set(String((error ?? "unknown").prefix(160)), forKey: kitMintError)
+    }
+  }
+
+  /// iOS's allowance ran out while a mint held it. Anything above zero is a fault: see
+  /// `WakeKitMinter`.
+  static func noteKitHoldExpired() {
+    bump(kitHoldExpired)
+  }
+
+  /// The Keychain's answer when the identity was last shared with the extension (0 is success;
+  /// -34018 is a build without the App Group).
+  static func noteIdentityShare(_ status: Int32) {
+    defaults.set(Int(status), forKey: identityShareStatus)
+  }
+
+  // MARK: - Silent pushes
+
+  static func noteSilentReceived() {
+    bump(silentReceived)
+    defaults.set(nowMs(), forKey: silentLastAt)
+  }
+
+  /// `reason` is `SilentWake`'s: `completed`, `deadline` or `skipped`.
+  static func noteSilentEnded(_ reason: String, hadFix: Bool) {
+    switch reason {
+    case "completed": bump(silentCompleted)
+    case "deadline": bump(silentDeadline)
+    default: bump(silentSkipped)
+    }
+    if hadFix { bump(silentFix) }
+  }
+
+  static func noteSilentUpload(ok: Bool) {
+    if !ok { bump(silentUploadFailed) }
+  }
+
+  /// Why iOS gave no ordinary push token (the error's domain and code), or `nil` once it has.
+  static func noteSilentRegistration(error: String?) {
+    if let error {
+      defaults.set(error, forKey: silentRegistrationError)
+    } else {
+      defaults.removeObject(forKey: silentRegistrationError)
+    }
+  }
+
+  /// `silent_*`: the pushes that run the app. A phone with a fresh `silent_token_age_ms` and no
+  /// `silent_received` for a day is one iOS has stopped delivering them to (it rations them, and
+  /// never delivers to an app its owner force-quit).
+  private static func silentSnapshot(into out: inout [String: Any]) {
+    for (key, name) in [
+      (silentReceived, "silent_received"), (silentCompleted, "silent_completed"),
+      (silentDeadline, "silent_deadline"), (silentSkipped, "silent_skipped"),
+      (silentFix, "silent_fix"), (silentUploadFailed, "silent_upload_failed"),
+    ] {
+      out[name] = defaults.integer(forKey: key)
+    }
+    if let last = defaults.object(forKey: silentLastAt) as? Double {
+      out["silent_last_age_ms"] = Int(max(0, nowMs() - last))
+    }
+    if let at = defaults.object(forKey: silentTokenAt) as? Double, at > 0 {
+      out["silent_token_age_ms"] = Int(max(0, nowMs() - at))
+    }
+    if let error = defaults.string(forKey: silentRegistrationError) {
+      out["silent_registration_error"] = error
+    }
+  }
+
+  /// `push_*` and `kit_*`: whether this phone can be woken at all. `ext_*`: what happened when it
+  /// was. A phone with `push_enabled`, a fresh `push_token_age_ms` and a kit on disk that shows no
+  /// `ext_begun` is one Apple or iOS is not delivering to.
+  private static func pushSnapshot(into out: inout [String: Any]) {
+    out["push_upload_failed"] = defaults.integer(forKey: pushUploadFailed)
+    out["kit_minted"] = defaults.integer(forKey: kitMinted)
+    out["kit_mint_failed"] = defaults.integer(forKey: kitMintFailed)
+    out["kit_hold_expired"] = defaults.integer(forKey: kitHoldExpired)
+    out["push_enabled"] = PushWake.isEnabled
+    if let at = defaults.object(forKey: pushTokenAt) as? Double, at > 0 {
+      out["push_token_age_ms"] = Int(max(0, nowMs() - at))
+    }
+    if let error = defaults.string(forKey: pushRegistrationError) {
+      out["push_registration_error"] = error
+    }
+    if let at = defaults.object(forKey: kitMintedAt) as? Double {
+      out["kit_minted_age_ms"] = Int(max(0, nowMs() - at))
+      out["kit_recipients"] = defaults.integer(forKey: kitRecipients)
+    }
+    if let error = defaults.string(forKey: kitMintError) { out["kit_mint_error"] = error }
+    if let status = defaults.object(forKey: identityShareStatus) as? Int {
+      out["identity_share_status"] = status
+    }
+    out["kit_on_disk"] =
+      WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+    WakeExtensionLedger.snapshot(into: &out)
+    silentSnapshot(into: &out)
+  }
+
   /// The `refresh_*` attributes. `refresh_overdue_ms` is how far past its earliest date the pending
   /// request is: positive and climbing means iOS is holding a request it will not run.
   private static func refreshSnapshot(into out: inout [String: Any]) {
@@ -655,6 +805,7 @@ enum BackgroundWakeLedger {
     out["publish_held_ms_total"] = Int(defaults.double(forKey: publishHeldMsTotal))
     out["publish_held_ms_max"] = Int(defaults.double(forKey: publishHeldMsMax))
     refreshSnapshot(into: &out)
+    pushSnapshot(into: &out)
     if let at = defaults.object(forKey: pullOpenAt) as? Double {
       out["pull_open"] = true
       out["pull_open_age_ms"] = Int(Date().timeIntervalSince1970 * 1000 - at)
@@ -684,11 +835,16 @@ enum BackgroundWakeLedger {
       refreshSubmitted, refreshSubmitFailed, refreshFired, refreshCompleted, refreshExpired,
       refreshSkipped, refreshDelayMsTotal, refreshDelayMsMax,
     ]
+    let pushes = [
+      pushUploadFailed, kitMinted, kitMintFailed, kitHoldExpired, silentReceived, silentCompleted,
+      silentDeadline, silentSkipped, silentFix, silentUploadFailed,
+    ]
+    WakeExtensionLedger.reset()
     for key in [
       wakes, bgLaunches, jsBoots, cpuTotal, cpuMax, wallTotal, wallAtCpuMax, syncs, dropped,
       windowsOrphaned,
     ]
-      + groups + pulls + publishes + refreshes
+      + groups + pulls + publishes + refreshes + pushes
     {
       defaults.removeObject(forKey: key)
     }
