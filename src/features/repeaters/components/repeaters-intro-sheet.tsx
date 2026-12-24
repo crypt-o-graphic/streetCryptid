@@ -22,19 +22,19 @@ export const REPEATERS_INTRO_ROWS: readonly {
   {
     title: 'Your hardware, your control',
     icon: { ios: 'desktopcomputer', android: 'computer', web: 'computer' },
-    text: 'A repeater does what the stash does, on a computer you run. Run as many as you want.',
+    text: 'Repeaters hold your location for friends while your phone sleeps. Now you can run your own.',
   },
   {
     title: 'Go serverless',
     icon: { ios: 'icloud.slash', android: 'cloud_off', web: 'cloud_off' },
-    text: 'Choose how you use the official repeater. Sending and receiving toggles are now in settings.',
+    text: 'Turn off the official repeater whenever you want.',
   },
   {
     title: 'Open to your friends',
     icon: { ios: 'person.2', android: 'group', web: 'group' },
-    text: 'Invite friends to use your repeaters too.',
+    text: 'Invite friends to use yours.',
     // Friends' offers are listed under Offered in Settings → Repeaters.
-    cta: 'See if any of your friends have one set up',
+    cta: 'See if your friends have one',
   },
 ];
 

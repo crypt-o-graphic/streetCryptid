@@ -29,7 +29,7 @@ export function OnboardingReplayRow({ accent }: { accent: string }) {
       <View style={styles.copy}>
         <ThemedText type="smallBold">Replay onboarding</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
-          Setup and every permission step, as on a fresh install. Answers are saved.
+          Your answers are saved.
         </ThemedText>
       </View>
       <Pressable

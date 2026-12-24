@@ -187,7 +187,7 @@ export function PairingRepeaterCards({
         <OfferCard
           chrome={chrome}
           label="THEIR REPEATERS"
-          text={`${from} is sharing ${count(theirs.length)}. You’re joining ${offer.accepting.size}.`}
+          text={`Joining ${offer.accepting.size} of ${theirs.length}`}
           accent
           disabled={disabled}
           onPress={() => setOpen('theirs')}
@@ -197,11 +197,7 @@ export function PairingRepeaterCards({
         <OfferCard
           chrome={chrome}
           label="SHARE REPEATERS"
-          text={
-            offer.offering.size === 0
-              ? 'Sharing none'
-              : `Sharing ${offer.offering.size} of ${count(mine.length)}`
-          }
+          text={`Sharing ${offer.offering.size} of ${mine.length}`}
           disabled={disabled}
           onPress={() => setOpen('mine')}
         />
@@ -212,7 +208,7 @@ export function PairingRepeaterCards({
         title={
           friendLabel ? `SHARE REPEATERS WITH ${friendLabel.toUpperCase()}` : 'SHARE REPEATERS'
         }
-        detail={`Invite ${friendLabel ?? 'whoever you pair with'} to repeaters you use. They choose whether to join, once you acknowledge.`}
+        detail="They choose whether to join."
         rosters={mine}
         chosen={offer.offering}
         onToggle={offer.setOffering}
@@ -223,7 +219,7 @@ export function PairingRepeaterCards({
         visible={open === 'theirs'}
         chrome={chrome}
         title={`CARRY YOUR LOCATION ON ${from.toUpperCase()}’S REPEATERS?`}
-        detail="Starts when you acknowledge. Invite-only ones start once their invite arrives."
+        detail="Starts when you acknowledge."
         rosters={theirs}
         chosen={offer.accepting}
         onToggle={offer.setAccepting}
@@ -233,10 +229,6 @@ export function PairingRepeaterCards({
       />
     </View>
   );
-}
-
-function count(n: number): string {
-  return `${n} ${n === 1 ? 'repeater group' : 'repeater groups'}`;
 }
 
 function OfferCard({

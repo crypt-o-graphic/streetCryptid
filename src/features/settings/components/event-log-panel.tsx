@@ -187,9 +187,8 @@ export function EventLogPanel({ activeColor, warningColor }: EventLogPanelProps)
       {expanded ? (
         <View style={[styles.body, { borderTopColor: theme.backgroundSelected }]}>
           <ThemedText type="small" themeColor="textSecondary">
-            Live transport, pairing, delivery, and error history. Precise locations and credentials
-            are redacted; the newest {EVENT_LOG_MAX_ENTRIES.toLocaleString()} events are retained on
-            this device.
+            Precise locations and credentials are redacted. Keeps the newest{' '}
+            {EVENT_LOG_MAX_ENTRIES.toLocaleString()} events.
           </ThemedText>
           <View style={styles.controls}>
             <Pressable
@@ -221,7 +220,7 @@ export function EventLogPanel({ activeColor, warningColor }: EventLogPanelProps)
           </View>
           {paused ? (
             <ThemedText type="small" themeColor="textSecondary">
-              Paused — new events are still being recorded.
+              Paused. New events are still being recorded.
             </ThemedText>
           ) : null}
           <View style={styles.filterGroup}>

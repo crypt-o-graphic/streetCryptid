@@ -21,7 +21,7 @@
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
-        "NSBluetoothAlwaysUsageDescription": "streetCryptid uses Bluetooth while you arm Bump to find the phone you tap and start an encrypted pairing.",
+        "NSBluetoothAlwaysUsageDescription": "streetCryptid uses Bluetooth to find a friend's phone when you pair in person.",
         "NSLocalNetworkUsageDescription": "streetCryptid finds friends' phones on the same Wi-Fi so it can share your location directly, without routing through a relay.",
         "NSBonjourServices": ["_irohv1._udp", "_streetcryptid._tcp"],
         "UIBackgroundModes": ["location", "processing"],

@@ -138,7 +138,7 @@ describe('CryptidProfileEditor', () => {
 
     expect(onSave).not.toHaveBeenCalled();
     expect(find('save-profile').props.disabled).toBe(false);
-    expect(text()).toContain('Unsaved profile changes');
+    expect(text()).toContain('Unsaved changes');
 
     press('save-profile');
     await settle();

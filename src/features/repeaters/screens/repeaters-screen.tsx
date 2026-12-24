@@ -133,7 +133,7 @@ export default function RepeatersScreen() {
       <SettingsPage title="Repeaters">
         {officialGroup}
         <ThemedText type="small" themeColor="textSecondary">
-          Repeaters need the installed app, on a build that has them.
+          Repeaters need the installed app.
         </ThemedText>
       </SettingsPage>
     );
@@ -191,7 +191,7 @@ export default function RepeatersScreen() {
   return (
     <SettingsPage
       title="Repeaters"
-      subtitle="Computers that keep your sealed location for friends while your phone sleeps. They can never read it."
+      subtitle="Repeaters hold your location for friends while your phone sleeps. They can’t read it."
     >
       {error || actionError ? (
         <ThemedText accessibilityRole="alert" type="small" style={{ color: chrome.amber }}>
@@ -269,12 +269,7 @@ export default function RepeatersScreen() {
       ) : (
         <Group label="Your repeaters">
           <GroupCard>
-            <GroupRow
-              first
-              title="Add a repeater"
-              text="Run a repeater on any computer, then scan the QR code it shows."
-              onPress={addRepeater}
-            />
+            <GroupRow first title="Add a repeater" onPress={addRepeater} />
           </GroupCard>
         </Group>
       )}

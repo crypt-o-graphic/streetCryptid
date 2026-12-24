@@ -124,7 +124,7 @@ appId: com.unrealjune.streetcryptid
 # showed the SAS challenge" — a message about the handshake, for what was really impatience.
 # Waiting longer cannot mask a real failure: an expired session never renders a challenge at all.
 - extendedWaitUntil:
-    visible: 'Tap the figure displayed on their phone|Show them this figure'
+    visible: 'Tap the figure on their phone|Show them this figure'
     timeout: 120000
 
 # ROLE DETECTION IS KEYED ON THE HEADING TEXT, NOT ON testIDs.
@@ -164,10 +164,10 @@ appId: com.unrealjune.streetcryptid
       - tapOn:
           id: 'pairing-confirm-matched'
 
-# Picker — "Tap the figure displayed on their phone".
+# Picker — "Tap the figure on their phone".
 - runFlow:
     when:
-      visible: 'Tap the figure displayed on their phone'
+      visible: 'Tap the figure on their phone'
       timeout: 10000
     commands:
       - runScript: |

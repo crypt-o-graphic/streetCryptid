@@ -111,7 +111,7 @@ describe('ClaimRepeaterScreen', () => {
     expect(text()).toContain('SCANNED');
     await press('Claim the repeater');
     expect(mockRepeaters.claim).toHaveBeenCalledWith(LINK, false, true);
-    expect(text()).toContain('CERT CHECKED');
+    expect(text()).toContain('REPEATER\\nCLAIMED');
   });
 
   it('says why a claim was refused, and that nothing was added', async () => {

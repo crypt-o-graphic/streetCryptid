@@ -41,8 +41,7 @@ One permission
 
 ### subtitle
 
-Here’s what streetCryptid needs, and why. It works best with everything on, but you can say no to
-any of it and change your mind later in Settings.
+streetCryptid works best with everything on. You can change any of it later in Settings.
 
 ### continue
 
@@ -126,25 +125,22 @@ Turn on location
 
 Location all the time
 
-### title
-
-Allow all the time
-
 ### lede
 
-Most of your walking happens while the app is closed. Background access lets it keep up.
+Keeps your map and your friends up to date while the app is closed.
 
 ### summary
 
-Keep working while the app is closed.
+Keep up while the app is closed.
 
 ### note-ios
 
-Next, your phone will ask whether to change to “Always Allow.” Every so often iOS asks again and shows a map of where the app used your location. Choose “Always Allow” again. With “While Using,” you vanish from your friends’ maps whenever the app is closed.
+Choose “Always Allow,” now and whenever iOS asks again. With “While Using,” you vanish from your
+friends’ maps whenever the app is closed.
 
 ### note-android
 
-We’ll open your phone settings. Choose “Allow all the time,” then come back.
+In Settings, choose “Allow all the time,” then come back.
 
 ### action
 
@@ -156,13 +152,9 @@ Allow all the time
 
 Bluetooth
 
-### title
-
-Bluetooth for pairing
-
 ### lede
 
-Pair your phones by shaking them next to each other. It all happens over Bluetooth.
+Shake your phones next to each other to pair.
 
 ### summary
 
@@ -171,10 +163,6 @@ Pair with a friend in person.
 ### note-android
 
 Android calls this “Nearby devices.”
-
-### note-ios
-
-Next, your phone will ask to allow Bluetooth.
 
 ### action
 
@@ -186,24 +174,13 @@ Allow Bluetooth
 
 Local network
 
-### title
-
-Phones on your Wi-Fi
-
 ### lede
 
-When a friend is on the same Wi-Fi, your phones can talk directly, so fewer updates go missing and
-less goes over the internet.
+On the same Wi-Fi, your phones talk directly, so fewer updates go missing.
 
 ### summary
 
-Reach friends on the same Wi-Fi directly.
-
-### card: THE SHORT WAY ROUND (green)
-
-### note-ios
-
-Next, your phone will ask to find and connect to devices on your local network.
+Reach friends on the same Wi-Fi.
 
 ### action
 
@@ -215,21 +192,13 @@ Allow local network
 
 Notifications
 
-### title
-
-A notification while sharing
-
 ### lede
 
-Android requires a notification while streetCryptid uses your location in the background.
+Android requires one while you share in the background.
 
 ### summary
 
-Show when sharing is on.
-
-### card: ALWAYS VISIBLE (amber)
-
-It stays up for as long as sharing is on, so you can always tell.
+See when sharing is on.
 
 ### action
 
@@ -241,26 +210,13 @@ Allow notifications
 
 Physical activity
 
-### title
-
-Turn GPS off when you stop
-
 ### lede
 
-Your phone can tell when you are walking, driving or sitting still. streetCryptid uses that to
-switch GPS off while you stay put and back on when you move, which saves battery and data.
+Turns GPS off when you stop moving. Your activity never leaves your phone.
 
 ### summary
 
-Use GPS only while you are moving.
-
-### card: STAYS ON YOUR PHONE (green)
-
-Only "moving" or "still" is used, to decide when to run GPS. It is never shared or sent anywhere.
-
-### note
-
-If you skip it, streetCryptid notices a stop more slowly and keeps GPS on a little longer.
+Save battery when you stop moving.
 
 ### action
 
@@ -272,22 +228,13 @@ Allow physical activity
 
 Battery
 
-### title
-
-Keep sharing when the app is closed
-
 ### lede
 
-To keep sharing when the app is closed, set battery use to Unrestricted.
+Set battery use to Unrestricted so Android doesn’t stop sharing.
 
 ### summary
 
-Keep sharing on in the background.
-
-### note
-
-You can change this anytime in Settings → Apps → streetCryptid → Battery. If you skip it, we’ll
-notify you whenever sharing stops so you can turn it back on.
+Keep sharing in the background.
 
 ### action
 

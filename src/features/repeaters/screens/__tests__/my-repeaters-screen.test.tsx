@@ -119,9 +119,9 @@ describe('MyRepeatersScreen', () => {
     expect(text()).toContain('@sam');
   });
 
-  it('says how each machine has done this week', () => {
+  it('says when each machine was last heard from', () => {
     render();
-    expect(text()).toContain('answered 18 of 20 · 42 fixes delivered · heard from 3 min ago');
+    expect(text()).toContain('heard from 3 min ago');
   });
 
   it('removes a machine only on the second tap', async () => {

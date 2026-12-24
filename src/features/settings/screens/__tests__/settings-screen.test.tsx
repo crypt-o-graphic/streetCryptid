@@ -130,7 +130,7 @@ describe('SettingsScreen', () => {
       others: [],
     };
     expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe(
-      '2 machines · carried by 2 · 1 offered by friends'
+      'Carrying your location'
     );
     // A roster a friend offers is waiting on the person, so it is counted on the row too.
     act(() => renderer.unmount());
@@ -148,7 +148,9 @@ describe('SettingsScreen', () => {
     // A build with no official repeater uses none whatever the stored preference says, and the
     // menu is a summary of what is happening; reading friends from it carries nobody.
     snapshot.officialRepeater = { use: 'carry', effectiveUse: 'carry', configured: true };
-    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe('carried by 1');
+    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe(
+      'Carrying your location'
+    );
 
     act(() => renderer.unmount());
     snapshot.officialRepeater = { use: 'read', effectiveUse: 'read', configured: true };

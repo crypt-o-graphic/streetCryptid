@@ -73,7 +73,7 @@ describe('PermissionJourneyScreen', () => {
     render(FIRST);
     expect(texts()).toContain(COPY.location.title);
     expect(texts()).toContain(COPY['background-location'].summary);
-    expect(texts()).not.toContain(COPY['background-location'].title);
+    expect(texts()).not.toContain(COPY['background-location'].lede);
     expect(texts()).toContain(COPY.location.action);
     expect(byTestId('permission-step-location').length).toBeGreaterThan(0);
   });
@@ -85,7 +85,7 @@ describe('PermissionJourneyScreen', () => {
     // collapsed row shows too.
     expect(texts()).not.toContain(COPY.location.lede);
     expect(texts()).toContain(PERMISSIONS_PAGE_COPY.outcome.allowed);
-    expect(texts()).toContain(COPY['background-location'].title);
+    expect(texts()).toContain(COPY['background-location'].lede);
     expect(texts()).not.toContain(COPY['background-location'].summary);
     expect(byTestId('permission-step-background-location').length).toBeGreaterThan(0);
   });

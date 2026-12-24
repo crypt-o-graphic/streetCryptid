@@ -56,11 +56,7 @@ export default function MyRepeatersScreen() {
         {repeaters.status === 'ready' ? (
           <Group label="Machines">
             <GroupCard>
-              <GroupRow
-                first
-                title="No repeaters yet"
-                text="Run a repeater on any computer, then scan the QR code it shows."
-              />
+              <GroupRow first title="No repeaters yet" />
               <AddRow label="Add a repeater" accent={chrome.green} onPress={addRepeater} />
             </GroupCard>
           </Group>
@@ -111,13 +107,7 @@ export default function MyRepeatersScreen() {
         <GroupRow
           first
           title="Carry my location"
-          text={
-            mine.waiting
-              ? 'On. Waiting for acknowledgement.'
-              : mine.carriesMe
-                ? 'On these machines, sealed, for friends to pick up while your phone sleeps.'
-                : 'Off. These machines don’t keep your location.'
-          }
+          text={mine.waiting ? 'Waiting for acknowledgement.' : null}
           right={
             <RowSwitch
               value={mine.carriesMe}
@@ -155,7 +145,7 @@ export default function MyRepeatersScreen() {
                 }
                 below={confirmBelow(
                   key,
-                  'Once it hears, it stops carrying anyone and shows a new claim code. Getting it back means claiming it again.',
+                  'Once it hears, it stops carrying everyone. You’d have to claim it again to use it.',
                   label,
                   () => void run(repeaters.removeMachine(mine.rosterId, machine.id))
                 )}
@@ -184,9 +174,7 @@ export default function MyRepeatersScreen() {
             onChange={(next) => void run(repeaters.setPolicy(mine.rosterId, next === 'open'))}
           />
           <ThemedText type="small" themeColor="textSecondary">
-            {mine.open
-              ? 'All your friends and their friends can choose to use it.'
-              : 'Only people you invite. Nobody already carried is dropped.'}
+            {mine.open ? 'Your friends and their friends.' : 'People already on it stay.'}
           </ThemedText>
         </Group>
       ) : null}
@@ -274,15 +262,10 @@ export default function MyRepeatersScreen() {
         <Group label="Invite">
           <GroupCard>
             {mine.open ? (
-              <GroupRow
-                first
-                title="Your friends can already join"
-                text="Invites here are only for letting back someone you removed."
-                dimmed
-              />
+              <GroupRow first title="Only needed for someone who was removed" dimmed />
             ) : null}
             {candidates.length === 0 && !mine.open ? (
-              <GroupRow first title="Every friend is already in it or invited" dimmed />
+              <GroupRow first title="Everyone’s already in or invited" dimmed />
             ) : null}
             {candidates.map((person, i) => (
               <GroupRow

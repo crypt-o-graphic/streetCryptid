@@ -47,7 +47,7 @@ describe('ExplorationBackupRow', () => {
   it('says there is nothing to back up yet', async () => {
     await render();
     await act(async () => press(renderer, 'Back up explored hexes'));
-    expect(hasText(renderer, 'Nothing to back up yet — go uncover some hexes.')).toBe(true);
+    expect(hasText(renderer, 'Nothing to back up yet. Go uncover some hexes.')).toBe(true);
   });
 
   it('reports restored, already-known and unreadable counts', async () => {
@@ -65,7 +65,7 @@ describe('ExplorationBackupRow', () => {
   it('leaves the status idle when the picker is cancelled', async () => {
     await render();
     await act(async () => press(renderer, 'Restore explored hexes'));
-    expect(hasText(renderer, 'Ready')).toBe(true);
+    expect(hasText(renderer, 'Restoring…')).toBe(false);
   });
 
   it('shows a failure message from a bad file', async () => {

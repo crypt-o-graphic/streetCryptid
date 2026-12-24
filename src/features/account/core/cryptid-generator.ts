@@ -178,22 +178,20 @@ export interface CryptidGenerationProgress {
 export type CryptidGenerationProgressListener = (progress: CryptidGenerationProgress) => void;
 
 const PHASE_TITLES: Record<CryptidGenerationPhase, string> = {
-  starting: 'Starting up...',
-  checkingModel: "Checking this phone's icon model...",
-  downloadingModel: 'Downloading the system model...',
-  preparingModel: 'Loading the model into memory...',
-  generating: 'Drawing your cryptid...',
-  formatting: 'Tidying up the ASCII art...',
-  checkingArt: 'Checking it fits the profile tile...',
-  fallback: 'Switching to the offline icon maker...',
+  starting: 'Starting up…',
+  checkingModel: 'Getting ready…',
+  downloadingModel: 'Downloading the model…',
+  preparingModel: 'Loading the model…',
+  generating: 'Drawing your cryptid…',
+  formatting: 'Tidying up…',
+  checkingArt: 'Checking the fit…',
+  fallback: 'Switching to the offline icon maker…',
   done: 'Done',
 };
 
 const PHASE_DETAILS: Partial<Record<CryptidGenerationPhase, string>> = {
-  checkingModel: 'Asking the system whether an on-device model is ready.',
-  downloadingModel: 'The system model downloads once, then stays on this phone.',
-  preparingModel: 'The first run after a reboot is the slow one.',
-  generating: 'Inference runs entirely on this phone.',
+  downloadingModel: 'Only happens once. It can take a few minutes.',
+  preparingModel: 'Can take a minute after a reboot.',
 };
 
 function formatBytes(bytes: number): string {

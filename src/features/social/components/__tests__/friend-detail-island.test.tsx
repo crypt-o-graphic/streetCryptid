@@ -309,7 +309,7 @@ describe('FriendDetailIsland', () => {
     await act(async () => navigate().props.onPress());
 
     expect(renderer.root.findByProps({ accessibilityRole: 'alert' }).props.children).toBe(
-      'Could not open maps. Check that a maps app or browser is available, then try again.'
+      'Couldn’t open Maps. Try again.'
     );
     expect(navigate().props.disabled).toBe(false);
 

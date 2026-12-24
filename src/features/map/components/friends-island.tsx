@@ -222,9 +222,7 @@ function FriendRow({
       ]}
     >
       <Pressable
-        accessibilityHint={
-          friend.locatable ? 'Centers the map on them and shows their trail' : undefined
-        }
+        accessibilityHint={friend.locatable ? 'Shows them on the map' : undefined}
         accessibilityLabel={`${friend.handle}. ${trailing ? `${trailing.toLowerCase()}. ` : ''}${updating ? 'updating' : friend.status.toLowerCase()}.${warning ? ` ${warning}.` : ''}`}
         accessibilityRole="button"
         accessibilityState={{ disabled: !friend.locatable }}
@@ -273,7 +271,7 @@ function FriendRow({
           As a faint chevron it read as decoration, and people concluded the app
           had no way to remove anyone. */}
       <Pressable
-        accessibilityHint="Profile, location sharing, trail and remove"
+        accessibilityHint="Profile, location sharing and remove"
         accessibilityLabel={`Manage ${friend.handle}`}
         accessibilityRole="button"
         hitSlop={8}

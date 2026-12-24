@@ -360,13 +360,9 @@ export function repeatersSummary(
     (official === 'carry' ? 1 : 0) +
     (sections.mine?.carriesMe ? 1 : 0) +
     sections.carryingMe.length;
-  const machines = sections.mine?.machines.length ?? 0;
-  const parts: string[] = [];
-  if (machines > 0) parts.push(`${machines} ${machines === 1 ? 'machine' : 'machines'}`);
-  if (carriers > 0) parts.push(`carried by ${carriers}`);
-  const offered = offeredCount(sections);
-  if (offered > 0) parts.push(`${offered} offered by friends`);
-  return parts.length > 0 ? parts.join(' · ') : 'None';
+  // Offers are the row's badge, and the counts are on the page.
+  if (carriers > 0) return 'Carrying your location';
+  return sections.mine ? 'Off' : 'None';
 }
 
 function count(n: number, one: string, many: string): string {
@@ -383,14 +379,12 @@ export function rosterLine(roster: RosterView): string {
 }
 
 /**
- * A roster as one row's mono line on Settings → Repeaters: "2 machines · open · 9 people". Your
- * own leaves the policy out (its page says it) and says when it is not carrying you; one you
- * joined says so until a repeater has confirmed it; an offered one names the friends in it; one
- * nobody invited you to says so.
+ * A roster as one row's mono line on Settings → Repeaters: "2 machines · 9 people". Your own says
+ * when it is not carrying you; one you joined says so until a repeater has confirmed it; an offered
+ * one names the friends in it; one nobody invited you to says so.
  */
 export function rosterRowDetail(roster: RosterView): string {
   const parts = [count(roster.machines.length, 'machine', 'machines')];
-  if (!roster.mine) parts.push(roster.open ? 'open' : 'invite only');
   parts.push(count(roster.carried, 'person', 'people'));
   if (roster.mine && !roster.carriesMe) parts.push('not carrying you');
   if (roster.waiting) parts.push('waiting for acknowledgement');
@@ -439,15 +433,15 @@ export function enrollFacts(roster: RosterView): EnrollFact[] {
   return [
     {
       good: true,
-      text: 'Friends pick up your sealed location from them while your phone sleeps.',
+      text: 'Friends get your location from them while your phone sleeps.',
     },
-    { good: true, text: 'The repeaters can never read it. Kept in memory, never on disk.' },
+    { good: true, text: 'They can’t read it.' },
     {
       good: false,
       text:
         others > 0
-          ? `The ${count(others, 'person', 'people')} it carries can see you’re carried. ${ownerName(roster)} can remove you.`
-          : `Anyone it carries later can see you’re carried. ${ownerName(roster)} can remove you.`,
+          ? `The ${count(others, 'person', 'people')} on them can see you joined. ${ownerName(roster)} can remove you.`
+          : `Anyone who joins later can see you’re on them. ${ownerName(roster)} can remove you.`,
     },
   ];
 }
@@ -469,41 +463,35 @@ export function retentionWords(ms: number): string {
  * What a claim (or any call) that never reached the repeater says. The one failure worth trying
  * again unasked: a board that has only just come online can take a few seconds to be reachable.
  */
-export const NO_ANSWER = 'The repeater did not answer. Is it running, and online?';
+export const NO_ANSWER = 'The repeater didn’t answer. Is it on and online?';
 
 export function repeaterErrorCopy(error: unknown): string {
   const text = error instanceof Error ? error.message : String(error);
   const cases: [RegExp, string][] = [
-    [
-      /BadClaimSecret/,
-      'That code has expired or was already used. Use the newest one the repeater printed.',
-    ],
+    [/BadClaimSecret/, 'That code expired or was already used. Get a new one from the repeater.'],
     [/removed, and not invited again/, 'The owner removed you. Only a new invite lets you back.'],
     [
       /only the owner or an inviter invites/,
       'Only the owner, or someone they allowed, can invite.',
     ],
-    [/this roster is invite-only/, 'This roster is invite-only, and nobody has invited you to it.'],
-    [/only the roster's owner/, 'Only the owner can change this roster.'],
+    [/this roster is invite-only/, 'It’s invite only, and nobody has invited you.'],
+    [/only the roster's owner/, 'Only the owner can change this.'],
     [/AlreadyClaimed/, 'Someone has already claimed this repeater.'],
-    [/BadClaimRoster/, 'The repeater refused this roster.'],
+    [/BadClaimRoster/, 'The repeater refused that.'],
     [/NotClaimed/, 'Nobody has claimed this repeater yet.'],
-    [/NotCarried/, 'This roster is invite-only, and nobody has invited you to it.'],
+    [/NotCarried/, 'It’s invite only, and nobody has invited you.'],
     [/TooMany/, 'The repeater is at its limit.'],
     [/Unavailable/, 'The repeater had a problem on its end. Try again later.'],
-    [
-      /attestation does not match/,
-      'The machine that answered is not the one the link names. Nothing was added.',
-    ],
-    [/not a repeater claim link/, 'That is not a repeater link.'],
-    [/no such roster/, 'This phone does not know that roster any more.'],
-    [/NoNode|createNode first|NotStarted/, 'Sharing has not started yet. Try again in a moment.'],
+    [/attestation does not match/, 'A different repeater answered. Nothing was added.'],
+    [/not a repeater claim link/, 'That’s not a repeater link.'],
+    [/no such roster/, 'This phone doesn’t know those repeaters anymore.'],
+    [/NoNode|createNode first|NotStarted/, 'Sharing hasn’t started yet. Try again in a moment.'],
     [/timed out|timeout|Timeout|dial repeater/, NO_ANSWER],
   ];
   for (const [pattern, copy] of cases) {
     if (pattern.test(text)) return copy;
   }
-  return 'Could not reach the repeater. Try again.';
+  return 'Couldn’t reach the repeater. Try again.';
 }
 
 /**
@@ -519,7 +507,7 @@ export interface CarrierLiveness {
 }
 
 export interface LivenessStatus {
-  /** "answered 18 of 20 · 142 fixes delivered · heard from 3 min ago" */
+  /** "heard from 3 min ago", or "answered 4 of 20 · heard from 2 days ago" when it warns. */
   readonly line: string;
   /** Worth a second look: it mostly did not answer, or has not been heard from in a day. */
   readonly warn: boolean;
@@ -544,7 +532,7 @@ export function combineLiveness(
 }
 
 /**
- * A carrier's last week in one mono line, or `null` when this phone has nothing to say about it
+ * A carrier's last week in one line, or `null` when this phone has nothing to say about it
  * (never dialled it, never heard from it). Counts, not a percentage: "answered 1 of 1" and
  * "100%" are different amounts of evidence.
  */
@@ -556,8 +544,11 @@ export function livenessStatus(
   const { attempts, answered, fixesDelivered, lastContactAgeMs } = liveness;
   if (attempts === 0 && fixesDelivered === 0 && lastContactAgeMs === null) return null;
   const parts: string[] = [];
-  if (attempts > 0) parts.push(`answered ${answered} of ${attempts}`);
-  if (fixesDelivered > 0) parts.push(`${count(fixesDelivered, 'fix', 'fixes')} delivered`);
+  const mostlySilent = attempts >= 3 && answered * 2 < attempts;
+  const stale = lastContactAgeMs === null || lastContactAgeMs > DAY_MS;
+  const warn = mostlySilent || (attempts > 0 && stale);
+  // The count only earns its place when it says something is wrong.
+  if (warn && attempts > 0) parts.push(`answered ${answered} of ${attempts}`);
   parts.push(
     lastContactAgeMs === null
       ? 'never heard from'
@@ -565,7 +556,5 @@ export function livenessStatus(
         ? 'heard from just now'
         : `heard from ${formatAge(lastContactAgeMs)} ago`
   );
-  const mostlySilent = attempts >= 3 && answered * 2 < attempts;
-  const stale = lastContactAgeMs === null || lastContactAgeMs > DAY_MS;
-  return { line: parts.join(' · '), warn: mostlySilent || (attempts > 0 && stale) };
+  return { line: parts.join(' · '), warn };
 }
