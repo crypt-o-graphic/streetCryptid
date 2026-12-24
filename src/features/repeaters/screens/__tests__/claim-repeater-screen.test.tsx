@@ -1,5 +1,6 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import { NO_ANSWER } from '../../core/repeaters';
 import ClaimRepeaterScreen from '../claim-repeater-screen';
 
 jest.mock('@/global.css', () => ({}));
@@ -77,9 +78,7 @@ describe('ClaimRepeaterScreen', () => {
     jest.useFakeTimers();
     try {
       mockParams = { claim: LINK, auto: '1' };
-      mockRepeaters.claim
-        .mockResolvedValueOnce('The repeater did not answer. Is it running, and online?')
-        .mockResolvedValueOnce(null);
+      mockRepeaters.claim.mockResolvedValueOnce(NO_ANSWER).mockResolvedValueOnce(null);
       render();
       expect(text()).toContain('REACHING THE REPEATER');
       await act(async () => {
