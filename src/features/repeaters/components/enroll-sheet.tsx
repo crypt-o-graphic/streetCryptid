@@ -53,7 +53,7 @@ export function EnrollSheet({
         {roster ? (
           <IslandPanel
             chrome={chrome}
-            status={`CARRY YOUR LOCATION ON ${ownerName(roster).toUpperCase()}’S REPEATERS?`}
+            status={`JOIN ${ownerName(roster).toUpperCase()}’S REPEATERS?`}
             statusColor={chrome.ink}
             detail={error ?? vouchLine(roster)}
             marginBottom={Math.max(insets.bottom, Spacing.two)}

@@ -637,7 +637,7 @@ The cards arrive with the pair: the v4 `Accept` carries the profile record, and 
 the profile namespace, readable at once because a completed pair is in the keyring before anyone
 presses ACKNOWLEDGE (ARCHITECTURE.md §9a.1, `pending_peers`). A pending peer's card is read like a
 friend's. If nothing arrives in time the roster turns up under Available through friends, and the
-Settings menu's repeater line counts it ("1 offered by friends") with a badge.
+Settings menu's repeater line counts it with a badge.
 
 **In the repeater menu** (Settings → Repeaters), at any time:
 

@@ -76,9 +76,7 @@ export default function SettingsScreen() {
           href={'/settings/pairing' as Href}
           label="Pair"
           value={
-            friends === 0
-              ? 'Nobody paired yet'
-              : `${friends} ${friends === 1 ? 'friend' : 'friends'}`
+            friends === 0 ? 'No cryptids yet' : `${friends} ${friends === 1 ? 'friend' : 'friends'}`
           }
         />
         {repeaters.status === 'unsupported' && !snapshot?.officialRepeater.configured ? null : (
@@ -102,7 +100,7 @@ export default function SettingsScreen() {
           href={'/settings/advanced' as Href}
           label="Advanced"
           value={
-            enabledTransports.length > 0 ? enabledTransports.join(' · ') : 'No transports enabled'
+            enabledTransports.length > 0 ? enabledTransports.join(' · ') : 'All connections off'
           }
           accent={enabledTransports.length > 0 ? undefined : chrome.amber}
         />

@@ -88,7 +88,7 @@ describe('DebugLocationControls', () => {
     expect(onPush).toHaveBeenCalledTimes(1);
     expect(
       renderer.root.findAllByProps({
-        children: 'Scheduled push skipped — another push is still running.',
+        children: 'Skipped. Another push is still running.',
       }).length
     ).toBeGreaterThan(0);
 

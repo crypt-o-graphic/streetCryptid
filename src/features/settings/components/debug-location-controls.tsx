@@ -42,7 +42,7 @@ export function DebugLocationControls({
       if (inFlight.current) {
         setStatus(
           trigger === 'scheduled'
-            ? 'Scheduled push skipped — another push is still running.'
+            ? 'Skipped. Another push is still running.'
             : 'A location push is already running.'
         );
         return;
@@ -96,7 +96,7 @@ export function DebugLocationControls({
         <View style={styles.copy}>
           <ThemedText type="smallBold">Fixed foreground schedule</ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
-            Runs while the app is active. Scheduled pushes skip if another push is still running.
+            Runs while the app is open.
           </ThemedText>
         </View>
         <Switch

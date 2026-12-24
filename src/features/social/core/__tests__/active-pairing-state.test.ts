@@ -164,19 +164,13 @@ describe('describePairingFailure', () => {
     expect(copy.status).not.toMatch(/FIGURES/);
   });
 
-  it('keeps nearby failure copy concise and links to a fresh remote attempt', () => {
-    expect(describePairingFailure(brokenPair({ reason: 'lost', nearby: false })).detail).toMatch(
-      /new link/i
-    );
-    expect(describePairingFailure(brokenPair({ reason: 'lost', nearby: true })).detail).toBe(
-      'The other phone dropped out before pairing finished. Nothing was shared.'
-    );
-    expect(describePairingFailure(brokenPair({ reason: 'expired' })).detail).toBe(
-      'The visual check closed before both people confirmed. Nothing was shared.'
-    );
-    expect(describePairingFailure(brokenPair({ reason: 'declined', verified: true })).detail).toBe(
-      'The other phone reported a different figure, so nothing was shared.'
-    );
+  it('says what broke in the headline, so the detail does not repeat it', () => {
+    const status = (over: Parameters<typeof brokenPair>[0]) =>
+      describePairingFailure(brokenPair(over)).status;
+    expect(status({ reason: 'lost', nearby: false })).toBe('CONNECTION LOST');
+    expect(status({ reason: 'lost', nearby: true })).toBe('CONTACT LOST');
+    expect(status({ reason: 'expired' })).toBe('OUT OF TIME');
+    expect(status({ reason: 'declined', verified: false })).toBe('THEY DECLINED');
   });
 
   it('says nothing was shared when the handshake never completed', () => {
@@ -187,7 +181,7 @@ describe('describePairingFailure', () => {
 
   it('does not claim earlier locations were never shared when a completed pair is withdrawn', () => {
     const copy = describePairingFailure(brokenPair({ reason: 'declined', withdrawn: true }));
-    expect(copy.detail).toBe('This pairing was declined. Location sharing is off.');
+    expect(copy.detail).toBe('Location sharing is off.');
     expect(copy.detail).not.toMatch(/nothing was shared/i);
   });
 });

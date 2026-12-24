@@ -46,7 +46,7 @@ export const CRYPTID_PROFILE_VERSION = 1 as const;
 export const MAX_SIGIL_LINES = 12;
 export const MAX_SIGIL_COLUMNS = 32;
 export const MAX_SIGIL_CHARS = 512;
-export const USERNAME_GUIDANCE = 'Use up to 20 lowercase letters, numbers, underscores, or dashes.';
+export const USERNAME_GUIDANCE = 'Up to 20 lowercase letters, numbers, _ or -.';
 
 export interface CryptidProfileDraft {
   handle: string;

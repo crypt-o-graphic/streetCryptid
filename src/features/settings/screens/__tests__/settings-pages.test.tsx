@@ -82,7 +82,7 @@ describe('settings pages', () => {
     expect(
       renderer.root.findAllByType(SettingsSection).map((section) => section.props.label)
     ).toEqual(['BACKUPS', 'APP']);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Export is unencrypted');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Backups aren’t encrypted');
   });
 
   it('shows enabled transports before detailed status', () => {

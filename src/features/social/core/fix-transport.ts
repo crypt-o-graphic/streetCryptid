@@ -13,7 +13,7 @@ import type { FixTransport } from './types';
 export function fixTransportBadge(via: FixTransport | undefined): string {
   switch (via) {
     case 'docs':
-      return 'TRAIL';
+      return 'DELIVERED';
     case 'sync':
       return 'SYNCED';
     case undefined:
@@ -25,9 +25,9 @@ export function fixTransportBadge(via: FixTransport | undefined): string {
 export function fixTransportDescription(via: FixTransport | undefined): string {
   switch (via) {
     case 'docs':
-      return "replicated from a peer's copy of their trail";
+      return 'delivered by another device';
     case 'sync':
-      return "read from this phone's copy of their trail";
+      return "read from this phone's copy";
     case undefined:
       return 'delivery not recorded';
   }
@@ -118,7 +118,7 @@ export function describeDelivery(input: DeliveryProvenanceInput): DeliveryProven
   if (stash && peer === stash) {
     return {
       kind: 'stash',
-      headline: 'Delivered by the official hosted repeater',
+      headline: 'Delivered by the official repeater',
     };
   }
 

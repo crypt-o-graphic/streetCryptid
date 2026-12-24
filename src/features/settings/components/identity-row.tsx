@@ -36,7 +36,7 @@ export function IdentityRow({ accent }: { readonly accent: string }) {
   // The cryptid's name, or the invitation to pick one. Never an empty second line: the
   // plate's proportions are built on two, and a profile with no name yet is exactly the
   // state that most needs a tap target explaining itself.
-  const caption = profile?.cryptidName ?? 'Tap to choose your cryptid';
+  const caption = profile?.cryptidName ?? 'Choose your cryptid';
 
   return (
     <Pressable

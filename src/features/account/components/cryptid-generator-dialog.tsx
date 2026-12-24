@@ -34,9 +34,7 @@ interface CryptidGeneratorDialogProps {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : 'The icon could not be generated. Try another description.';
+  return error instanceof Error ? error.message : 'That didn’t work. Try another description.';
 }
 
 function formatElapsed(ms: number): string {
@@ -124,7 +122,7 @@ export function CryptidGeneratorDialog({
             <View style={styles.headerCopy}>
               <ThemedText style={styles.title}>Generate an icon</ThemedText>
               <ThemedText type="small" themeColor="textSecondary" style={styles.intro}>
-                Describe its shape, habitat, or mood. Nothing leaves your phone.
+                Nothing leaves your phone.
               </ThemedText>
             </View>
             <Pressable
@@ -145,7 +143,6 @@ export function CryptidGeneratorDialog({
             showsVerticalScrollIndicator={false}
           >
             <View style={styles.field}>
-              <ThemedText style={styles.fieldLabel}>Description</ThemedText>
               <TextInput
                 accessibilityLabel="Cryptid description"
                 autoFocus
@@ -174,7 +171,7 @@ export function CryptidGeneratorDialog({
                 value={description}
               />
               <ThemedText type="small" themeColor="textSecondary">
-                Leave this blank for a surprise.
+                Leave it blank for a surprise.
               </ThemedText>
             </View>
 
@@ -186,7 +183,7 @@ export function CryptidGeneratorDialog({
                 <View style={styles.statusRow}>
                   {reducedMotion ? null : <ActivityIndicator color={color} size="small" />}
                   <ThemedText style={styles.statusTitle}>
-                    {progress?.title ?? 'Starting up...'}
+                    {progress?.title ?? 'Starting up…'}
                   </ThemedText>
                 </View>
                 {progress?.detail ? (
@@ -213,9 +210,6 @@ export function CryptidGeneratorDialog({
                 ) : null}
                 <ThemedText type="small" themeColor="textSecondary">
                   {formatElapsed(elapsedMs)}
-                  {progress?.phase === 'downloadingModel'
-                    ? ' — the one-time model download can take several minutes on slow Wi-Fi.'
-                    : ' — the first icon after a reboot can take up to a minute.'}
                 </ThemedText>
               </View>
             ) : null}
@@ -228,7 +222,7 @@ export function CryptidGeneratorDialog({
                   { backgroundColor: theme.background, borderColor: chrome.amber },
                 ]}
               >
-                <ThemedText type="smallBold">Could not generate an icon</ThemedText>
+                <ThemedText type="smallBold">Couldn’t generate an icon</ThemedText>
                 <ThemedText type="small" themeColor="textSecondary">
                   {error}
                 </ThemedText>
@@ -247,14 +241,9 @@ export function CryptidGeneratorDialog({
                   size="large"
                   style={styles.previewAvatar}
                 />
-                <ThemedText type="small" themeColor="textSecondary" style={styles.sourceNote}>
-                  {generated.source === 'system'
-                    ? "Generated with this phone's on-device model."
-                    : "Generated with streetCryptid's offline icon maker."}
-                </ThemedText>
                 {generated.fallbackReason ? (
                   <ThemedText type="small" themeColor="textSecondary" style={styles.sourceNote}>
-                    {`The system model was skipped: ${generated.fallbackReason}`}
+                    Your phone couldn’t draw one, so we made a simple one.
                   </ThemedText>
                 ) : null}
               </View>
@@ -300,7 +289,7 @@ export function CryptidGeneratorDialog({
                   ]}
                 >
                   {status === 'generating'
-                    ? 'Generating...'
+                    ? 'Generating…'
                     : generated
                       ? 'Generate another'
                       : 'Generate icon'}
@@ -365,11 +354,6 @@ const styles = StyleSheet.create({
   },
   field: {
     gap: Spacing.two,
-  },
-  fieldLabel: {
-    fontSize: 14,
-    fontWeight: '700',
-    lineHeight: 20,
   },
   descriptionInput: {
     borderRadius: 10,

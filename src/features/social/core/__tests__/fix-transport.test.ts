@@ -52,7 +52,7 @@ describe('describeDelivery', () => {
   it('recognises the stash rather than calling it a stranger', () => {
     const result = describe_({ viaPeer: STASH });
     expect(result.kind).toBe('stash');
-    expect(result.headline).toBe('Delivered by the official hosted repeater');
+    expect(result.headline).toBe('Delivered by the official repeater');
   });
 
   /**

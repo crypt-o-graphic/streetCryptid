@@ -307,8 +307,8 @@ const SCENES: readonly Scene[] = [
       await sleep(1600);
       // Go on to the LINK half of pairing rather than photographing the screen
       // as it opens. Bump is the headline gesture, but it is Bluetooth, so on
-      // the web build it renders "PAIRING UNAVAILABLE — installed build
-      // required" — a true statement about a browser and a nonsense one in an
+      // the web build it renders "NOT AVAILABLE HERE — needs the installed app"
+      // — a true statement about a browser and a nonsense one in an
       // iOS listing. The one-time link runs the same handshake and the same
       // crypto, works here, and produces a real invite to photograph.
       await mustClick(page, 'Make a link');

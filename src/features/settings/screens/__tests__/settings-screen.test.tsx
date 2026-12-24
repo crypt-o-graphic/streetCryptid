@@ -89,7 +89,7 @@ describe('SettingsScreen', () => {
     // Transports moved behind Advanced, so Advanced is where their state has to surface:
     // a row that reports nothing is what made this menu look unfinished.
     expect(byHref.get('/settings/advanced')).toBe('Relay · Direct · BLE');
-    expect(byHref.get('/settings/pairing')).toBe('Nobody paired yet');
+    expect(byHref.get('/settings/pairing')).toBe('No cryptids yet');
   });
 
   it('names only the transports that are permitted, and says so when none are', () => {
@@ -99,7 +99,7 @@ describe('SettingsScreen', () => {
     act(() => renderer.unmount());
     snapshot.transports = { relay: false, ip: false, ble: false };
     expect(rows().find((row) => row.href === '/settings/advanced')?.value).toBe(
-      'No transports enabled'
+      'All connections off'
     );
 
     snapshot.transports = { relay: true, ip: true, ble: true };
@@ -130,7 +130,7 @@ describe('SettingsScreen', () => {
       others: [],
     };
     expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe(
-      '2 machines · carried by 2 · 1 offered by friends'
+      'Carrying your location'
     );
     // A roster a friend offers is waiting on the person, so it is counted on the row too.
     act(() => renderer.unmount());
@@ -148,7 +148,9 @@ describe('SettingsScreen', () => {
     // A build with no official repeater uses none whatever the stored preference says, and the
     // menu is a summary of what is happening; reading friends from it carries nobody.
     snapshot.officialRepeater = { use: 'carry', effectiveUse: 'carry', configured: true };
-    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe('carried by 1');
+    expect(rows().find((row) => row.href === '/settings/repeaters')?.value).toBe(
+      'Carrying your location'
+    );
 
     act(() => renderer.unmount());
     snapshot.officialRepeater = { use: 'read', effectiveUse: 'read', configured: true };

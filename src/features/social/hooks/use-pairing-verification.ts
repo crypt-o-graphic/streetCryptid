@@ -199,9 +199,8 @@ export function usePairingVerification(
         ...idle,
         verification,
         mode: 'invalid',
-        status: 'This verification signal is invalid.',
-        detail:
-          'Stop this attempt and start a fresh pairing. Friendship and location access were not granted.',
+        status: 'Something went wrong',
+        detail: 'Nothing was shared. Stop and pair again.',
         clock,
         expired,
         queued,
@@ -224,14 +223,14 @@ export function usePairingVerification(
         mode === 'waiting'
           ? 'Waiting for the other phone'
           : mode === 'pick'
-            ? 'Tap the figure displayed on their phone'
+            ? 'Tap the figure that matches theirs'
             : 'Show them this figure',
       detail:
         mode === 'waiting'
-          ? 'Keep both phones nearby. Pairing completes only after both people confirm.'
+          ? 'Keep streetCryptid open on both phones.'
           : verification.nearby
             ? ''
-            : 'Compare over a trusted voice or video call before confirming.',
+            : 'Compare on a voice or video call before you confirm.',
       clock,
       expired,
       disabled: working || expired || verification.localConfirmed,

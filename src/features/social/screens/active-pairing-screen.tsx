@@ -214,7 +214,7 @@ export default function ActivePairingScreen() {
       .then(() => setIntent('bump'))
       .catch((redeemError: unknown) => {
         setInputError(
-          redeemError instanceof Error ? redeemError.message : 'That pairing link could not open.'
+          redeemError instanceof Error ? redeemError.message : 'Try again, or ask for a new link.'
         );
       })
       .finally(() => {
@@ -345,7 +345,7 @@ export default function ActivePairingScreen() {
           mode: 'VERIFY',
           status: verify.status,
           detail: verify.detail,
-          caption: 'VISUAL CHECK',
+          caption: '',
           readout: verify.clock,
           fieldMode: verify.mode === 'invalid' ? 'scatter' : 'converge',
           tone: verify.mode === 'invalid' ? 'amber' : 'signal',
@@ -358,7 +358,7 @@ export default function ActivePairingScreen() {
           mode: failure?.nearby ? 'SHAKE FAILED' : 'PAIRING FAILED',
           status: copy.status,
           detail: copy.detail,
-          caption: failure?.withdrawn ? 'PAIRING STOPPED' : 'NOTHING SHARED',
+          caption: '',
           readout: '',
           fieldMode: 'fracture',
           tone: 'amber',
@@ -367,10 +367,9 @@ export default function ActivePairingScreen() {
       case 'link-spent':
         return {
           mode: 'LINK USED',
-          status: 'THIS LINK HAS BEEN USED',
-          detail:
-            'Someone already opened it, so it will not work again. Make a new one if you still need to pair.',
-          caption: 'SPENT',
+          status: 'LINK ALREADY USED',
+          detail: 'Each link works once.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'steel',
@@ -378,9 +377,9 @@ export default function ActivePairingScreen() {
       case 'redeeming':
         return {
           mode: 'PAIRING LINK',
-          status: 'OPENING A LINK',
-          detail: 'Reaching the phone that made this link. Keep streetCryptid open on both phones.',
-          caption: 'REACHING THEM',
+          status: 'OPENING LINK',
+          detail: 'Keep streetCryptid open on both phones.',
+          caption: '',
           readout: '',
           fieldMode: 'inward',
           tone: 'signal',
@@ -388,9 +387,9 @@ export default function ActivePairingScreen() {
       case 'redeem-failed':
         return {
           mode: 'PAIRING LINK',
-          status: 'LINK DID NOT OPEN',
-          detail: inputError ?? 'That pairing link could not open.',
-          caption: 'TRY ANOTHER LINK',
+          status: 'LINK DIDN’T OPEN',
+          detail: inputError ?? '',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'amber',
@@ -400,8 +399,8 @@ export default function ActivePairingScreen() {
         return {
           mode: 'PAIRING',
           status: 'CONNECTING',
-          detail: 'Keep both phones open',
-          caption: 'CONNECTING',
+          detail: 'Keep streetCryptid open on both phones.',
+          caption: '',
           readout: '',
           fieldMode: 'converge',
           tone: 'signal',
@@ -410,8 +409,8 @@ export default function ActivePairingScreen() {
         return {
           mode: 'PAIRING LINK',
           status: 'MAKING A LINK',
-          detail: 'Sealing a one-time invitation on this phone.',
-          caption: 'PREPARING LINK',
+          detail: '',
+          caption: '',
           readout: '',
           fieldMode: 'inward',
           tone: 'signal',
@@ -419,9 +418,9 @@ export default function ActivePairingScreen() {
       case 'link-live':
         return {
           mode: 'PAIRING LINK',
-          status: 'LINK',
-          detail: 'This link works once and expires when the timer ends',
-          caption: 'UNTIL THIS LINK EXPIRES',
+          status: 'PAIRING LINK',
+          detail: 'Works once.',
+          caption: 'UNTIL IT EXPIRES',
           readout: formatClock(inviteRemaining),
           fieldMode: 'countdown',
           tone: 'signal',
@@ -430,8 +429,8 @@ export default function ActivePairingScreen() {
         return {
           mode: 'LINK EXPIRED',
           status: 'LINK EXPIRED',
-          detail: 'That link is no longer valid. Make a new one and send it again.',
-          caption: 'EXPIRED',
+          detail: '',
+          caption: '',
           readout: '0:00',
           fieldMode: 'scatter',
           tone: 'steel',
@@ -439,9 +438,9 @@ export default function ActivePairingScreen() {
       case 'link-failed':
         return {
           mode: 'PAIRING LINK',
-          status: 'LINK COULD NOT BE MADE',
-          detail: inputError ?? 'A pairing link could not be created.',
-          caption: 'READY TO RETRY',
+          status: 'COULDN’T MAKE A LINK',
+          detail: inputError ?? '',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'amber',
@@ -449,11 +448,9 @@ export default function ActivePairingScreen() {
       case 'service-failed':
         return {
           mode: 'PAIRING',
-          status: 'PAIRING IS NOT READY',
-          detail: service.error
-            ? `Location sync did not start: ${service.error}`
-            : 'Location sync is taking longer than it should to start.',
-          caption: 'NOT STARTED',
+          status: 'PAIRING ISN’T READY',
+          detail: service.error ?? 'This is taking longer than it should.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'amber',
@@ -461,9 +458,9 @@ export default function ActivePairingScreen() {
       case 'loading':
         return {
           mode: 'PAIRING',
-          status: 'PREPARING PAIRING',
-          detail: 'Waking the encrypted nearby service.',
-          caption: 'PREPARING',
+          status: 'GETTING READY',
+          detail: '',
+          caption: '',
           readout: '',
           fieldMode: 'pulse',
           tone: 'signal',
@@ -471,9 +468,9 @@ export default function ActivePairingScreen() {
       case 'unavailable':
         return {
           mode: 'PAIRING',
-          status: 'INSTALLED BUILD REQUIRED',
-          detail: 'Nearby pairing uses Bluetooth and is not available in Expo Go or on the web.',
-          caption: 'PAIRING UNAVAILABLE',
+          status: 'NOT AVAILABLE HERE',
+          detail: 'Pairing needs the installed app.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'steel',
@@ -482,11 +479,9 @@ export default function ActivePairingScreen() {
         return {
           mode: 'PAIRING PAUSED',
           status: 'BLUETOOTH IS OFF',
-          detail:
-            Platform.OS === 'android'
-              ? 'Turn Bluetooth on, then return here. Pairing will resume automatically.'
-              : 'Turn Bluetooth on in Control Centre or Settings. Pairing will resume automatically.',
-          caption: 'RADIO OFF',
+          // Android has a button for it.
+          detail: Platform.OS === 'android' ? '' : 'Turn it on in Control Center or Settings.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'amber',
@@ -494,9 +489,9 @@ export default function ActivePairingScreen() {
       case 'radio-unsupported':
         return {
           mode: 'LINK PAIRING',
-          status: 'NO BLUETOOTH RADIO',
-          detail: 'This phone can’t pair by shaking. Make or open a one-time pairing link instead.',
-          caption: 'LINKS STILL WORK',
+          status: 'NO BLUETOOTH',
+          detail: 'Pair with a link instead.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'steel',
@@ -509,9 +504,9 @@ export default function ActivePairingScreen() {
         if (bump.error) {
           return {
             mode: 'PAIRING PAUSED',
-            status: 'PAIRING COULD NOT START',
+            status: 'COULDN’T START PAIRING',
             detail: bump.error,
-            caption: 'NOT STARTED',
+            caption: '',
             readout: '',
             fieldMode: 'scatter',
             tone: 'amber',
@@ -520,8 +515,8 @@ export default function ActivePairingScreen() {
         return {
           mode: 'SHAKE MISSED',
           status: 'NOTHING FOUND',
-          detail: 'No phone replied. Make sure you both shake at the same time.',
-          caption: 'NO CONTACT',
+          detail: 'Shake both phones at the same time.',
+          caption: '',
           readout: '',
           fieldMode: 'scatter',
           tone: 'amber',
@@ -531,10 +526,9 @@ export default function ActivePairingScreen() {
         // have found this one, and its request lands here. Saying "nothing found" was the lie.
         return {
           mode: 'READY TO SHAKE',
-          status: 'LISTENING',
-          detail:
-            'This phone did not find the other one. If the other phone found this one, pairing starts here. Keep both open.',
-          caption: 'LISTENING',
+          status: 'STILL LISTENING',
+          detail: 'Keep streetCryptid open on both phones.',
+          caption: '',
           readout: '',
           fieldMode: 'pulse',
           tone: 'signal',
@@ -544,7 +538,7 @@ export default function ActivePairingScreen() {
           mode: 'READY TO SHAKE',
           status: 'SEARCHING',
           detail: '',
-          caption: 'SEARCHING',
+          caption: '',
           readout: '',
           fieldMode: 'sweep',
           tone: 'signal',
@@ -552,9 +546,9 @@ export default function ActivePairingScreen() {
       case 'bump-starting':
         return {
           mode: 'READY TO SHAKE',
-          status: 'STARTING NEARBY PAIRING',
-          detail: 'Opening the Bluetooth listening window.',
-          caption: 'PREPARING',
+          status: 'GETTING READY',
+          detail: '',
+          caption: '',
           readout: '',
           fieldMode: 'pulse',
           tone: 'signal',
@@ -564,7 +558,7 @@ export default function ActivePairingScreen() {
           mode: 'READY TO SHAKE',
           status: 'SHAKE TO ADD A NEARBY FRIEND',
           detail: '',
-          caption: 'SHAKE TO START',
+          caption: '',
           readout: '',
           fieldMode: 'pulse',
           tone: 'signal',
@@ -632,13 +626,11 @@ export default function ActivePairingScreen() {
       if (!routeActive.current) return;
       const link = await createPairInvite(INVITE_TTL_SECONDS);
       if (!routeActive.current) return;
-      if (!link) throw new Error('A pairing link could not be created.');
+      if (!link) throw new Error('Try again in a moment.');
       void successHaptic();
       await shareLink(link);
     } catch (linkError: unknown) {
-      setInputError(
-        linkError instanceof Error ? linkError.message : 'A pairing link could not be created.'
-      );
+      setInputError(linkError instanceof Error ? linkError.message : 'Try again in a moment.');
     } finally {
       workingRef.current = null;
       setWorking(null);
@@ -656,7 +648,7 @@ export default function ActivePairingScreen() {
     Keyboard.dismiss();
     const value = input.trim();
     if (!value || workingRef.current) {
-      if (!value) setInputError('Paste a streetCryptid pairing link, token, or code.');
+      if (!value) setInputError('Paste a pairing link or code.');
       return;
     }
     workingRef.current = 'redeem';
@@ -672,7 +664,7 @@ export default function ActivePairingScreen() {
       setInput('');
     } catch (pairError: unknown) {
       setInputError(
-        pairError instanceof Error ? pairError.message : 'That pairing link could not open.'
+        pairError instanceof Error ? pairError.message : 'Try again, or ask for a new link.'
       );
     } finally {
       workingRef.current = null;
@@ -720,9 +712,7 @@ export default function ActivePairingScreen() {
     try {
       const outcome = await cancelPairInvite();
       if (outcome === 'unsupported') {
-        setLinkNotice(
-          'This build cannot withdraw a link. It stops working when its timer runs out.'
-        );
+        setLinkNotice('This link can’t be canceled. It stops working when the timer runs out.');
         return;
       }
       setScanning(false);
@@ -731,9 +721,7 @@ export default function ActivePairingScreen() {
       setIntent('bump');
     } catch (cancelError: unknown) {
       setLinkNotice(
-        cancelError instanceof Error
-          ? cancelError.message
-          : 'Could not cancel this link. Try again.'
+        cancelError instanceof Error ? cancelError.message : 'Couldn’t cancel this link. Try again.'
       );
     } finally {
       workingRef.current = null;
@@ -790,7 +778,7 @@ export default function ActivePairingScreen() {
         close();
       } catch (error: unknown) {
         setDiscoveryError(
-          error instanceof Error ? error.message : 'The pairing decision could not finish.'
+          error instanceof Error ? error.message : 'That didn’t go through. Try again.'
         );
       } finally {
         workingRef.current = null;
@@ -918,9 +906,11 @@ export default function ActivePairingScreen() {
                       {presentation.readout}
                     </Text>
                   ) : null}
-                  <Text style={[styles.readoutCaption, { color: chrome.steel }]}>
-                    {presentation.caption}
-                  </Text>
+                  {presentation.caption ? (
+                    <Text style={[styles.readoutCaption, { color: chrome.steel }]}>
+                      {presentation.caption}
+                    </Text>
+                  ) : null}
                 </View>
               </View>
             )}
@@ -1231,7 +1221,7 @@ export default function ActivePairingScreen() {
 
             {verify.queued > 0 ? (
               <ThemedText type="code" themeColor="textSecondary" style={styles.queue}>
-                {verify.queued} MORE SIGNAL{verify.queued === 1 ? '' : 'S'} WAITING
+                {verify.queued} MORE WAITING TO PAIR
               </ThemedText>
             ) : null}
           </Animated.View>

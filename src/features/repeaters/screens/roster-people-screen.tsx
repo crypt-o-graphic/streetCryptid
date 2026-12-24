@@ -2,7 +2,7 @@ import { useState } from 'react';
 import { useLocalSearchParams } from 'expo-router';
 
 import { ThemedText } from '@/components/themed-text';
-import { SettingsPage, SettingsSection } from '@/features/settings/components/settings-page';
+import { SettingsPage } from '@/features/settings/components/settings-page';
 
 import { useRepeaterChrome } from '../components/repeater-chrome';
 import { RosterPeople } from '../components/roster-people';
@@ -53,37 +53,35 @@ export default function RosterPeopleScreen() {
       ) : null}
 
       {roster ? (
-        <SettingsSection label={roster.mine ? 'YOUR ROSTER' : 'THEIR ROSTER'}>
-          <RosterPeople
-            roster={roster}
-            accent={chrome.green}
-            warning={chrome.amber}
-            busy={repeaters.busyRoster === roster.rosterId}
-            owner={
-              roster.mine && repeaters.ownerControls
-                ? {
-                    onRemoveMember: (member) =>
-                      void run(repeaters.removeMember(roster.rosterId, member)),
-                    onSetInviter: repeaters.inviteControls
-                      ? (member, inviter) =>
-                          void run(repeaters.setInviter(roster.rosterId, member, inviter))
-                      : undefined,
-                  }
-                : undefined
-            }
-            invite={
-              roster.canInvite && repeaters.inviteControls
-                ? {
-                    candidates: inviteCandidates(roster, repeaters.friends),
-                    onInvite: (member) => void run(repeaters.invite(roster.rosterId, member)),
-                  }
-                : undefined
-            }
-          />
-        </SettingsSection>
+        <RosterPeople
+          roster={roster}
+          accent={chrome.green}
+          warning={chrome.amber}
+          busy={repeaters.busyRoster === roster.rosterId}
+          owner={
+            roster.mine && repeaters.ownerControls
+              ? {
+                  onRemoveMember: (member) =>
+                    void run(repeaters.removeMember(roster.rosterId, member)),
+                  onSetInviter: repeaters.inviteControls
+                    ? (member, inviter) =>
+                        void run(repeaters.setInviter(roster.rosterId, member, inviter))
+                    : undefined,
+                }
+              : undefined
+          }
+          invite={
+            roster.canInvite && repeaters.inviteControls
+              ? {
+                  candidates: inviteCandidates(roster, repeaters.friends),
+                  onInvite: (member) => void run(repeaters.invite(roster.rosterId, member)),
+                }
+              : undefined
+          }
+        />
       ) : repeaters.status === 'ready' ? (
         <ThemedText type="small" themeColor="textSecondary">
-          This phone does not know that roster any more.
+          This phone doesn’t know those repeaters anymore.
         </ThemedText>
       ) : null}
     </SettingsPage>

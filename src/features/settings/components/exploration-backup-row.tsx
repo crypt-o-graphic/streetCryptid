@@ -17,16 +17,16 @@ interface ExplorationBackupRowProps {
   onRestore(): Promise<ExplorationRestoreOutcome | null>;
 }
 
-const IDLE = 'Ready';
+const IDLE = '';
 
 function exportStatus(outcome: ExplorationExportOutcome): string {
   switch (outcome.status) {
     case 'shared':
       return `Backed up ${outcome.cells.toLocaleString()} hex${outcome.cells === 1 ? '' : 'es'}.`;
     case 'empty':
-      return 'Nothing to back up yet — go uncover some hexes.';
+      return 'Nothing to back up yet. Go uncover some hexes.';
     case 'unavailable':
-      return 'This build cannot share files.';
+      return 'This build can’t share files.';
   }
 }
 
@@ -76,7 +76,7 @@ export function ExplorationBackupRow({
       setStatus(describe(outcome));
       setFailed(outcome.status === 'failed' || outcome.status === 'unavailable');
     } catch {
-      setStatus('That did not work. Try again.');
+      setStatus('That didn’t work. Try again.');
       setFailed(true);
     }
   }, []);
@@ -86,8 +86,7 @@ export function ExplorationBackupRow({
       <View style={styles.copy}>
         <ThemedText type="smallBold">Explored hexes</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
-          Back up your explored hexes to a file. Export is unencrypted. Be careful with the file!
-          Restoring adds to existing exploration areas
+          Backups aren’t encrypted, so be careful with the file!
         </ThemedText>
       </View>
 
@@ -118,13 +117,15 @@ export function ExplorationBackupRow({
         </Pressable>
       </View>
 
-      <ThemedText
-        type="code"
-        themeColor="textSecondary"
-        style={failed ? { color: warningColor } : undefined}
-      >
-        {status}
-      </ThemedText>
+      {status ? (
+        <ThemedText
+          type="code"
+          themeColor="textSecondary"
+          style={failed ? { color: warningColor } : undefined}
+        >
+          {status}
+        </ThemedText>
+      ) : null}
     </View>
   );
 }
