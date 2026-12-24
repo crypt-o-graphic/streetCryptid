@@ -24,8 +24,9 @@ How this file is read:
 <!--
 The open `location` row IS the background-location disclosure Google Play requires before the OS
 prompt, and the store declaration's video records it (docs/play-store/record-location-disclosure-video.md).
-Changing its title, its two cards or its action means re-recording that video and re-checking the
-declaration. The web drivers (store-shots, map-bench, island-preview) also find the button by the
+Play wants the word "location", every feature that uses it in the background, and that it happens
+"when the app is closed or not in use". Changing the lede or the action means re-recording that
+video and re-checking the declaration. The web drivers (store-shots, map-bench, island-preview) also find the button by the
 text "Turn on location".
 -->
 
@@ -41,7 +42,7 @@ One permission
 
 ### subtitle
 
-streetCryptid works best with everything on. You can change any of it later in Settings.
+streetCryptid works best with everything on. You can change this later in Settings.
 
 ### continue
 
@@ -87,33 +88,16 @@ SKIPPED
 
 Location
 
-### title
-
-Location
-
 ### lede
 
-streetCryptid uses your location while the app is closed or in the background.
+streetCryptid uses your location to share it with friends and fill in your map, even when the
+app is closed or not in use.
+
+Only friends you’ve paired with can see it.
 
 ### summary
 
 Share with friends and fill in your map.
-
-### card: FRIEND LOCATION SHARING (green)
-
-Only friends you’ve paired with can see your location, even while the app is in the background.
-
-### card: TERRITORY EXPLORATION (amber)
-
-To show where you’ve explored, the app needs your location in the background.
-
-### note-ios
-
-Next, your phone will ask to allow location access, then ask again for background access.
-
-### note
-
-Next, your phone will ask to allow location access.
 
 ### action
 
@@ -131,7 +115,7 @@ Keeps your map and your friends up to date while the app is closed.
 
 ### summary
 
-Keep up while the app is closed.
+Stay on the map while the app is closed.
 
 ### note-ios
 
@@ -194,7 +178,7 @@ Notifications
 
 ### lede
 
-Android requires one while you share in the background.
+Android makes us show a notification while you’re sharing in the background.
 
 ### summary
 

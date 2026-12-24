@@ -82,7 +82,7 @@ export function RosterPeople({ roster, accent, warning, busy, owner, invite }: R
               secondary={
                 onSetInviter && !roster.open
                   ? {
-                      label: inviter ? 'NO INVITES' : 'LET INVITE',
+                      label: inviter ? 'STOP INVITES' : 'ALLOW INVITES',
                       accessibilityLabel: inviter
                         ? `Stop ${member.label} inviting people`
                         : `Let ${member.label} invite people`,
@@ -102,7 +102,7 @@ export function RosterPeople({ roster, accent, warning, busy, owner, invite }: R
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
             {roster.open
-              ? 'Only needed for someone who was removed.'
+              ? 'Only people who were removed need an invite.'
               : 'They choose whether to join.'}
           </ThemedText>
           {roster.invited.map((person) => (

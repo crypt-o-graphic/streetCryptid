@@ -195,7 +195,7 @@ describe('a friend who stopped moving vs a friend whose phone died', () => {
 
     expect(parked.state).toBe('parked');
     expect(noFix.state).toBe('no-fix');
-    expect(describePresence(noFix)).toBe('Moving, no signal fix');
+    expect(describePresence(noFix)).toBe('No GPS signal');
   });
 
   it('treats a sender that predates the stamps exactly as before, claiming no extra knowledge', () => {

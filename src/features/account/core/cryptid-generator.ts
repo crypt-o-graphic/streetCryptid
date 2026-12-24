@@ -185,7 +185,7 @@ const PHASE_TITLES: Record<CryptidGenerationPhase, string> = {
   generating: 'Drawing your cryptid…',
   formatting: 'Tidying up…',
   checkingArt: 'Checking the fit…',
-  fallback: 'Switching to the offline icon maker…',
+  fallback: 'Trying something simpler…',
   done: 'Done',
 };
 

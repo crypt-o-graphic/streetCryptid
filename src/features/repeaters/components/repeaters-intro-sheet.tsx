@@ -20,17 +20,17 @@ export const REPEATERS_INTRO_ROWS: readonly {
   readonly icon: SymbolViewProps['name'];
 }[] = [
   {
-    title: 'Your hardware, your control',
+    title: 'Run your own',
     icon: { ios: 'desktopcomputer', android: 'computer', web: 'computer' },
-    text: 'Repeaters hold your location for friends while your phone sleeps. Now you can run your own.',
+    text: 'Repeaters hold your location for friends while your phone sleeps. Any computer can be one.',
   },
   {
-    title: 'Go serverless',
+    title: 'Turn ours off',
     icon: { ios: 'icloud.slash', android: 'cloud_off', web: 'cloud_off' },
-    text: 'Turn off the official repeater whenever you want.',
+    text: 'The official repeater is optional. It has a switch in Settings.',
   },
   {
-    title: 'Open to your friends',
+    title: 'Share with friends',
     icon: { ios: 'person.2', android: 'group', web: 'group' },
     text: 'Invite friends to use yours.',
     // Friends' offers are listed under Offered in Settings → Repeaters.

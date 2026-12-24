@@ -46,7 +46,7 @@ export function TelemetrySharingRow({ accent }: { readonly accent: string }) {
         />
       </View>
       <ThemedText type="small" themeColor="textSecondary">
-        Sends debug logs and traces to the streetCryptid developers.
+        Sends us debug logs and traces so we can fix bugs.
       </ThemedText>
     </View>
   );

@@ -5,8 +5,7 @@ import type { PageCopyText, StepCopyText } from './parse-copy';
 export const PERMISSIONS_PAGE_COPY: PageCopyText = {
   title: 'Permissions',
   titleSingle: 'One permission',
-  subtitle:
-    'streetCryptid works best with everything on. You can change any of it later in Settings.',
+  subtitle: 'streetCryptid works best with everything on. You can change this later in Settings.',
   continue: 'Continue',
   notNow: 'Not now',
   railOk: 'OK',
@@ -22,31 +21,16 @@ export const PERMISSIONS_PAGE_COPY: PageCopyText = {
 export const PERMISSION_STEP_COPY: Record<PermissionStepId, StepCopyText> = {
   location: {
     name: 'Location',
-    title: 'Location',
-    lede: 'streetCryptid uses your location while the app is closed or in the background.',
+    lede: 'streetCryptid uses your location to share it with friends and fill in your map, even when the app is closed or not in use.\n\nOnly friends you’ve paired with can see it.',
     summary: 'Share with friends and fill in your map.',
-    cards: [
-      {
-        label: 'FRIEND LOCATION SHARING',
-        tone: 'green',
-        body: 'Only friends you’ve paired with can see your location, even while the app is in the background.',
-      },
-      {
-        label: 'TERRITORY EXPLORATION',
-        tone: 'amber',
-        body: 'To show where you’ve explored, the app needs your location in the background.',
-      },
-    ],
-    note: {
-      ios: 'Next, your phone will ask to allow location access, then ask again for background access.',
-      default: 'Next, your phone will ask to allow location access.',
-    },
+    cards: [],
+    note: {},
     action: 'Turn on location',
   },
   'background-location': {
     name: 'Location all the time',
     lede: 'Keeps your map and your friends up to date while the app is closed.',
-    summary: 'Keep up while the app is closed.',
+    summary: 'Stay on the map while the app is closed.',
     cards: [],
     note: {
       ios: 'Choose “Always Allow,” now and whenever iOS asks again. With “While Using,” you vanish from your friends’ maps whenever the app is closed.',
@@ -74,7 +58,7 @@ export const PERMISSION_STEP_COPY: Record<PermissionStepId, StepCopyText> = {
   },
   notifications: {
     name: 'Notifications',
-    lede: 'Android requires one while you share in the background.',
+    lede: 'Android makes us show a notification while you’re sharing in the background.',
     summary: 'See when sharing is on.',
     cards: [],
     note: {},

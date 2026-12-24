@@ -223,11 +223,11 @@ export function usePairingVerification(
         mode === 'waiting'
           ? 'Waiting for the other phone'
           : mode === 'pick'
-            ? 'Tap the figure on their phone'
+            ? 'Tap the figure that matches theirs'
             : 'Show them this figure',
       detail:
         mode === 'waiting'
-          ? 'Keep both phones open.'
+          ? 'Keep streetCryptid open on both phones.'
           : verification.nearby
             ? ''
             : 'Compare on a voice or video call before you confirm.',

@@ -469,7 +469,7 @@ export function CryptidProfileEditor({
                 setCustomArtTouched(true);
                 setSigil(normalizeAsciiArt(value));
               }}
-              placeholder={'Enter ASCII art.\nSpaces and line breaks are preserved.'}
+              placeholder="Draw something in ASCII"
               placeholderTextColor={theme.textSecondary}
               selectionColor={color}
               spellCheck={false}

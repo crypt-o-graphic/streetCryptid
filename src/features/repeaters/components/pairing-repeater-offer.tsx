@@ -180,7 +180,6 @@ export function PairingRepeaterCards({
   const [open, setOpen] = useState<'mine' | 'theirs' | null>(null);
   const { mine, theirs } = offer.offers;
   if (mine.length === 0 && theirs.length === 0) return null;
-  const from = friendLabel ?? 'They';
   return (
     <View style={styles.cards}>
       {friendLabel && theirs.length > 0 ? (
@@ -218,7 +217,7 @@ export function PairingRepeaterCards({
       <RosterPickSheet
         visible={open === 'theirs'}
         chrome={chrome}
-        title={`CARRY YOUR LOCATION ON ${from.toUpperCase()}’S REPEATERS?`}
+        title={`JOIN ${friendLabel ? `${friendLabel.toUpperCase()}’S` : 'THEIR'} REPEATERS?`}
         detail="Starts when you acknowledge."
         rosters={theirs}
         chosen={offer.accepting}

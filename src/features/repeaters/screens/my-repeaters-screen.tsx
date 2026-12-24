@@ -145,7 +145,7 @@ export default function MyRepeatersScreen() {
                 }
                 below={confirmBelow(
                   key,
-                  'Once it hears, it stops carrying everyone. You’d have to claim it again to use it.',
+                  'As soon as it’s online, it stops working for everyone. To use it again, claim it again.',
                   label,
                   () => void run(repeaters.removeMachine(mine.rosterId, machine.id))
                 )}
@@ -217,7 +217,7 @@ export default function MyRepeatersScreen() {
                     <View style={styles.actions}>
                       {repeaters.inviteControls && !mine.open ? (
                         <RowButton
-                          label={inviter ? 'NO INVITES' : 'LET INVITE'}
+                          label={inviter ? 'STOP INVITES' : 'ALLOW INVITES'}
                           disabled={busy}
                           accessibilityLabel={
                             inviter
@@ -262,7 +262,7 @@ export default function MyRepeatersScreen() {
         <Group label="Invite">
           <GroupCard>
             {mine.open ? (
-              <GroupRow first title="Only needed for someone who was removed" dimmed />
+              <GroupRow first title="Only people who were removed need an invite" dimmed />
             ) : null}
             {candidates.length === 0 && !mine.open ? (
               <GroupRow first title="Everyone’s already in or invited" dimmed />

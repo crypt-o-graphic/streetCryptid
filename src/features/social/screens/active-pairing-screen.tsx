@@ -399,7 +399,7 @@ export default function ActivePairingScreen() {
         return {
           mode: 'PAIRING',
           status: 'CONNECTING',
-          detail: 'Keep both phones open.',
+          detail: 'Keep streetCryptid open on both phones.',
           caption: '',
           readout: '',
           fieldMode: 'converge',
@@ -527,7 +527,7 @@ export default function ActivePairingScreen() {
         return {
           mode: 'READY TO SHAKE',
           status: 'STILL LISTENING',
-          detail: 'Keep both phones open.',
+          detail: 'Keep streetCryptid open on both phones.',
           caption: '',
           readout: '',
           fieldMode: 'pulse',
@@ -778,7 +778,7 @@ export default function ActivePairingScreen() {
         close();
       } catch (error: unknown) {
         setDiscoveryError(
-          error instanceof Error ? error.message : 'The pairing decision could not finish.'
+          error instanceof Error ? error.message : 'That didn’t go through. Try again.'
         );
       } finally {
         workingRef.current = null;
@@ -1221,7 +1221,7 @@ export default function ActivePairingScreen() {
 
             {verify.queued > 0 ? (
               <ThemedText type="code" themeColor="textSecondary" style={styles.queue}>
-                {verify.queued} MORE SIGNAL{verify.queued === 1 ? '' : 'S'} WAITING
+                {verify.queued} MORE WAITING TO PAIR
               </ThemedText>
             ) : null}
           </Animated.View>

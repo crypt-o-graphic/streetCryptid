@@ -89,7 +89,7 @@ describe('SettingsScreen', () => {
     // Transports moved behind Advanced, so Advanced is where their state has to surface:
     // a row that reports nothing is what made this menu look unfinished.
     expect(byHref.get('/settings/advanced')).toBe('Relay · Direct · BLE');
-    expect(byHref.get('/settings/pairing')).toBe('Nobody paired yet');
+    expect(byHref.get('/settings/pairing')).toBe('No cryptids yet');
   });
 
   it('names only the transports that are permitted, and says so when none are', () => {
@@ -99,7 +99,7 @@ describe('SettingsScreen', () => {
     act(() => renderer.unmount());
     snapshot.transports = { relay: false, ip: false, ble: false };
     expect(rows().find((row) => row.href === '/settings/advanced')?.value).toBe(
-      'No transports enabled'
+      'All connections off'
     );
 
     snapshot.transports = { relay: true, ip: true, ble: true };

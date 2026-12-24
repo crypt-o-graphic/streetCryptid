@@ -308,7 +308,7 @@ export default function ClaimRepeaterScreen() {
     case 'reaching':
     case 'refused': {
       const refused = state.step === 'refused';
-      if (refused) mode = 'CLAIM REFUSED';
+      if (refused) mode = 'COULDN’T ADD IT';
       stage = (
         <View style={styles.centred}>
           <PairingSignalField

@@ -34,9 +34,7 @@ interface CryptidGeneratorDialogProps {
 }
 
 function errorMessage(error: unknown): string {
-  return error instanceof Error
-    ? error.message
-    : 'The icon could not be generated. Try another description.';
+  return error instanceof Error ? error.message : 'That didn’t work. Try another description.';
 }
 
 function formatElapsed(ms: number): string {
@@ -245,7 +243,7 @@ export function CryptidGeneratorDialog({
                 />
                 {generated.fallbackReason ? (
                   <ThemedText type="small" themeColor="textSecondary" style={styles.sourceNote}>
-                    {`Used the offline icon maker: ${generated.fallbackReason}`}
+                    Your phone couldn’t draw one, so we made a simple one.
                   </ThemedText>
                 ) : null}
               </View>

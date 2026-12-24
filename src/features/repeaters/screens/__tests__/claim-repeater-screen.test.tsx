@@ -101,7 +101,7 @@ describe('ClaimRepeaterScreen', () => {
     });
     await press('Use this claim link');
     expect(mockRepeaters.claim).not.toHaveBeenCalled();
-    expect(text()).toContain('That link is cut short');
+    expect(text()).toContain('Part of that link is missing');
   });
 
   it('pastes, then claims invite-only and carrying me by default', async () => {

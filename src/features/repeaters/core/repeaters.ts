@@ -62,7 +62,7 @@ export function setupLinkBoard(s: string): string | null {
   return id ? id.toLowerCase() : null;
 }
 
-const CUT_SHORT = 'That link is cut short. Copy the whole line from the console.';
+const CUT_SHORT = 'Part of that link is missing. Copy the whole thing.';
 
 function shaped(ticket: string, secret: string): ClaimLinkCheck {
   if (ticket.length === 0 || /[\s#]/.test(ticket) || !/^[0-9a-fA-F]{64}$/.test(secret)) {
@@ -396,19 +396,19 @@ export function rosterRowDetail(roster: RosterView): string {
       // An open roster refuses only someone its owner removed; an invite-only one, anyone
       // uninvited.
       parts.push(roster.open ? 'removed by the owner' : 'not invited');
-    } else if (roster.vouchers.length > 0) {
-      const names = roster.vouchers.map((v) => v.label);
-      parts.push(`${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} in it`);
+    } else {
+      const inIt = vouchLine(roster);
+      if (inIt) parts.push(inIt);
     }
   }
   return parts.join(' · ');
 }
 
-/** "Vouched for by Sam, quietmoth", or null when nobody did. */
+/** "Sam, quietmoth are in it", or null when no friend is. */
 export function vouchLine(roster: RosterView): string | null {
-  return roster.vouchers.length > 0
-    ? `Vouched for by ${roster.vouchers.map((v) => v.label).join(', ')}`
-    : null;
+  const names = roster.vouchers.map((v) => v.label);
+  if (names.length === 0) return null;
+  return `${names.join(', ')} ${names.length === 1 ? 'is' : 'are'} in it`;
 }
 
 /** The owner's name alone ("@lunarhare", "a41f9c"), for sentences: never "Your". */
@@ -433,9 +433,9 @@ export function enrollFacts(roster: RosterView): EnrollFact[] {
   return [
     {
       good: true,
-      text: 'Friends get your location from them while your phone sleeps.',
+      text: 'They hold your location, so friends can find you while your phone sleeps.',
     },
-    { good: true, text: 'They can’t read it.' },
+    { good: true, text: 'The repeaters can’t read it.' },
     {
       good: false,
       text:
