@@ -26,6 +26,8 @@ const GRANT_TAKES: Duration = Duration::from_millis(600);
 #[derive(Default)]
 struct Stash {
     registered: bool,
+    /// The body of every registration, each holding one read ticket.
+    grants: Vec<String>,
     /// Hashes of the sealed content held, which is what a friend would be able to fetch.
     stored: BTreeSet<Vec<u8>>,
     batches: Vec<PublishStatus>,
@@ -66,7 +68,9 @@ async fn answer(mut socket: TcpStream, state: Arc<Mutex<Stash>>) {
     };
     let (status, reply) = if head.starts_with("post /v1/namespaces ") {
         tokio::time::sleep(GRANT_TAKES).await;
-        state.lock().unwrap().registered = true;
+        let mut stash = state.lock().unwrap();
+        stash.registered = true;
+        stash.grants.push(String::from_utf8(body).unwrap());
         (201, Vec::new())
     } else if head.starts_with(&format!("post {BATCH_PATH} ")) {
         let request = decode_request(&body).expect("a batch request");
@@ -220,6 +224,74 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
         "slots earlier batches stored are sent again too: {} < {before}",
         stash.stored.len()
     );
+}
+
+/// Whether the stash carries a friend is the friend's choice. Every phone used to register its
+/// friends' namespaces beside its own, so one friend who carried there put everyone they knew on
+/// the stash, whatever those people had chosen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_registers_its_own_namespaces_and_nobody_elses() {
+    let (phone, friend) = (start_node().await, start_node().await);
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone
+        .import_profile_ticket(friend.profile_ticket().await.unwrap())
+        .await
+        .unwrap();
+    let state = Arc::new(Mutex::new(Stash::default()));
+    let url = serve(state.clone()).await;
+    let config = |receive_only| DeliveryConfig {
+        peer_tickets: Vec::new(),
+        stash_base_url: Some(url.clone()),
+        stash_psk: None,
+        stash_receive_only: receive_only,
+    };
+
+    // Reading: a stash that does not carry us is told about nobody, a new friend included.
+    phone.set_delivery_config(config(true)).await.unwrap();
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone.grant_stash_now().await;
+    tokio::time::sleep(GRANT_TAKES * 2).await;
+    assert!(state.lock().unwrap().grants.is_empty());
+
+    // Carrying: our trail and our profile.
+    phone.set_delivery_config(config(false)).await.unwrap();
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone
+        .import_profile_ticket(friend.profile_ticket().await.unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(GRANT_TAKES * 4).await;
+    let namespace = |ticket: &str| {
+        ticket
+            .parse::<iroh_docs::DocTicket>()
+            .expect("a docs ticket")
+            .capability
+            .id()
+    };
+    let granted: BTreeSet<_> = state
+        .lock()
+        .unwrap()
+        .grants
+        .iter()
+        .map(|body| {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            namespace(body["read_ticket"].as_str().unwrap())
+        })
+        .collect();
+    let ours = BTreeSet::from([
+        namespace(&phone.doc_ticket().await.unwrap()),
+        namespace(&phone.profile_ticket().await.unwrap()),
+    ]);
+    assert_eq!(granted, ours);
 }
 
 /// Counts the announcements that name nobody: "the stash has answered the pull in flight".
