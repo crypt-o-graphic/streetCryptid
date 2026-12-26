@@ -1,9 +1,11 @@
-import { useCallback } from 'react';
+import { useCallback, useState } from 'react';
 import { useFocusEffect } from 'expo-router';
 
+import { ThemedText } from '@/components/themed-text';
 import { useColorScheme } from '@/hooks/use-color-scheme';
 import { CryptidThemes } from '@/constants/theme';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
+import type { TransportPreferences } from '@/features/social/net/persistence';
 
 import { SettingsPage, SettingsSection } from '../components/settings-page';
 import { TransportControls } from '../components/transport-controls';
@@ -35,6 +37,22 @@ export default function TransportsScreen() {
     }, [refreshTransportDiagnostics])
   );
 
+  // The restart behind a toggle takes seconds and can fail, and this page used to say neither: the
+  // switch slid back and the reason went to an error no settings page shows.
+  const [applying, setApplying] = useState(false);
+  const [failure, setFailure] = useState<string | null>(null);
+  const toggle = async (transport: keyof TransportPreferences, enabled: boolean) => {
+    setApplying(true);
+    setFailure(null);
+    try {
+      await setTransportEnabled(transport, enabled);
+    } catch (error) {
+      setFailure(error instanceof Error ? error.message : String(error));
+    } finally {
+      setApplying(false);
+    }
+  };
+
   const transports = snapshot?.transports ?? { relay: true, ip: true, ble: true };
 
   return (
@@ -43,8 +61,14 @@ export default function TransportsScreen() {
         <TransportControls
           accent={chrome.green}
           preferences={transports}
-          onToggle={(transport, enabled) => void setTransportEnabled(transport, enabled)}
+          busy={applying}
+          onToggle={(transport, enabled) => void toggle(transport, enabled)}
         />
+        {failure ? (
+          <ThemedText accessibilityRole="alert" type="small">
+            {`Transports not changed: ${failure}`}
+          </ThemedText>
+        ) : null}
       </SettingsSection>
       <SettingsSection label="DETAILED STATUS">
         <TransportDiagnostic

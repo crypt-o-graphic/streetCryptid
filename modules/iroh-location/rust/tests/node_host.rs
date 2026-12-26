@@ -660,3 +660,102 @@ async fn drains_from_both_holders_on_one_node_serialize_and_all_finish() {
             .expect("drain");
     }
 }
+
+/// 2026-12-26: switching a transport back on failed over and over on the Transports screen. A
+/// publish was waiting on a stash that did not answer; the restart closed the endpoint, but the
+/// drain above that HTTPS request kept the outbox and the publish counter for another 15 s, so the
+/// new node was refused its stores, and so was the rollback.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_restart_does_not_wait_out_or_lose_to_a_publish_in_flight() {
+    use iroh_location::delivery::DeliveryConfig;
+    use iroh_location::gate::BatteryState;
+
+    let roots = roots("busy-restart");
+    let host = NodeHost::isolated();
+    let node = host
+        .acquire_app(None, None, roots.data.clone(), roots.state.clone())
+        .await
+        .unwrap();
+    start(&node, offline()).await;
+
+    // A friend this node can seal for at once: the initiator is the lower endpoint id.
+    let mut friend = None;
+    for attempt in 0..FRIEND_ATTEMPTS {
+        let dirs = self::roots(&format!("busy-restart-friend-{attempt}"));
+        let candidate = LocationNode::new_at_dirs(None, None, dirs.data, dirs.state).unwrap();
+        if candidate.endpoint_id() > node.endpoint_id() {
+            friend = Some(candidate);
+            break;
+        }
+    }
+    let friend = friend.expect("a friend above the node");
+    start(&friend, offline()).await;
+    let (node_id, friend_id) = (hex(&node.endpoint_id()), hex(&friend.endpoint_id()));
+    let node_eph = node.begin_session(friend_id.clone()).await.unwrap();
+    let friend_eph = friend.begin_session(node_id.clone()).await.unwrap();
+    node.complete_session(friend_id.clone(), friend_eph)
+        .await
+        .unwrap();
+    friend.complete_session(node_id, node_eph).await.unwrap();
+    node.set_sharing_recipients(vec![friend_id], vec![])
+        .await
+        .unwrap();
+
+    // A stash that takes the connection and never answers it.
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let url = format!("http://{}", listener.local_addr().unwrap());
+    let (reached, mut waiting) = tokio::sync::mpsc::unbounded_channel();
+    tokio::spawn(async move {
+        let mut held = Vec::new();
+        while let Ok((socket, _)) = listener.accept().await {
+            held.push(socket);
+            let _ = reached.send(());
+        }
+    });
+    node.set_delivery_config(DeliveryConfig {
+        peer_tickets: vec![friend.ticket().await.unwrap()],
+        stash_base_url: Some(url),
+        stash_psk: None,
+        stash_receive_only: false,
+    })
+    .await
+    .unwrap();
+    // The start's own stash grant may be on the wire too; only the publish below is of interest.
+    while waiting.try_recv().is_ok() {}
+
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_millis() as u64;
+    let publishing = node.clone();
+    let drain = tokio::spawn(async move {
+        let battery = BatteryState {
+            level: 1.0,
+            charging: false,
+            low_power: false,
+        };
+        publishing
+            .ingest_fix(fix_at(now), battery, 60_000, now)
+            .await
+    });
+    tokio::time::timeout(Duration::from_secs(10), waiting.recv())
+        .await
+        .expect("the publish reaches the stash");
+    tokio::time::sleep(Duration::from_millis(200)).await;
+    assert!(!drain.is_finished(), "the publish is waiting on the stash");
+
+    let mut config = offline();
+    config.ip_enabled = false;
+    config.relay_enabled = true;
+    host.restart(config, 5_000)
+        .await
+        .expect("a publish in flight must not refuse the new node its stores");
+
+    let outcome = tokio::time::timeout(Duration::from_secs(1), drain)
+        .await
+        .expect("the publish ended with its node")
+        .unwrap()
+        .expect("drain");
+    assert_eq!(outcome.published, 1, "it was sealed before the restart");
+    assert!(outcome.push_deferred, "and is still owed a push");
+}

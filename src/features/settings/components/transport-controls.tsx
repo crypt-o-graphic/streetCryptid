@@ -8,6 +8,8 @@ import { useTheme } from '@/hooks/use-theme';
 interface TransportControlsProps {
   accent: string;
   preferences: TransportPreferences;
+  /** A change is being applied: the node restarts, and a second change would be refused. */
+  busy?: boolean;
   onToggle: (transport: keyof TransportPreferences, enabled: boolean) => void;
 }
 
@@ -33,7 +35,12 @@ const TRANSPORTS: {
   },
 ];
 
-export function TransportControls({ accent, preferences, onToggle }: TransportControlsProps) {
+export function TransportControls({
+  accent,
+  preferences,
+  busy = false,
+  onToggle,
+}: TransportControlsProps) {
   const theme = useTheme();
   const enabledCount = Object.values(preferences).filter(Boolean).length;
 
@@ -63,7 +70,7 @@ export function TransportControls({ accent, preferences, onToggle }: TransportCo
             <Switch
               accessibilityRole="switch"
               accessibilityLabel={`${transport.label} transport`}
-              disabled={isOnlyEnabled}
+              disabled={busy || isOnlyEnabled}
               value={enabled}
               onValueChange={(value) => onToggle(transport.id, value)}
               trackColor={{ true: accent, false: theme.backgroundSelected }}

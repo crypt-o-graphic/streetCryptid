@@ -452,6 +452,11 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   runs the sampling policy and draws the own marker, and both paths end in `ingestFix` on the same
   node. `LocationNode::shutdown` releases every store even when the router fails to close — it
   used to return early with all of them still claimed.
+- **`LocationNode::shutdown` ends the pushes in flight and waits for the stores to be let go**
+  (`closing()`, `CLAIM_RELEASE_WAIT`). A store claim goes with its LAST handle, and a drain holds
+  its own: one waiting on a slow stash outlived the endpoint by up to 15 s, so on 2026-12-26 every
+  toggle on the Transports screen was refused its stores, rollback included. Anything new that waits
+  on the network while holding a store must race `closing()`.
 - **A node reopens its namespaces from `state_dir`, never from memory or the cache directory**
   (`rust/src/ns_book.rs`). Until 2026-10-06 a friend's docs namespace was open only if JS had called
   `importDocTicket` on that run, and the own namespace was remembered by an id file beside the

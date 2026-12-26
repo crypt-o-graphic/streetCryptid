@@ -1069,10 +1069,14 @@ export class LocationSharingService {
     try {
       await this.rebindNode('transport-preferences');
       await saveTransportPreferences(this.kv, next);
+      // The background runtime starts its node from the native copy, which was only refreshed at
+      // launch: until the next one, a JS-free wake or a heal came up on the old transports.
+      await this.mirrorTransportConfig();
       this.emit();
     } catch (error) {
       this.transportPreferences = previous;
       await this.rebindNode('transport-preferences-rollback').catch(() => undefined);
+      this.emit();
       throw error;
     } finally {
       this.rebindInFlight = false;
@@ -5308,6 +5312,9 @@ export class LocationSharingService {
   private async doPollTransportDiagnosticsOnce(): Promise<void> {
     const mod = this.mod;
     if (!mod) return;
+    // There is no node between the old one and its replacement. Asking then only puts the native
+    // "call createNode first" on the Transports screen, for a restart that is going fine.
+    if (this.rebindInFlight) return;
     if (typeof mod.transportDiagnostics !== 'function') {
       this.transportDiagnosticsError =
         'This native build does not expose endpoint transport diagnostics.';

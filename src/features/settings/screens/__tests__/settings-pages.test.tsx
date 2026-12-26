@@ -1,4 +1,5 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
+import { Switch } from 'react-native';
 
 import { SettingsMenuRow } from '../../components/settings-menu-row';
 import { SettingsPage, SettingsSection } from '../../components/settings-page';
@@ -33,11 +34,13 @@ jest.mock('../../components/friend-connection-details-row', () => ({
 jest.mock('../../components/event-log-panel', () => ({ EventLogPanel: () => null }));
 jest.mock('../../components/onboarding-replay-row', () => ({ OnboardingReplayRow: () => null }));
 
+const mockSetTransportEnabled = jest.fn();
 jest.mock('@/features/social/hooks/use-location-sharing', () => ({
   useLocationSharing: () => ({
     snapshot: { officialRepeater: { use: 'off', effectiveUse: 'off', configured: true } },
     transportReport: { rows: [], error: null, updatedAt: null },
     refreshTransportDiagnostics: jest.fn(),
+    setTransportEnabled: (...args: unknown[]) => mockSetTransportEnabled(...args),
     disclosureStatus: 'accepted',
     acknowledgeLocationDisclosure: jest.fn(),
     forceLocationPush: jest.fn(),
@@ -93,6 +96,26 @@ describe('settings pages', () => {
       renderer.root.findAllByType(SettingsSection).map((section) => section.props.label)
     ).toEqual(['ENABLED TRANSPORTS', 'DETAILED STATUS']);
     expect(renderer.root.findByType(SettingsPage).props.subtitle).toBeUndefined();
+  });
+
+  it('holds the switches while a transport change applies, and says why one failed', async () => {
+    let fail!: (error: Error) => void;
+    mockSetTransportEnabled.mockReturnValue(
+      new Promise((_, reject) => {
+        fail = reject;
+      })
+    );
+    act(() => {
+      renderer = create(<TransportsScreen />);
+    });
+    const switches = () => renderer.root.findAllByType(Switch);
+    act(() => switches()[1].props.onValueChange(false));
+    expect(mockSetTransportEnabled).toHaveBeenCalledWith('ip', false);
+    expect(switches().every((item) => item.props.disabled)).toBe(true);
+
+    await act(async () => fail(new Error('the node did not restart')));
+    expect(switches().some((item) => item.props.disabled)).toBe(false);
+    expect(JSON.stringify(renderer.toJSON())).toContain('the node did not restart');
   });
 
   it('offers friend diagnostics and an onboarding replay', () => {

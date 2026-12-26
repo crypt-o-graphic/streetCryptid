@@ -2096,6 +2096,38 @@ describe('LocationSharingService — pairing / profile wiring', () => {
     expect(mockHolder.mod.calls.importDocTicket.length).toBeGreaterThan(importsBefore);
   });
 
+  it('leaves the background runtime the transports it just applied, and does not poll a node that is restarting', async () => {
+    const svc = newService();
+    const mod = mockHolder.mod;
+    mod.hostRestart = true;
+    await svc.init('@me', 'mothman');
+
+    const restart = mod.hold('restartNode');
+    const toggle = svc.setTransportEnabled('ip', false);
+    await Promise.resolve();
+    const polls = mod.calls.transportDiagnostics;
+    await svc.refreshTransportDiagnostics();
+    expect(mod.calls.transportDiagnostics).toBe(polls);
+
+    restart.release();
+    await toggle;
+    expect(mod.storedTransports.at(-1)).toEqual({ relay: true, ip: false, ble: true });
+    expect(svc.transportState().ip).toBe(false);
+  });
+
+  it('goes back to the old transports when the node will not restart with the new ones', async () => {
+    const svc = newService();
+    const mod = mockHolder.mod;
+    mod.hostRestart = true;
+    await svc.init('@me', 'mothman');
+    mod.restartErrors = [new Error('refused')];
+
+    await expect(svc.setTransportEnabled('ip', false)).rejects.toThrow('refused');
+    expect(mod.restarts.at(-1)).toEqual({ relay: true, ip: true, ble: true });
+    expect(mod.storedTransports.at(-1)).toEqual({ relay: true, ip: true, ble: true });
+    expect(svc.transportState().ip).toBe(true);
+  });
+
   it('does not rebuild BLE while another pairing session is active', async () => {
     const svc = newService();
     mockHolder.mod.caps = { ...mockHolder.mod.caps, available: false };
