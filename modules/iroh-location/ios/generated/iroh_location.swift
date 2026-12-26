@@ -1095,8 +1095,8 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * namespace and can recover their missed fixes via [`sync_trail`]. This grants only
      * replication; reading still requires our per-recipient wrap in each envelope (ARCHITECTURE §6).
      *
-     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]), and
-     * the stash is granted it at once.
+     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]). The
+     * stash is not told: whether it carries this friend is the friend's choice (see [`stash`]).
      */
     func importDocTicket(ticket: String) async throws 
     
@@ -2319,8 +2319,8 @@ open func identitySecret() -> Data  {
      * namespace and can recover their missed fixes via [`sync_trail`]. This grants only
      * replication; reading still requires our per-recipient wrap in each envelope (ARCHITECTURE §6).
      *
-     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]), and
-     * the stash is granted it at once.
+     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]). The
+     * stash is not told: whether it carries this friend is the friend's choice (see [`stash`]).
      */
 open func importDocTicket(ticket: String)async throws   {
     return
@@ -12418,7 +12418,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_identity_secret() != 6853) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_iroh_location_checksum_method_locationnode_import_doc_ticket() != 43304) {
+    if (uniffi_iroh_location_checksum_method_locationnode_import_doc_ticket() != 38858) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_import_profile_ticket() != 16047) {

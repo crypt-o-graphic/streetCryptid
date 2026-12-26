@@ -441,14 +441,16 @@ holding, not slow peers:
 { name = "location.runtime" && span.location.event = "publish_assertion" } | select(span.location.reason, span.location.detail)
 ```
 
-**`stash.grant`** (`streetcryptid-core`, Rust) — the node registering our trail namespace and every
-friend's with the stash (`POST /v1/namespaces`, read ticket only). The stash keeps that list in
+**`stash.grant`** (`streetcryptid-core`, Rust) — the node registering our own trail and
+profile namespaces with the stash, while it carries us (`POST /v1/namespaces`, read ticket only).
+`namespaces` is therefore 2; more is a build from before 2026-12, which registered every friend's
+too, and a phone that has turned carrying off emits no grant at all. The stash keeps that list in
 memory and forgets it on restart, after which every sync with it ends `NotFound` and every content
 upload reports `untracked` until something registers again. Until 2026-10-06 only JS did, and only
 on a foreground launch (`syncStashGrants`), so a phone driven by the native runtime stayed dark
 after a stash restart. `reason` says what triggered it: `start` (every node start, app or
 background), `delivery-config` (the stash opt-in changed, or a floored re-grant on the app's
-launch-time write), `import` (one new friend), `untracked` (the upload saw a stash that has
+launch-time write), `untracked` (the upload saw a stash that has
 forgotten us; floored at 10 min), `batch` (a batch was refused as an unknown namespace: waited for,
 at most 5 s, and the batch sent again), `app` (JS asked). `registered`/`failed` count namespaces.
 A stash restart met by a publish reads `stash.batch{batch.outcome="forgotten"}`, then
@@ -460,6 +462,13 @@ after it is an envelope that stayed on the phone (2026-12-13: the iroh push race
 { name = "stash.grant" && span.reason = "untracked" }
 { name = "stash.batch" && span.batch.outcome = "forgotten" }
 ```
+
+**Is someone who turned carrying off still on the stash?** `trail.push` carries `stash.use`
+(`carry` | `read` | `off`), the author's own setting, and `fix.provenance` says who delivered each
+fix. `scripts/telemetry/stash_reach.py [hours]` joins them: for opted-out authors, the stash's share
+of arrivals (which should be 0 once every friend has updated and the stash has restarted), and the
+gap between arrivals per friend, with and without the stash. `--json` saves a run and `--compare`
+prints it beside a new one.
 
 A stash restart is visible from the stash's own log (`stash up`), and should be followed within a
 few minutes by a `stash.grant{reason="untracked"}` or `{reason="start"}` from every active phone.

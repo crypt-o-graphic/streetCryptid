@@ -1131,7 +1131,7 @@ export class LocationSharingService {
   async setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void> {
     this.officialRepeaterUse = use;
     await saveOfficialRepeaterUse(this.kv, use);
-    if (this.stashReadable()) await this.syncStashGrants();
+    await this.syncStashGrants();
     this.pushDeliveryConfig();
     this.emit();
   }
@@ -1194,9 +1194,11 @@ export class LocationSharingService {
   }
 
   /**
-   * Grant the stash replication of our own + every friend's trail namespace (best-effort). The
-   * stash is ciphertext-blind, so this only lets it hold + reconcile sealed envelopes, never read
-   * them. A failure just degrades offline delivery to peer-only reconciliation.
+   * Grant the stash replication of our own trail namespace (best-effort), when it carries us, and
+   * nobody else's: whether it carries a friend is that friend's choice, and reading what it holds
+   * needs no grant. The stash is ciphertext-blind, so this only lets it hold + reconcile sealed
+   * envelopes, never read them. A failure just degrades offline delivery to peer-only
+   * reconciliation.
    *
    * **No device push token is sent, deliberately** — see ARCHITECTURE.md §10. An APNs/FCM token is
    * the one identifier here that a third party can resolve to a real person, and registering it
@@ -1206,7 +1208,7 @@ export class LocationSharingService {
    * publish — unless both phones are syncing live, it lands on the next pull / periodic refresh.
    */
   private async syncStashGrants(): Promise<void> {
-    if (!this.stashReadable()) return;
+    if (!this.stashCarrying()) return;
     // The grant belongs to the node now (`stash.rs`): it runs on every node start, app or
     // background, which this — a foreground launch only — never covered, so a stash restart left a
     // phone driven by the native runtime unregistered indefinitely. The HTTP below is kept only for
@@ -1215,22 +1217,9 @@ export class LocationSharingService {
       await this.mod.grantStash().catch(() => undefined);
       return;
     }
-    const tasks: Promise<void>[] = [];
-    const swallow = () => {
-      /* best-effort */
-    };
-    // Our own namespace only when it carries us; a reading phone grants friends' alone.
-    if (this.docTicketStr && this.stashCarrying()) {
-      tasks.push(this.stash.registerNamespace({ readTicket: this.docTicketStr }).catch(swallow));
+    if (this.docTicketStr) {
+      await this.stash.registerNamespace({ readTicket: this.docTicketStr }).catch(() => undefined);
     }
-    const friendTickets = new Set<string>();
-    for (const friend of Object.values(this.state.friends)) {
-      if (friend.docTicket) friendTickets.add(friend.docTicket);
-    }
-    for (const readTicket of friendTickets) {
-      tasks.push(this.stash.registerNamespace({ readTicket }).catch(swallow));
-    }
-    await Promise.all(tasks);
   }
 
   /** Whether the native module exists at all (false on web / in Expo Go). */
@@ -4293,14 +4282,6 @@ export class LocationSharingService {
     if (!stillCurrent()) return;
     if (card.docTicket) {
       await mod.importDocTicket(card.docTicket);
-      // A binary with the native grant has already registered their trail with the stash inside
-      // `importDocTicket`; an older one needs the HTTP fallback. No push token — see
-      // `syncStashGrants`.
-      if (this.stashReadable() && typeof mod.grantStash !== 'function') {
-        void this.stash.registerNamespace({ readTicket: card.docTicket }).catch(() => {
-          /* best-effort */
-        });
-      }
     }
     if (card.profileTicket) {
       try {
