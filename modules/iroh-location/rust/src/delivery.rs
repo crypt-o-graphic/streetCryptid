@@ -127,6 +127,16 @@ impl DeliveryConfig {
         self.stash().filter(|_| !self.stash_receive_only)
     }
 
+    /// The stash setting as telemetry spells it (`stash.use` on `trail.push`), in the app's own
+    /// words: `carry`, `read` or `off`.
+    pub fn stash_use(&self) -> &'static str {
+        match (self.stash(), self.stash_receive_only) {
+            (None, _) => "off",
+            (Some(_), true) => "read",
+            (Some(_), false) => "carry",
+        }
+    }
+
     /// The peers a drain pushes to: [`Self::peer_tickets`] without the stash when it is
     /// read-only. Pulls keep using `peer_tickets` whole.
     pub fn push_tickets(&self) -> Vec<String> {
@@ -230,10 +240,12 @@ mod tests {
         assert_eq!(read.push_tickets(), vec!["friend"]);
         assert!(read.stash().is_some());
         assert!(read.stash_carrying().is_none());
+        assert_eq!(read.stash_use(), "read");
 
         let carry = config(false);
         assert_eq!(carry.push_tickets(), vec!["stash", "friend"]);
         assert!(carry.stash_carrying().is_some());
+        assert_eq!(carry.stash_use(), "carry");
     }
 
     #[test]
@@ -242,6 +254,7 @@ mod tests {
         off.stash_base_url = None;
         off.peer_tickets = vec!["friend".into()];
         assert_eq!(off.push_tickets(), vec!["friend"]);
+        assert_eq!(off.stash_use(), "off");
     }
 
     #[test]

@@ -467,9 +467,13 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
 - **The stash grant belongs to the node** (`rust/src/stash.rs`, span `stash.grant`). The stash keeps
   its namespace list in memory and forgets it on every restart (2026-10-03 18:39, 2026-10-06 03:56);
   JS re-registered only on a foreground launch, so a phone the native runtime drove stayed
-  unregistered. The node grants on every start, on a stash opt-in change, per imported friend, and
+  unregistered. The node grants on every start, on a stash opt-in change, and
   (floored, 10 min) when an upload reports `untracked` slots — what a stash that forgot us looks
   like. JS's `syncStashGrants` calls `grantStash()` and keeps its HTTP only for older binaries.
+  **It grants our own trail and profile, only while the stash carries us, and never a friend's.**
+  Until 2026-12 it registered every friend's too, so a phone that turned "Carry my location" off
+  stayed on the stash through its friends (57% of what the two opted-out phones' friends received
+  came from there). Reading needs no grant. `scripts/telemetry/stash_reach.py` measures it.
   **A publish the stash refuses as an unknown namespace waits for its re-grant and sends again, from
   the beginning** (`stash_batch`, `REGRANT_WAIT`): on 2026-12-13 the grant ran beside the iroh push,
   the push lost by 45 ms, and an iPhone was suspended with a session restart its friend never got.
@@ -833,7 +837,8 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   reported "Failed to close connection1" while their data had arrived and `PendingContentReady`
   ended pulls before the content landed. Drop the patch when noq fixes it. A
   `prev.last_state=active` relaunch during pairing is a crash until shown otherwise.
-- **`iroh-ble-transport` and `blew` are vendored, rebased onto upstream 0.5.1-beta on 2026-11-02.**
+- **`iroh-ble-transport` and `blew` are vendored, last rebased on 2026-12-25 (blew 0.6.2,
+  transport 0.6.0).**
   Most of what we fixed by hand on 0.3 (CoreBluetooth dropping notifications and writes without
   response, the L2CAP reactor's polling, blocking Android L2CAP writes on the runtime, the stale
   peer role, a late completion landing on a newer connect attempt) upstream had fixed too, its

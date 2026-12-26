@@ -131,9 +131,10 @@ modifying the worktree. `just check-all` includes this check.
 
 The BLE transport also needs the vendored `blew` Android runtime under
 `android/src/main/java/org/jakebot/blew/`. The Expo module loads
-`libiroh_location.so` during `OnCreate`, which runs the Rust `JNI_OnLoad`
-bootstrap, then initializes `BleCentralManager` and `BlePeripheralManager` with
-the application context. Its manifest contributes the modern
+`libiroh_location.so` during `OnCreate`, then calls `IrohAndroidBootstrap`'s
+`initializeNative` with the application context, which hands it to iroh's DNS
+resolver and to blew (`init_jvm`), then initializes `BleCentralManager` and
+`BlePeripheralManager`. Its manifest contributes the modern
 scan/connect/advertise permissions and pre-Android-12 fallbacks.
 
 On iOS, the pod links both `Network.framework` (iroh QUIC) and
