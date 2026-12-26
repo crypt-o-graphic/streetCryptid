@@ -1212,14 +1212,6 @@ impl ProfileSink for ProfileEventQueue {
     }
 }
 
-/// What [`LocationNode::grant_stash`] registers.
-enum StashGrant {
-    /// One newly imported friend ticket.
-    One(String),
-    /// Our trail and every friend's; `floored` defers to [`stash::REGRANT_FLOOR_MS`].
-    All { floored: bool },
-}
-
 struct Started {
     endpoint: Endpoint,
     trail: Arc<TrailDocs>,
@@ -1296,9 +1288,7 @@ impl LocationNode {
         if matches!(outcome, Err(batch_client::BatchFailure::Forgotten)) {
             // Not floored: this is the stash naming our namespace as unknown, not the ambiguous
             // `untracked`, and it stops as soon as one grant lands.
-            let grant = self
-                .start_stash_grant(StashGrant::All { floored: false }, "batch")
-                .await;
+            let grant = self.start_stash_grant(false, "batch").await;
             let left = deadline.saturating_duration_since(n0_future::time::Instant::now());
             // Giving up on the wait leaves the grant running; only this publish stops waiting.
             let granted = match grant {
@@ -1429,71 +1419,54 @@ impl LocationNode {
         .await
     }
 
-    /// Grant the trail stash replication of our trail namespace and every friend's (see
-    /// [`stash`]). Does nothing when the stash is not opted into. The HTTP runs on its own task, so
-    /// no caller ever waits on the stash; what this awaits is local (the delivery store and one
-    /// docs ticket).
-    async fn grant_stash(&self, scope: StashGrant, reason: &'static str) {
+    /// Grant the trail stash replication of our own trail and profile namespaces, and nobody else's
+    /// (see [`stash`]). Does nothing unless the stash carries us. `floored` defers to
+    /// [`stash::REGRANT_FLOOR_MS`]. The HTTP runs on its own task, so no caller ever waits on the
+    /// stash; what this awaits is local (the delivery store and two docs tickets).
+    async fn grant_stash(&self, floored: bool, reason: &'static str) {
         // Dropping the handle detaches the task; it does not cancel it.
-        drop(self.start_stash_grant(scope, reason).await);
+        drop(self.start_stash_grant(floored, reason).await);
     }
 
     /// [`Self::grant_stash`], handing back the running grant for a caller with something to send
     /// that the stash refuses until it lands. `None` when there was nothing to grant.
     async fn start_stash_grant(
         &self,
-        scope: StashGrant,
+        floored: bool,
         reason: &'static str,
     ) -> Option<tokio::task::JoinHandle<stash::GrantReport>> {
         use tracing::Instrument;
         let live = self.live_opt().await?;
-        if matches!(scope, StashGrant::All { .. }) {
-            // Every start and refresh: the stash releases what is older than its window, the
-            // profile included, so keep ours sealed afresh (a no-op while it is recent).
-            self.reseal_profile(reason).await;
-        }
+        // Every start and refresh: the stash releases what is older than its window, the profile
+        // included, so keep ours sealed afresh (a no-op while it is recent). Before the opt-in is
+        // read, because repeaters and friends serve the sealed profile too.
+        self.reseal_profile(reason).await;
         let config = match self.delivery_store().await {
             Ok(store) => store.get(),
             Err(_) => return None,
         };
-        let (base_url, psk) = config.stash()?;
+        // Only a stash that carries us is granted anything, and only what is ours. Reading needs no
+        // grant: the stash serves whatever it carries, and whose trail that is was that person's
+        // choice. Until 2026-12 every phone registered its friends' namespaces as well, so turning
+        // carrying off never kept a trail off the stash.
+        let (base_url, psk) = config.stash_carrying()?;
         let base_url = base_url.to_string();
-        let tickets = match scope {
-            StashGrant::One(ticket) => vec![ticket],
-            StashGrant::All { floored } => {
-                let now = now_ms();
-                if floored && !stash::regrant_due(self.stash_grant_at.load(Ordering::Relaxed), now)
-                {
-                    return None;
-                }
-                self.stash_grant_at.store(now, Ordering::Relaxed);
-                // A read-only stash is granted our friends' namespaces and never our own: it serves
-                // what our friends carry on it, and is not asked to carry us.
-                let carrying = config.stash_carrying().is_some();
-                let mut tickets = Vec::new();
-                if carrying {
-                    match live.trail.read_ticket(live.trail.own_namespace()).await {
-                        Ok(own) => tickets.push(own),
-                        Err(err) => {
-                            tracing::warn!(error = %err, "stash grant: no ticket for our trail")
-                        }
-                    }
-                }
-                tickets.extend(live.trail.friend_tickets());
-                // Profiles too: sealed, so the stash holds them blind and serves them while their
-                // owners' phones sleep (`profile_seal`).
-                if carrying {
-                    match live.profile.ticket().await {
-                        Ok(own) => tickets.push(own),
-                        Err(err) => {
-                            tracing::warn!(error = %err, "stash grant: no ticket for our profile")
-                        }
-                    }
-                }
-                tickets.extend(live.profile.friend_tickets());
-                tickets
-            }
-        };
+        let now = now_ms();
+        if floored && !stash::regrant_due(self.stash_grant_at.load(Ordering::Relaxed), now) {
+            return None;
+        }
+        self.stash_grant_at.store(now, Ordering::Relaxed);
+        let mut tickets = Vec::new();
+        match live.trail.read_ticket(live.trail.own_namespace()).await {
+            Ok(own) => tickets.push(own),
+            Err(err) => tracing::warn!(error = %err, "stash grant: no ticket for our trail"),
+        }
+        // The profile too: sealed, so the stash holds it blind and serves it while this phone
+        // sleeps (`profile_seal`).
+        match live.profile.ticket().await {
+            Ok(own) => tickets.push(own),
+            Err(err) => tracing::warn!(error = %err, "stash grant: no ticket for our profile"),
+        }
         if tickets.is_empty() {
             return None;
         }
@@ -2239,6 +2212,10 @@ impl LocationNode {
                 Vec::new()
             }
         };
+        let stash_use = match self.delivery_config().await {
+            Ok(config) => config.stash_use(),
+            Err(_) => "unknown",
+        };
         let span = tracing::info_span!(
             "trail.push",
             sc.author = %telemetry::short_hex(&self.author),
@@ -2246,6 +2223,10 @@ impl LocationNode {
             sync.peers_dialed = peers.len(),
             sync.peers_gated = gated,
             sync.repeaters_scheduled = carriers.len(),
+            // What the user chose for the stash. It is the author's own word on whether their
+            // fixes may be there, which is what `scripts/telemetry/stash_reach.py` checks
+            // `fix.provenance` against.
+            stash.use = stash_use,
             push.budget_ms = budget.as_millis() as u64,
             entries_sent = tracing::field::Empty,
             peers_finished = tracing::field::Empty,
@@ -2472,8 +2453,7 @@ impl LocationNode {
                 );
                 // A stash that has restarted answers exactly like this, and keeps doing so until
                 // someone registers our namespaces again. Floored: it repeats on every upload.
-                self.grant_stash(StashGrant::All { floored: true }, "untracked")
-                    .await;
+                self.grant_stash(true, "untracked").await;
             }
             Ok(report.uploaded)
         }
@@ -3504,8 +3484,7 @@ impl LocationNode {
         });
         // Every start re-grants the stash, app or background: a stash restart forgets every
         // namespace, and this is the only path that runs in a process with no JS. Spawned.
-        self.grant_stash(StashGrant::All { floored: false }, "start")
-            .await;
+        self.grant_stash(false, "start").await;
         // And every repeater that carries us, for the same reason (see [`repeater`]).
         self.grant_repeaters("start").await;
         Ok(())
@@ -3866,13 +3845,7 @@ impl LocationNode {
         store
             .set(config)
             .map_err(|e| LocationError::Network(e.to_string()))?;
-        self.grant_stash(
-            StashGrant::All {
-                floored: !stash_changed,
-            },
-            "delivery-config",
-        )
-        .await;
+        self.grant_stash(!stash_changed, "delivery-config").await;
         Ok(())
     }
 
@@ -3880,8 +3853,7 @@ impl LocationNode {
     /// over HTTP from JS, which only ever ran on a foreground launch. Returns at once; the grant
     /// runs on its own task and reports as a `stash.grant` span.
     pub async fn grant_stash_now(&self) {
-        self.grant_stash(StashGrant::All { floored: false }, "app")
-            .await;
+        self.grant_stash(false, "app").await;
     }
 
     /// Claim the repeater whose console printed `link` (`streetcryptid-repeater:...`), into the
@@ -4487,8 +4459,8 @@ impl LocationNode {
     /// namespace and can recover their missed fixes via [`sync_trail`]. This grants only
     /// replication; reading still requires our per-recipient wrap in each envelope (ARCHITECTURE §6).
     ///
-    /// The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]), and
-    /// the stash is granted it at once.
+    /// The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]). The
+    /// stash is not told: whether it carries this friend is the friend's choice (see [`stash`]).
     pub async fn import_doc_ticket(&self, ticket: String) -> Result<(), LocationError> {
         let started = self.live().await?;
         started
@@ -4496,7 +4468,6 @@ impl LocationNode {
             .import_ticket(&ticket)
             .await
             .map_err(|e| LocationError::Network(e.to_string()))?;
-        self.grant_stash(StashGrant::One(ticket), "import").await;
         Ok(())
     }
 
@@ -4585,8 +4556,6 @@ impl LocationNode {
             .map_err(|e| LocationError::Network(e.to_string()))?;
         let sink: Arc<dyn ProfileSink> = Arc::new(self.profile_events.clone());
         profile.watch(ns, sink);
-        // The stash holds it sealed, for when this friend's phone is away.
-        self.grant_stash(StashGrant::One(ticket), "import").await;
         Ok(())
     }
 

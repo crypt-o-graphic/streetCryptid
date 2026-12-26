@@ -1614,7 +1614,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_method_locationnode_identity_secret() != 6853) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_iroh_location_checksum_method_locationnode_import_doc_ticket() != 43304) {
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_import_doc_ticket() != 38858) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_import_profile_ticket() != 16047) {
@@ -3052,8 +3052,8 @@ public interface LocationNodeInterface {
      * namespace and can recover their missed fixes via [`sync_trail`]. This grants only
      * replication; reading still requires our per-recipient wrap in each envelope (ARCHITECTURE §6).
      *
-     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]), and
-     * the stash is granted it at once.
+     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]). The
+     * stash is not told: whether it carries this friend is the friend's choice (see [`stash`]).
      */
     suspend fun `importDocTicket`(`ticket`: kotlin.String)
     
@@ -4371,8 +4371,8 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
      * namespace and can recover their missed fixes via [`sync_trail`]. This grants only
      * replication; reading still requires our per-recipient wrap in each envelope (ARCHITECTURE §6).
      *
-     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]), and
-     * the stash is granted it at once.
+     * The namespace is recorded so every later start reopens it, JS or not (see [`ns_book`]). The
+     * stash is not told: whether it carries this friend is the friend's choice (see [`stash`]).
      */
     @Throws(LocationException::class)
     @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")

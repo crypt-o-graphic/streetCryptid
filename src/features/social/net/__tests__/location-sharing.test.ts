@@ -935,8 +935,8 @@ describe('LocationSharingService — native delivery targets', () => {
     await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
-    expect(registered).toContain('doc-self');
-    expect(registered).toContain('doc-b');
+    // Ours and nobody else's: whether the stash carries a friend is that friend's choice.
+    expect(new Set(registered)).toEqual(new Set(['doc-self']));
   });
 
   it('stops naming the official repeater when the user turns it off', async () => {
@@ -1021,9 +1021,8 @@ describe('LocationSharingService — native delivery targets', () => {
     await svc.syncTrail(0);
     expect(mockHolder.mod.calls.syncLatest.at(-1)?.peerTickets).toContain('ticket-stash');
 
-    // The HTTP fallback grants friends' namespaces and never ours.
-    expect(registered).toContain('doc-b');
-    expect(registered).not.toContain('doc-self');
+    // Reading registers nothing: not us, and not the friend we read.
+    expect(registered).toEqual([]);
   });
 
   it('carrying on the official repeater is not receive-only', async () => {

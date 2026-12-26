@@ -731,14 +731,14 @@ The hosted stash and a repeater do the same job (an always-on, ciphertext-blind 
 holds a trail while its phone sleeps), so the app shows them together and opts in and out of both
 with the same kind of switch. They stay different things on purpose:
 
-|              | hosted stash                                              | repeater                                                                    |
-| ------------ | --------------------------------------------------------- | --------------------------------------------------------------------------- |
-| owner        | **nobody**                                                | the roster's owner, who can remove people                                   |
-| keeps        | each author's latest fix, in memory, at most 48 hours     | each carried author's latest fix, in memory, until released or restarted    |
-| opt-in       | the delivery mode (`stash`), one switch                   | `Enroll` in a roster                                                        |
-| grant        | HTTP control API + a PSK baked into the build             | `Grant` over `streetcryptid/repeater/1`, with the namespace's own signature |
-| whose trails | mine **and every friend's** (`grantStash` registers both) | only people who enrolled, each proving the namespace is theirs              |
-| identified   | by the build's stash config (its ticket's endpoint id)    | by its cert in a roster                                                     |
+|              | hosted stash                                           | repeater                                                                    |
+| ------------ | ------------------------------------------------------ | --------------------------------------------------------------------------- |
+| owner        | **nobody**                                             | the roster's owner, who can remove people                                   |
+| keeps        | each author's latest fix, in memory, at most 48 hours  | each carried author's latest fix, in memory, until released or restarted    |
+| opt-in       | the delivery mode (`stash`), one switch                | `Enroll` in a roster                                                        |
+| grant        | HTTP control API + a PSK baked into the build          | `Grant` over `streetcryptid/repeater/1`, with the namespace's own signature |
+| whose trails | mine, while "carry my location" is on (`grantStash`)   | only people who enrolled, each proving the namespace is theirs              |
+| identified   | by the build's stash config (its ticket's endpoint id) | by its cert in a roster                                                     |
 
 **Decided (2026-11-08): the stash stays ownerless, with its rolling deletion.** An owner would be
 someone who can say whose trails it carries, and a server everyone shares should not have one.
@@ -753,9 +753,10 @@ app carries a deliberate **carve-out** for it:
   sending and receiving are separate there (`core/official-repeater.ts`): **carry my location**
   and **get friends' locations**. Carrying implies reading; turning carrying off leaves reading on.
   Read-only is `DeliveryConfig::stash_receive_only`: the drain neither pushes nor uploads to it,
-  a pull withholds our own namespace from it, and it is granted friends' namespaces only. It still
-  sees this phone's endpoint id and which friends it reads, and a friend who carries on it may
-  register our namespace there from their side. There is no Settings → Delivery page and no
+  a pull withholds our own namespace from it, and it is granted nothing. It still sees this phone's
+  endpoint id and which friends it reads. Friends do not register our namespace there either
+  (until 2026-12 every phone did, for everyone it knew), but the stash does not check: a friend on
+  an older build still does, and what is registered stays until the stash restarts. There is no Settings → Delivery page and no
   onboarding step any more; a new install carries. The 48 hours is
   `OFFICIAL_REPEATER_RETENTION_MS`, which must match the deployed `retentionHours`; it said 30
   minutes until this change.
@@ -764,9 +765,9 @@ app carries a deliberate **carve-out** for it:
 
 **What could still be shared, later.** The stash could speak the repeater protocol's `Grant`, with
 the namespace proof, under an "ownerless" rule (anyone may grant their own namespace, retention
-applies), and drop the PSK and the HTTP grant. That would also end registering friends'
-namespaces, which today stashes a friend who never opted in. Neither is needed for the switch
-above, and the second is a behaviour change worth deciding on its own.
+applies), and drop the PSK and the HTTP grant. The proof is what would make opting out hold against
+an older build, or anyone else with a read ticket; requiring it cuts off every build that cannot
+send one, so it waits until the fleet has updated.
 
 ## 6. Several repeaters, one owner
 
