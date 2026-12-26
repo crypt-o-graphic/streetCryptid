@@ -275,9 +275,9 @@ pub struct IngestOutcome {
     /// Publishing is suspended on critical battery. Distinct from "nothing was due".
     pub suspended: bool,
     /// Something this call sealed, or a recovery it started, is waiting in the replica for a push
-    /// the caller's budget left no time for ([`FlushOutcome::Deferred`]). Only a budgeted call
-    /// (`ingest_fix_within` / `heartbeat_fix_within`) can set it. The next push carries it; the
-    /// caller's job is to make sure there is a next wake.
+    /// the caller's budget left no time for, or that the node's shutdown cut short
+    /// ([`FlushOutcome::Deferred`]). The next push carries it; the caller's job is to make sure
+    /// there is a next wake.
     pub push_deferred: bool,
 }
 

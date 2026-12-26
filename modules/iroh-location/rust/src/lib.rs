@@ -201,6 +201,16 @@ const ENDPOINT_BIND_TIMEOUT: std::time::Duration = std::time::Duration::from_sec
 /// returns and lets delivery finish in the background.
 const CANCEL_PAIR_WAIT: std::time::Duration = std::time::Duration::from_millis(1500);
 
+/// How long [`LocationNode::shutdown`] waits for calls still in flight to let go of the stores.
+/// Shorter than the host's shutdown budget (5 s), which also has to cover closing the router.
+const CLAIM_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
+
+/// The devices whose last push a shutdown cut short. See [`LocationNode::set_push_owed`].
+fn pushes_owed() -> &'static StdMutex<HashSet<[u8; 32]>> {
+    static OWED: std::sync::OnceLock<StdMutex<HashSet<[u8; 32]>>> = std::sync::OnceLock::new();
+    OWED.get_or_init(StdMutex::default)
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LocationError {
     #[error("crypto error: {0}")]
@@ -1319,8 +1329,31 @@ impl LocationNode {
         }
         if let Some(newest) = outcome? {
             PUBLISHED_UNTIL_US.fetch_max(newest, Ordering::Relaxed);
+            self.set_push_owed(false);
         }
         Ok(())
+    }
+
+    /// Remember, or forget, that a push of this device's was cut short by its node shutting down.
+    ///
+    /// The next publish would carry what it left, but that is a slot away, and up to an hour on a
+    /// parked phone. So the next pull hands it to the stash as well (`pull_inner`), and the app
+    /// pulls straight after it restarts the node. Kept for the process and by author, not on the
+    /// node, because the node that owes it is gone by then.
+    fn set_push_owed(&self, owed: bool) {
+        let mut authors = pushes_owed().lock().unwrap_or_else(|e| e.into_inner());
+        if owed {
+            authors.insert(self.author);
+        } else {
+            authors.remove(&self.author);
+        }
+    }
+
+    fn push_owed(&self) -> bool {
+        pushes_owed()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&self.author)
     }
 
     /// One exchange of [`Self::stash_batch`]. `publish_since` is the timestamp to publish our
@@ -2012,6 +2045,26 @@ impl LocationNode {
         vouchers
     }
 
+    /// Resolves once this node starts shutting down, at once if it already has.
+    ///
+    /// A push does not need the node to keep waiting: its request to the stash is plain HTTPS and
+    /// outlives the endpoint by up to 15 s, with the drain above it holding the outbox and the
+    /// publish counter all that time. So every settings change made while one was slow was refused
+    /// with "already open for this directory", its rollback too, and the phone was left with a
+    /// node that had not started (2026-12-26, the Transports screen).
+    fn closing(&self) -> impl std::future::Future<Output = ()> + Send {
+        let mut closing = self
+            .closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .subscribe();
+        async move {
+            // An error is the sender replaced by a later `start`: the node this call was made on
+            // is gone either way.
+            let _ = closing.wait_for(|closing| *closing).await;
+        }
+    }
+
     /// Clone this node's live handles and RELEASE the node lock. See [`Live`].
     ///
     /// Every method below that touches the endpoint or the docs engines starts here. The
@@ -2108,6 +2161,9 @@ pub struct LocationNode {
     /// from "is someone bringing it up?" (slow, rare, and only ever contended by a second caller
     /// who would have had to wait anyway).
     starting: Mutex<()>,
+    /// Tells work in flight that this node is shutting down (see [`Self::closing`]). `start`
+    /// replaces it, so a node started again after a `shutdown` is not born closing.
+    closing: StdMutex<tokio::sync::watch::Sender<bool>>,
     /// Where friend-replica changes are announced (see [`ReplicaListener`]). Lives on the node,
     /// not on a started engine, so it survives a `start` after `shutdown`; a node the [`host`]
     /// REBUILDS is a new node and starts silent, so platform code attaches again per generation.
@@ -3064,6 +3120,7 @@ fn new_location_node_at(
         state_dir,
         inner: Mutex::new(None),
         starting: Mutex::new(()),
+        closing: StdMutex::new(tokio::sync::watch::Sender::new(false)),
         drain_lock: publish::DrainLock::default(),
         replica_listener: ReplicaListenerCell::default(),
         pair: PairCore::new(identity_seed, author, recv_public),
@@ -3207,6 +3264,8 @@ impl LocationNode {
         if self.inner.lock().await.is_some() {
             return Ok(());
         }
+        *self.closing.lock().unwrap_or_else(|e| e.into_inner()) =
+            tokio::sync::watch::Sender::new(false);
         // Claim every durable store BEFORE anything touches the network.
         //
         // The claims are process-wide, and while the app is mounted the native background runtime
@@ -3534,6 +3593,11 @@ impl LocationNode {
         carrier_stats::flush();
         tracing::info!("shutdown: taking starting lock");
         let _starting = self.starting.lock().await;
+        // Before the router closes: a push stops waiting now, and what it sealed stays owed.
+        self.closing
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .send_replace(true);
         tracing::info!("shutdown: taking inner lock");
         let started = self.inner.lock().await.take();
         // A router that fails to close must not stop the rest of this function. It used to `?` out
@@ -3570,7 +3634,8 @@ impl LocationNode {
         tracing::info!("shutdown: detaching pair runtime");
         self.pair.detach_runtime().await;
         tracing::info!("shutdown: taking sessions lock");
-        *self.sessions.lock().await = None;
+        // Only a node that opened its stores has claims to wait for.
+        let had_claims = self.sessions.lock().await.take().is_some();
         // Same rule for the publish counter: hold the slot past shutdown and the directory claim
         // outlives the node, so the next `start` is refused and the device stops publishing.
         tracing::info!("shutdown: taking seq lock");
@@ -3582,6 +3647,18 @@ impl LocationNode {
         *self.own_log.lock().await = None;
         *self.transport.lock().await = None;
         *self.delivery.lock().await = None;
+        // Our handles are gone, but a claim goes with the LAST one, and a call in flight holds its
+        // own. Returning before it lets go has the next `start` on this identity refused.
+        if had_claims {
+            let deadline = tokio::time::Instant::now() + CLAIM_RELEASE_WAIT;
+            while durable::claimed_under(&self.state_dir) {
+                if tokio::time::Instant::now() >= deadline {
+                    tracing::warn!("shutdown: a store is still held by a call in flight");
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(10)).await;
+            }
+        }
         tracing::info!("shutdown: complete");
         match router_error {
             Some(err) => Err(err),
@@ -5320,8 +5397,11 @@ impl LocationNode {
                         .map(|end| end.saturating_duration_since(n0_future::time::Instant::now()))
                         .unwrap_or(std::time::Duration::from_secs(15))
                         .min(std::time::Duration::from_secs(15));
+                    // A push the last shutdown cut short goes along (`set_push_owed`), unless the
+                    // stash is only read from.
+                    let publish = self.push_owed() && config.stash_carrying().is_some();
                     let answered = self
-                        .stash_batch(base_url, psk.as_deref(), false, true, timeout)
+                        .stash_batch(base_url, psk.as_deref(), publish, true, timeout)
                         .await
                         .is_ok();
                     // Tell the app now, not when the pass ends: the rest of it is spent on friends'
@@ -6486,17 +6566,38 @@ impl publish::PublishSink for NodeSink<'_> {
         self.node.recover_sessions(&peers).await
     }
 
+    async fn visited(&self, fix: &LocationFix) {
+        self.node.record_own_visited(fix).await;
+    }
+
     /// Reconcile the trail namespace with the stash and the pool, so the envelopes just written
     /// leave the device. See [`LocationNode::push_trail`].
     ///
     /// Reads the peer set from [`crate::delivery`] rather than taking it as an argument, because
     /// the caller that most needs this — an OS location callback with no JS context alive — has
     /// nowhere to get it from. `set_delivery_config` is what keeps it current.
-    async fn visited(&self, fix: &LocationFix) {
-        self.node.record_own_visited(fix).await;
-    }
-
+    ///
+    /// Ends at once when the node shuts down ([`LocationNode::closing`]). Nothing is lost: the
+    /// envelopes are in the replica and the batch watermark has not moved, so the next push or pull
+    /// sends them ([`LocationNode::set_push_owed`]), which is what `Deferred` means.
     async fn flush(&self) -> Result<publish::FlushOutcome, publish::PublishError> {
+        tokio::select! {
+            outcome = self.push_entries() => {
+                if matches!(outcome, Ok(publish::FlushOutcome::Pushed)) {
+                    self.node.set_push_owed(false);
+                }
+                outcome
+            }
+            () = self.node.closing() => {
+                self.node.set_push_owed(true);
+                Ok(publish::FlushOutcome::Deferred)
+            }
+        }
+    }
+}
+
+impl NodeSink<'_> {
+    async fn push_entries(&self) -> Result<publish::FlushOutcome, publish::PublishError> {
         let node = self.node;
         let config = node
             .delivery_config()

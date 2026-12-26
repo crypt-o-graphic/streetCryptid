@@ -710,11 +710,13 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
     }
   }, []);
   const setTransportEnabled = useCallback(
-    (transport: keyof TransportPreferences, enabled: boolean) => {
-      setServiceError(null);
-      return run((service) => service.setTransportEnabled(transport, enabled));
+    async (transport: keyof TransportPreferences, enabled: boolean) => {
+      // Rejects rather than setting `serviceError`: the Transports page shows it beside the switch.
+      const service = serviceRef.current;
+      if (!service) throw new Error('Friend sync is not ready yet.');
+      await service.setTransportEnabled(transport, enabled);
     },
-    [run]
+    []
   );
   /**
    * Where the user is, right now, for the UI — independent of the sharing pipeline entirely.

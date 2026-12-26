@@ -30,6 +30,8 @@ export type HoldableMethod =
   | 'readProfile'
   | 'start'
   | 'transportDiagnostics'
+  | 'restartNode'
+  | 'syncLatest'
   | 'nearbyBlePeers';
 
 const ACCEPTED = {
@@ -45,6 +47,7 @@ const ACCEPTED = {
 
 export class FakeNativeModule {
   calls = {
+    syncLatest: 0,
     publishProfile: [] as PublishProfileCall[],
     initiatePairByToken: [] as string[],
     initiatePairNearby: [] as string[],
@@ -114,11 +117,18 @@ export class FakeNativeModule {
   /** True stands for a binary with a node host, which exports `restartNode`. */
   hostRestart = false;
   restarts: unknown[] = [];
+  /** What the node host refuses the next restarts with, one per call. */
+  restartErrors: Error[] = [];
+  /** Every config mirrored for the background runtime to start from. */
+  storedTransports: unknown[] = [];
 
   get restartNode(): ((config?: unknown) => Promise<void>) | undefined {
     if (!this.hostRestart) return undefined;
     return async (config?: unknown) => {
       this.restarts.push(config);
+      await this.gate('restartNode');
+      const refused = this.restartErrors.shift();
+      if (refused) throw refused;
       if (this.bleAvailableAfterRestart) this.caps = { ...this.caps, available: true };
     };
   }
@@ -217,7 +227,10 @@ export class FakeNativeModule {
   unwatchReplica() {
     this.calls.unwatchReplica += 1;
   }
-  async syncLatest() {}
+  async syncLatest() {
+    this.calls.syncLatest += 1;
+    await this.gate('syncLatest');
+  }
   async readLatest() {
     return this.latest;
   }
@@ -234,6 +247,9 @@ export class FakeNativeModule {
     };
   }
   async pruneTrail() {}
+  async setTransportConfig(config: unknown) {
+    this.storedTransports.push(config);
+  }
   async transportDiagnostics() {
     this.calls.transportDiagnostics += 1;
     await this.gate('transportDiagnostics');

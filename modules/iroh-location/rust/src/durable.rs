@@ -54,6 +54,13 @@ pub(crate) fn claim_dir(dir: PathBuf) -> Option<WriterClaim> {
     Some(WriterClaim(dir))
 }
 
+/// Whether any store at or below `root` still has a live writer in this process.
+pub(crate) fn claimed_under(root: &Path) -> bool {
+    claimed()
+        .lock()
+        .is_ok_and(|set| set.iter().any(|dir| dir.starts_with(root)))
+}
+
 /// fsync a directory, so a `rename` into it is durable and not just visible.
 ///
 /// POSIX only. On Windows a directory handle is not something `File::open` will give us, and
