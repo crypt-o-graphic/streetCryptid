@@ -2115,6 +2115,22 @@ describe('LocationSharingService — pairing / profile wiring', () => {
     expect(svc.transportState().ip).toBe(false);
   });
 
+  it('pulls on the restarted node rather than joining a pull the old one left running', async () => {
+    const svc = newService();
+    const mod = mockHolder.mod;
+    mod.hostRestart = true;
+    await svc.init('@me', 'mothman');
+    const pull = mod.hold('syncLatest');
+    svc.syncAfterAway(Date.now()).catch(() => undefined);
+    const before = mod.calls.syncLatest;
+
+    await svc.setTransportEnabled('ip', false);
+
+    // The core hands a publish the restart cut short to the stash with this pull.
+    expect(mod.calls.syncLatest).toBe(before + 1);
+    pull.release();
+  });
+
   it('goes back to the old transports when the node will not restart with the new ones', async () => {
     const svc = newService();
     const mod = mockHolder.mod;

@@ -701,15 +701,24 @@ async fn a_restart_does_not_wait_out_or_lose_to_a_publish_in_flight() {
         .await
         .unwrap();
 
-    // A stash that takes the connection and never answers it.
+    // A stash that takes the connection and, until the node has restarted, never answers it.
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let url = format!("http://{}", listener.local_addr().unwrap());
     let (reached, mut waiting) = tokio::sync::mpsc::unbounded_channel();
-    tokio::spawn(async move {
-        let mut held = Vec::new();
-        while let Ok((socket, _)) = listener.accept().await {
-            held.push(socket);
-            let _ = reached.send(());
+    let stored = Arc::new(Mutex::new(Vec::new()));
+    let answering = Arc::new(std::sync::atomic::AtomicBool::new(false));
+    tokio::spawn({
+        let (stored, answering) = (stored.clone(), answering.clone());
+        async move {
+            let mut held = Vec::new();
+            while let Ok((socket, _)) = listener.accept().await {
+                if answering.load(Ordering::SeqCst) {
+                    tokio::spawn(store_batch(socket, stored.clone()));
+                } else {
+                    held.push(socket);
+                }
+                let _ = reached.send(());
+            }
         }
     });
     node.set_delivery_config(DeliveryConfig {
@@ -747,7 +756,8 @@ async fn a_restart_does_not_wait_out_or_lose_to_a_publish_in_flight() {
     let mut config = offline();
     config.ip_enabled = false;
     config.relay_enabled = true;
-    host.restart(config, 5_000)
+    let restarted = host
+        .restart(config, 5_000)
         .await
         .expect("a publish in flight must not refuse the new node its stores");
 
@@ -758,4 +768,79 @@ async fn a_restart_does_not_wait_out_or_lose_to_a_publish_in_flight() {
         .expect("drain");
     assert_eq!(outcome.published, 1, "it was sealed before the restart");
     assert!(outcome.push_deferred, "and is still owed a push");
+
+    // The app pulls straight after a restart, and that pull pays the debt: the next publish may be
+    // an hour off on a parked phone.
+    answering.store(true, Ordering::SeqCst);
+    for batch in 1..=2 {
+        // Only the stash matters here; the rest of a pull waits on friends' phones.
+        let pull = tokio::spawn({
+            let node = restarted.clone();
+            async move { node.sync_latest(Vec::new(), None).await }
+        });
+        tokio::time::timeout(Duration::from_secs(10), async {
+            while stored.lock().unwrap().len() < batch {
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+            // Let the answer land before the pull is dropped.
+            tokio::time::sleep(Duration::from_millis(300)).await;
+        })
+        .await
+        .expect("the pull asks the stash");
+        pull.abort();
+    }
+    let stored = stored.lock().unwrap();
+    assert!(stored[0] > 0, "the interrupted envelope reached the stash");
+    assert_eq!(
+        stored[1], 0,
+        "paid once: an ordinary pull publishes nothing"
+    );
+}
+
+/// Answer one request as a stash that stores whatever a batch publishes, noting how many entries
+/// each batch brought.
+async fn store_batch(mut socket: tokio::net::TcpStream, stored: Arc<Mutex<Vec<usize>>>) {
+    use streetcryptid_repeater::stash_batch::{
+        decode_request, encode_response, BatchResponse, PublishStatus, BATCH_PATH,
+    };
+    use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+    let mut raw = Vec::new();
+    let mut chunk = [0u8; 16 * 1024];
+    let (head, body) = loop {
+        let n = socket.read(&mut chunk).await.unwrap_or(0);
+        if n == 0 {
+            return;
+        }
+        raw.extend_from_slice(&chunk[..n]);
+        let Some(split) = raw.windows(4).position(|w| w == b"\r\n\r\n") else {
+            continue;
+        };
+        let head = String::from_utf8_lossy(&raw[..split]).to_ascii_lowercase();
+        let len: usize = head
+            .lines()
+            .find_map(|l| l.strip_prefix("content-length:"))
+            .and_then(|v| v.trim().parse().ok())
+            .unwrap_or(0);
+        if raw.len() >= split + 4 + len {
+            break (head, raw[split + 4..split + 4 + len].to_vec());
+        }
+    };
+    let (status, reply) = if head.starts_with(&format!("post {BATCH_PATH} ")) {
+        let request = decode_request(&body).expect("a batch request");
+        let response = BatchResponse {
+            published: vec![PublishStatus::Stored; request.publish.len()],
+            ..Default::default()
+        };
+        stored.lock().unwrap().push(request.publish.len());
+        (200, encode_response(&response))
+    } else {
+        (201, Vec::new())
+    };
+    let head = format!(
+        "HTTP/1.1 {status} X\r\ncontent-length: {}\r\nconnection: close\r\n\r\n",
+        reply.len()
+    );
+    let _ = socket.write_all(head.as_bytes()).await;
+    let _ = socket.write_all(&reply).await;
 }

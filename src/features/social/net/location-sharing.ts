@@ -1996,6 +1996,9 @@ export class LocationSharingService {
     }
     this.pairingPoll.rebindEnd();
     await this.pollPairingOnce();
+    // A pass still running belongs to the node just replaced. Joining it would fetch nothing, and
+    // would not send what the restart cut short (the core hands that over with the next pull).
+    this.trailSyncInFlight = null;
     void this.syncTrail(0);
     // Friends are carried across in memory rather than reloaded, so this asserts the pool survived
     // — the one thing a rebind must never take with it.

@@ -31,6 +31,7 @@ export type HoldableMethod =
   | 'start'
   | 'transportDiagnostics'
   | 'restartNode'
+  | 'syncLatest'
   | 'nearbyBlePeers';
 
 const ACCEPTED = {
@@ -46,6 +47,7 @@ const ACCEPTED = {
 
 export class FakeNativeModule {
   calls = {
+    syncLatest: 0,
     publishProfile: [] as PublishProfileCall[],
     initiatePairByToken: [] as string[],
     initiatePairNearby: [] as string[],
@@ -225,7 +227,10 @@ export class FakeNativeModule {
   unwatchReplica() {
     this.calls.unwatchReplica += 1;
   }
-  async syncLatest() {}
+  async syncLatest() {
+    this.calls.syncLatest += 1;
+    await this.gate('syncLatest');
+  }
   async readLatest() {
     return this.latest;
   }

@@ -205,6 +205,12 @@ const CANCEL_PAIR_WAIT: std::time::Duration = std::time::Duration::from_millis(1
 /// Shorter than the host's shutdown budget (5 s), which also has to cover closing the router.
 const CLAIM_RELEASE_WAIT: std::time::Duration = std::time::Duration::from_secs(3);
 
+/// The devices whose last push a shutdown cut short. See [`LocationNode::set_push_owed`].
+fn pushes_owed() -> &'static StdMutex<HashSet<[u8; 32]>> {
+    static OWED: std::sync::OnceLock<StdMutex<HashSet<[u8; 32]>>> = std::sync::OnceLock::new();
+    OWED.get_or_init(StdMutex::default)
+}
+
 #[derive(Debug, thiserror::Error, uniffi::Error)]
 pub enum LocationError {
     #[error("crypto error: {0}")]
@@ -1323,8 +1329,31 @@ impl LocationNode {
         }
         if let Some(newest) = outcome? {
             PUBLISHED_UNTIL_US.fetch_max(newest, Ordering::Relaxed);
+            self.set_push_owed(false);
         }
         Ok(())
+    }
+
+    /// Remember, or forget, that a push of this device's was cut short by its node shutting down.
+    ///
+    /// The next publish would carry what it left, but that is a slot away, and up to an hour on a
+    /// parked phone. So the next pull hands it to the stash as well (`pull_inner`), and the app
+    /// pulls straight after it restarts the node. Kept for the process and by author, not on the
+    /// node, because the node that owes it is gone by then.
+    fn set_push_owed(&self, owed: bool) {
+        let mut authors = pushes_owed().lock().unwrap_or_else(|e| e.into_inner());
+        if owed {
+            authors.insert(self.author);
+        } else {
+            authors.remove(&self.author);
+        }
+    }
+
+    fn push_owed(&self) -> bool {
+        pushes_owed()
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains(&self.author)
     }
 
     /// One exchange of [`Self::stash_batch`]. `publish_since` is the timestamp to publish our
@@ -5368,8 +5397,11 @@ impl LocationNode {
                         .map(|end| end.saturating_duration_since(n0_future::time::Instant::now()))
                         .unwrap_or(std::time::Duration::from_secs(15))
                         .min(std::time::Duration::from_secs(15));
+                    // A push the last shutdown cut short goes along (`set_push_owed`), unless the
+                    // stash is only read from.
+                    let publish = self.push_owed() && config.stash_carrying().is_some();
                     let answered = self
-                        .stash_batch(base_url, psk.as_deref(), false, true, timeout)
+                        .stash_batch(base_url, psk.as_deref(), publish, true, timeout)
                         .await
                         .is_ok();
                     // Tell the app now, not when the pass ends: the rest of it is spent on friends'
@@ -6546,12 +6578,20 @@ impl publish::PublishSink for NodeSink<'_> {
     /// nowhere to get it from. `set_delivery_config` is what keeps it current.
     ///
     /// Ends at once when the node shuts down ([`LocationNode::closing`]). Nothing is lost: the
-    /// envelopes are in the replica and the batch watermark has not moved, so the next push sends
-    /// them, which is what `Deferred` means.
+    /// envelopes are in the replica and the batch watermark has not moved, so the next push or pull
+    /// sends them ([`LocationNode::set_push_owed`]), which is what `Deferred` means.
     async fn flush(&self) -> Result<publish::FlushOutcome, publish::PublishError> {
         tokio::select! {
-            outcome = self.push_entries() => outcome,
-            () = self.node.closing() => Ok(publish::FlushOutcome::Deferred),
+            outcome = self.push_entries() => {
+                if matches!(outcome, Ok(publish::FlushOutcome::Pushed)) {
+                    self.node.set_push_owed(false);
+                }
+                outcome
+            }
+            () = self.node.closing() => {
+                self.node.set_push_owed(true);
+                Ok(publish::FlushOutcome::Deferred)
+            }
         }
     }
 }

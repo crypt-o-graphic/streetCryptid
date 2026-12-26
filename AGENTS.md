@@ -456,7 +456,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   (`closing()`, `CLAIM_RELEASE_WAIT`). A store claim goes with its LAST handle, and a drain holds
   its own: one waiting on a slow stash outlived the endpoint by up to 15 s, so on 2026-12-26 every
   toggle on the Transports screen was refused its stores, rollback included. Anything new that waits
-  on the network while holding a store must race `closing()`.
+  on the network while holding a store must race `closing()`. What a shutdown cuts short is remembered for
+  the process (`set_push_owed`) and handed to the stash by the next pull, which `rebindNode` starts
+  itself, never by joining one the old node left running; otherwise it waited for the next slot, up
+  to an hour on a parked phone.
 - **A node reopens its namespaces from `state_dir`, never from memory or the cache directory**
   (`rust/src/ns_book.rs`). Until 2026-10-06 a friend's docs namespace was open only if JS had called
   `importDocTicket` on that run, and the own namespace was remembered by an id file beside the
