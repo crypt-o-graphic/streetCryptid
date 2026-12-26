@@ -254,6 +254,73 @@ async fn a_lost_link_is_replaced_by_the_next_message() {
     assert!(radio.connects_between("a", "b") >= 2, "{:?}", radio.log());
 }
 
+/// A link lost for a moment to a phone the scanner does not hear advertise again. CoreBluetooth
+/// reports each peripheral once per scan, so on an iPhone this is the ordinary case: nothing but
+/// the next message says the peer is wanted, and that has to be enough to dial it again.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_lost_link_is_replaced_without_a_new_advertisement() {
+    init_tracing();
+    let radio = SimRadio::new();
+    let a = phone(&radio, "a", SimNodeConfig::default()).await;
+    let b = phone(&radio, "b", SimNodeConfig::default()).await;
+    radio.discover_both("a", "b").await;
+
+    message(&a, &b, b"before").await;
+    radio.take_out_of_range("a", "b");
+    // Past DRAINING_TIMEOUT: the lost peer is `Dead { Drained }` by now.
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    radio.bring_in_range("a", "b");
+
+    message(&a, &b, b"after").await;
+    assert!(radio.connects_between("a", "b") >= 2, "{:?}", radio.log());
+}
+
+/// The phone that was dialled dials back once the link is gone. A remote phone has one device id
+/// whichever side dialled, so the dial lands on the entry its peer's own connection left behind,
+/// and the new pipe has to write as the central all the same.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_that_was_dialled_can_dial_back() {
+    init_tracing();
+    let radio = SimRadio::new();
+    let a = phone(&radio, "a", SimNodeConfig::default()).await;
+    let b = phone(&radio, "b", SimNodeConfig::default()).await;
+    radio.discover_both("a", "b").await;
+
+    message(&b, &a, b"b dials a").await;
+    radio.take_out_of_range("a", "b");
+    tokio::time::sleep(Duration::from_secs(7)).await;
+    radio.bring_in_range("a", "b");
+
+    message(&a, &b, b"a dials b").await;
+    assert!(radio.connects_between("a", "b") >= 2, "{:?}", radio.log());
+}
+
+/// The 2026-10-31 failure: a Pixel advertises under a new address while an iPhone's connect to it is
+/// still landing. Following the scan there forgets the link that is about to come up and dials an
+/// address that answers nobody.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_new_address_heard_mid_connect_does_not_lose_the_link() {
+    init_tracing();
+    let radio = SimRadio::new();
+    radio.set_connect_delay(Duration::from_millis(600));
+    let iphone = phone(&radio, "iphone", SimNodeConfig::default()).await;
+    let pixel = phone(&radio, "pixel", SimNodeConfig::default()).await;
+    radio.discover_both("iphone", "pixel").await;
+
+    let (_, ()) = tokio::join!(message(&iphone, &pixel, b"hello"), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        radio
+            .discover_at("iphone", "pixel", "pixel-new-address")
+            .await;
+    });
+    assert_eq!(
+        radio.connects_between("iphone", "pixel"),
+        1,
+        "{:?}",
+        radio.log()
+    );
+}
+
 /// The 2026-10-30 failure, held back: both phones are in a Bump window, so neither dials friend
 /// sync over the link the pairing needs, and the pairing goes through on its own. Once the window
 /// closes, sync uses BLE again.

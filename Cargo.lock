@@ -594,7 +594,7 @@ dependencies = [
 
 [[package]]
 name = "blew"
-version = "0.5.1-beta.8"
+version = "0.6.2"
 dependencies = [
  "bitflags",
  "bluer",
@@ -602,7 +602,6 @@ dependencies = [
  "dispatch2",
  "futures-core",
  "jni 0.22.4",
- "ndk-context",
  "objc2",
  "objc2-core-bluetooth",
  "objc2-core-foundation",
@@ -2818,7 +2817,7 @@ dependencies = [
 
 [[package]]
 name = "iroh-ble-transport"
-version = "0.5.1-beta.7"
+version = "0.6.0"
 dependencies = [
  "anyhow",
  "arc-swap",

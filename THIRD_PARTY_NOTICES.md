@@ -9,7 +9,7 @@ notices, not because their terms differ from the rest of the project.
 ## iroh-ble-transport (vendored, modified)
 
 - **Location:** `modules/iroh-location/rust/third_party/iroh-ble-transport/`
-- **Upstream:** <https://github.com/mcginty/iroh-ble-transport> (tag `iroh-ble-transport-v0.5.1-beta.7`; first vendored at v0.3.1)
+- **Upstream:** <https://github.com/mcginty/iroh-ble-transport> (tag `iroh-ble-transport-v0.6.0`; first vendored at v0.3.1)
 - **Original author:** Jake McGinty &lt;me@jakebot.org&gt;
 - **License:** GNU Affero General Public License v3.0 or later (**AGPL-3.0-or-later**)
 - **Full license text:** `modules/iroh-location/rust/third_party/iroh-ble-transport/LICENSE`
@@ -33,7 +33,7 @@ the iOS XCFramework — therefore contains and executes this code.
 
 ## blew (Rust crate + vendored Android runtime)
 
-- **Vendored Rust crate:** `modules/iroh-location/rust/third_party/blew/` (upstream 0.5.1-beta.8; first vendored at 0.3.0), used by
+- **Vendored Rust crate:** `modules/iroh-location/rust/third_party/blew/` (upstream 0.6.2; first vendored at 0.3.0), used by
   `iroh-ble-transport` and, on Android, by `iroh-location` directly
 - **List of Rust modifications:** `modules/iroh-location/rust/third_party/blew/NOTICE`
 - **Vendored Android runtime:** `modules/iroh-location/android/src/main/java/org/jakebot/blew/`

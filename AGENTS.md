@@ -833,7 +833,8 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   reported "Failed to close connection1" while their data had arrived and `PendingContentReady`
   ended pulls before the content landed. Drop the patch when noq fixes it. A
   `prev.last_state=active` relaunch during pairing is a crash until shown otherwise.
-- **`iroh-ble-transport` and `blew` are vendored, rebased onto upstream 0.5.1-beta on 2026-11-02.**
+- **`iroh-ble-transport` and `blew` are vendored, last rebased on 2026-12-25 (blew 0.6.2,
+  transport 0.6.0).**
   Most of what we fixed by hand on 0.3 (CoreBluetooth dropping notifications and writes without
   response, the L2CAP reactor's polling, blocking Android L2CAP writes on the runtime, the stale
   peer role, a late completion landing on a newer connect attempt) upstream had fixed too, its

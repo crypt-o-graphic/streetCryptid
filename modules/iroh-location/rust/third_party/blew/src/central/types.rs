@@ -48,6 +48,7 @@ impl Default for CentralConfig {
 
 /// Reason a peripheral disconnected. Used by [`CentralEvent::DeviceDisconnected`].
 #[derive(Debug, Clone, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum DisconnectCause {
     /// We called `disconnect()` locally.
     LocalClose,
@@ -70,8 +71,16 @@ pub enum DisconnectCause {
 /// `CentralEvent` is `Clone`; notification payloads use [`Bytes`] to avoid copies
 /// when fanning out to multiple subscribers.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum CentralEvent {
     /// The local Bluetooth adapter was powered on or off.
+    ///
+    /// Every connection is lost with the adapter, and each is reported as a
+    /// [`DeviceDisconnected`](Self::DeviceDisconnected) with
+    /// [`DisconnectCause::AdapterOff`]; the platforms don't order these
+    /// against `powered: false`. Operations on those connections fail. Treat
+    /// a scan as stopped and start it again on `powered: true`; nothing
+    /// reconnects by itself.
     AdapterStateChanged { powered: bool },
     /// A new peripheral was discovered or its advertising data was updated.
     DeviceDiscovered(BleDevice),
@@ -92,6 +101,7 @@ pub enum CentralEvent {
 
 /// Scan duty cycle / power trade-off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+#[non_exhaustive]
 pub enum ScanMode {
     /// Highest duty cycle -- discovers devices fastest but uses the most power
     /// and radio bandwidth.
@@ -121,6 +131,7 @@ pub struct ScanFilter {
 
 /// How a characteristic write is delivered to the remote.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum WriteType {
     /// ATT Write Request -- the peripheral sends an acknowledgement.
     WithResponse,

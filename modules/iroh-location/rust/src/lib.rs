@@ -176,13 +176,9 @@ pub extern "system" fn Java_com_unrealjune_irohlocation_IrohAndroidBootstrap_ini
             }
             // ndk-context requires this jobject to remain valid until process exit.
             std::mem::forget(global);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                blew::platform::android::init_jvm(vm);
-            }))
-            .is_err()
-            {
-                return Ok(jni::sys::JNI_ERR);
-            }
+            // An error here surfaces as a RuntimeException in `IrohAndroidBootstrap`.
+            let context = env.cast_local::<blew::platform::android::JContext>(context)?;
+            blew::platform::android::init_jvm(env, &context)?;
             let _ = ANDROID_APP_CONTEXT_INSTALLED.set(());
             Ok(0)
         })

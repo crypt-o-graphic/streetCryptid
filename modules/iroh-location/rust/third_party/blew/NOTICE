@@ -5,8 +5,9 @@ This directory contains a vendored copy of the Rust half of `blew`, a
 cross-platform async Bluetooth Low Energy library (Apple, Linux, Android).
 
 Upstream project : https://github.com/mcginty/blew
-Upstream version : 0.5.1-beta.8 (git tag `blew-v0.5.1-beta.8`, crates/blew);
+Upstream version : 0.6.2 (git tag `blew-v0.6.2`, crates/blew);
                    first vendored at 0.3.0, rebased onto 0.5.1-beta.8 on 2026-11-02
+                   and onto 0.6.2 on 2026-12-25
 Original author  : Jake McGinty <me@jakebot.org>
 License          : GNU Affero General Public License v3.0 or later
                    (AGPL-3.0-or-later) — see the `LICENSE` file in this
@@ -108,3 +109,16 @@ entry says which of them survive on top of 0.5.1-beta.8.
     and every later connect fails with `ConnectInFlight`).
   * src/platform/android/l2cap_state.rs — a socket Kotlin reports closed reads
     as EOF on the app's channel (shutdown of the inbound bridge's write half).
+
+2026-12-25 — Rebased onto upstream 0.6.2:
+
+  Upstream reconnects to an Apple peripheral it dropped by asking CoreBluetooth
+  for it by identifier (#57), keeps `connect_timeout` per Android central (#50),
+  reports what a disconnect or an adapter power cycle ended (#47), and takes the
+  Android context from the caller instead of `ndk_context` (#59). Everything
+  listed under 2026-11-02 was checked against this version and is kept, because
+  upstream still has none of it:
+
+  * src/platform/apple/central.rs — `PendingConnect` now holds the peripheral
+    returned by upstream's `known_peripheral`.
+  * src/platform/android/l2cap_state.rs, build.rs, Cargo.toml — unchanged.

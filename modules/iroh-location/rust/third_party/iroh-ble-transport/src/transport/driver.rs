@@ -534,12 +534,13 @@ impl<I: BleInterface> Driver<I> {
                 ..
             } => {
                 // streetCryptid: closing is a central disconnect, and only a central has a client
-                // connection to drop. When the peer dialled us there is none of ours, and on
-                // Android a remote phone has one address whichever side dialled, so the
-                // disconnect lands on whatever client connection that address has: on 2026-10-31
-                // a Pixel draining a dead pipe an iPhone had opened tore down the iPhone's fresh
-                // connection 0.8 s later. The peer closes its own side when its pipe stops
-                // hearing from us.
+                // connection to drop. When the peer dialled us this lifecycle has none, and
+                // `disconnect` is addressed by device, so it would land on whatever client
+                // connection that phone has: on 2026-10-31 a Pixel draining a dead pipe an iPhone
+                // had opened tore down the iPhone's fresh connection 0.8 s later. Upstream's
+                // lifecycles now cover connections this driver made; the app's own identity probe
+                // connects outside them, and this is what protects it. The peer closes its own
+                // side when its pipe stops hearing from us.
                 if role == crate::transport::peer::ConnectRole::Peripheral {
                     tracing::debug!(
                         device = %device_id,
@@ -2260,6 +2261,32 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the live channel's close never reached the interface");
+    }
+
+    /// The registry closes a pipe the PEER dialled too, and there is no central connection of ours
+    /// behind that one. `disconnect` is addressed by device, so it would land on whatever client
+    /// connection the app itself has to that phone: the Bump identity probe's.
+    #[tokio::test]
+    async fn closing_a_pipe_the_peer_dialled_disconnects_nothing() {
+        let iface = Arc::new(MockBleInterface::new());
+        let device_id = blew::DeviceId::from("peer-dialled-dev");
+        let (driver, mut rx) = test_driver(Arc::clone(&iface));
+        announce_channel(&driver, &device_id, 1, &mut rx).await;
+
+        driver
+            .execute(PeerAction::CloseChannel {
+                role: crate::transport::peer::ConnectRole::Peripheral,
+                lifecycle_id: 1,
+                device_id: device_id.clone(),
+                channel: ChannelHandle {
+                    id: 1,
+                    path: ConnectPath::Gatt,
+                },
+                reason: crate::transport::peer::DisconnectReason::LinkDead,
+            })
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(disconnects(&iface), 0, "got {:?}", iface.calls());
     }
 
     /// A close we are going to skip must not retire the live channel's work
