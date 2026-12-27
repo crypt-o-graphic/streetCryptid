@@ -245,6 +245,18 @@ symmetric step (every message sent or accepted):
   would, with sequential state, cause key reuse rather than a clobber. Before §7 step 6
   ships, either the node singleton is structurally impossible to instantiate twice or a
   cross-process guard (file lock on the state store) backs it.
+- **A second process gets keys, never state** (`wake_kit.rs`, `LOCATION-PUSH-PLAN.md`). An iOS
+  extension that publishes while the app is suspended cannot open this store, and a
+  cross-process lock would make the app give its node up before every suspension. So the app
+  derives a few envelopes' worth of sending keys in advance (`SessionManager::mint_wraps`,
+  the reservation above with the keys handed out as well as the counters), persists the ratchet
+  past them, and writes them to a kit only it writes; the extension spends one per wake and
+  writes only its own count. Each key is handed out once, the kit is deleted before the app
+  derives a wrap of its own, and every wrap carries its recipient's lapse time and is dropped
+  past it, so T_lapse binds a ticket exactly as it binds `next_wraps`. What changes at rest: up
+  to twelve future message keys per friend sit on disk for up to 24 h, sealed under a key
+  derived from the identity secret like this store. The chain key that derives all of them
+  and every later one is already there, so a seized device yields nothing it did not before.
 
 **Bounded chains.** The sending chain may step at most until the peer's contribution goes
 stale: if no fresh ratchet pub has arrived from the peer within **T_lapse** (default 24 h;

@@ -381,3 +381,74 @@ async fn sessions_persist_across_publishes() {
         node.shutdown().await.expect("shutdown");
     }
 }
+
+/// The wake kit holds keys for envelopes numbered BEFORE the app's next one, so the node deletes
+/// it on the way into any publish, and when it forgets a session (`wake_kit.rs`, rules 2 and 4).
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_publish_and_a_forgotten_session_each_delete_the_wake_kit() {
+    let author = start_node().await;
+    let friend = start_node().await;
+    let stash = start_node().await;
+
+    bootstrap_and_prime(&author, &friend, &stash).await;
+    let author_id = author.endpoint_id();
+    let friend_id = hex(&friend.endpoint_id());
+    let kit = author
+        .state_dir_for_tests()
+        .join("wake-kit")
+        .join("kit.bin");
+    author
+        .set_sharing_recipients(vec![friend_id.clone()], vec![])
+        .await
+        .expect("recipients");
+
+    // A kit copies its relays from what the app stored, which every launch does.
+    author
+        .set_transport_config(iroh_location::transport::TransportConfig {
+            relay_urls: vec!["https://127.0.0.1:1".into()],
+            relay_auth_token: "test-token".into(),
+            relay_enabled: true,
+            ip_enabled: true,
+            ble_enabled: false,
+        })
+        .await
+        .expect("store transport config");
+
+    let report = author.mint_wake_kit().await.expect("mint");
+    assert_eq!(report.recipients, 1);
+    assert!(kit.exists(), "a kit was written");
+
+    // The friend is twelve positions behind after the mint; the publish must still open.
+    let seq = author.current_seq().await.expect("seq") + 1;
+    author
+        .docs_write_ratcheted(seq, fix_at(5000), vec![friend_id.clone()])
+        .await
+        .expect("author publishes");
+    assert!(
+        !kit.exists(),
+        "a publish deletes the kit before it derives a wrap"
+    );
+    replicate(&author, &stash, &friend).await;
+    let recovered = friend.read_latest_ratcheted().await.expect("friend reads");
+    assert!(
+        recovered
+            .iter()
+            .any(|e| e.author == author_id && e.fix.ts == 5000),
+        "the friend must open the publish that stepped past the kit"
+    );
+
+    author.mint_wake_kit().await.expect("mint again");
+    assert!(kit.exists());
+    author
+        .forget_session(friend_id)
+        .await
+        .expect("forget the session");
+    assert!(
+        !kit.exists(),
+        "a forgotten session takes its tickets with it"
+    );
+
+    for node in [author, friend, stash] {
+        node.shutdown().await.expect("shutdown");
+    }
+}

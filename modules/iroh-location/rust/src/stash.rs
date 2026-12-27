@@ -17,9 +17,9 @@
 //! * when the delivery config changes, since it carries the stash opt-in;
 //! * when an upload reports the stash is not tracking our slots — the visible symptom of a stash
 //!   that has restarted — floored by [`REGRANT_FLOOR_MS`];
-//! * when a batch is refused because the stash does not know our namespace. That one is waited for
-//!   (at most [`REGRANT_WAIT`]) and the batch sent again, because the phone may be suspended
-//!   before any later publish.
+//! * when the stash refuses a publish's push because it does not know our namespace. That one is
+//!   waited for (at most [`REGRANT_WAIT`]) and the stash pushed to again, because the phone may be
+//!   suspended before any later publish.
 //!
 //! It sends exactly what the JS client sends: the read ticket and nothing else. No device push
 //! token, deliberately (ARCHITECTURE.md §10). Best-effort throughout: a failed grant degrades
@@ -32,8 +32,8 @@ use std::time::Duration;
 pub const REGISTER_TIMEOUT: Duration = Duration::from_secs(15);
 
 /// The least time between two re-grants triggered by the stash reporting untracked slots. That
-/// signal repeats on every upload until the stash catches up, so it needs a floor; a start, a
-/// config change or a new friend is a real event and bypasses it.
+/// signal repeats on every upload until the stash catches up, so it needs a floor; a start or
+/// a config change is a real event and bypasses it.
 pub const REGRANT_FLOOR_MS: u64 = 10 * 60 * 1000;
 
 /// How long a publish waits for the re-grant it needs. It takes about 400 ms (2026-12-13); the rest

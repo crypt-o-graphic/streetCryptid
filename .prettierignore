@@ -44,6 +44,7 @@ modules/iroh-location/android/src/main/java/uniffi/
 # protocol's golden vectors are compared byte for byte.
 repeater/server/charts/*/templates/
 website/charts/*/templates/
+wake/charts/*/templates/
 repeater/protocol/tests/fixtures/
 
 # Windows repeater build outputs and NuGet-generated lockfiles

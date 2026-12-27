@@ -3,3 +3,5 @@ export { getIrohLocation, tryGetIrohLocation } from './src/IrohLocationModule';
 export type { IrohLocationNativeModule } from './src/IrohLocationModule';
 export { getStashConfig } from './src/stash-config';
 export type { StashConfig } from './src/stash-config';
+export { getWakeConfig } from './src/wake-config';
+export type { WakeConfig } from './src/wake-config';

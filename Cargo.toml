@@ -18,6 +18,7 @@ members = [
   "repeater/server",
   "repeater/host",
   "repeater/linux",
+  "wake",
 ]
 # Vendored for the phone alone, with their own SimRadio test workspace (`just test-ble-transport`).
 exclude = [

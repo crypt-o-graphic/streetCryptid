@@ -45,7 +45,7 @@ use tracing_subscriber::EnvFilter;
 use trail_stash::config::StashConfig;
 use trail_stash::log_redaction::redact_log_line;
 use trail_stash::node::{default_delivery, StashNode, Storage};
-use trail_stash::waker::{EnvCredentials, HttpPushWaker, NoopWaker, PushConfig, Waker};
+use trail_stash::waker::NoopWaker;
 
 #[tokio::main]
 async fn main() -> Result<()> {
@@ -92,8 +92,8 @@ async fn main() -> Result<()> {
         config.retention,
         &config.relay_urls,
         config.relay_token.as_deref(),
-        default_delivery(), // MLS passthrough stub
-        build_waker(),      // HttpPushWaker when push env is set, else no-op
+        default_delivery(),  // MLS passthrough stub
+        Arc::new(NoopWaker), // phones are woken by the wake service (wake/), never by the stash
     )
     .await
     .context("spawn stash node")?;
@@ -249,30 +249,6 @@ where
             .format_event(ctx, Writer::new(&mut formatted), event)?;
         writer.write_str(&redact_log_line(&formatted))
     }
-}
-
-/// Build the waker from the push environment. Uses [`HttpPushWaker`] when APNs (bundle id) or FCM
-/// (project id) routing is configured, otherwise a no-op. Credentials come from `APNS_BEARER` /
-/// `FCM_BEARER` via [`EnvCredentials`] (the placeholder until real JWT/OAuth minting lands).
-fn build_waker() -> Arc<dyn Waker> {
-    let bundle_id = std::env::var("APNS_BUNDLE_ID")
-        .ok()
-        .filter(|s| !s.is_empty());
-    let fcm_project_id = std::env::var("FCM_PROJECT_ID")
-        .ok()
-        .filter(|s| !s.is_empty());
-    if bundle_id.is_none() && fcm_project_id.is_none() {
-        tracing::info!(
-            "push not configured (no APNS_BUNDLE_ID / FCM_PROJECT_ID) — waker is a no-op"
-        );
-        return Arc::new(NoopWaker);
-    }
-    let config = PushConfig {
-        apns_host: std::env::var("APNS_HOST").unwrap_or_else(|_| "api.push.apple.com".to_string()),
-        bundle_id: bundle_id.unwrap_or_default(),
-        fcm_project_id: fcm_project_id.unwrap_or_default(),
-    };
-    Arc::new(HttpPushWaker::new(config, Arc::new(EnvCredentials)))
 }
 
 /// Load the stable identity seed: `TRAIL_STASH_SECRET_KEY` when set; otherwise, for a repeater,

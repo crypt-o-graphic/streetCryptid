@@ -1010,6 +1010,11 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     func deliveryConfig() async throws  -> DeliveryConfig
     
     /**
+     * Delete the wake kit: sharing was turned off, or the wake setting was.
+     */
+    func discardWakeKit() async throws 
+    
+    /**
      * A shareable docs **read-ticket** granting replication of our trail namespace (the
      * swarm-join half of a grant). Goes in the contact card.
      */
@@ -1365,6 +1370,15 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * is looking at. Resolves how many were re-listed under a new name.
      */
     func refreshRepeaterNames() async throws  -> UInt32
+    
+    /**
+     * Make sure a usable wake kit is on disk, minting one when there is none, when it is more
+     * than half spent, or when it is past half its life (`wake_kit.rs`).
+     *
+     * The platform calls this when a wake's work is done, every time: a publish deletes the
+     * kit, so "is there one" is the whole question, and asking costs two file reads.
+     */
+    func refreshWakeKit() async throws  -> WakeKitStatus
     
     /**
      * Take a machine out of the roster this phone owns. It is told too, so it stops serving it.
@@ -2065,6 +2079,26 @@ open func deliveryConfig()async throws  -> DeliveryConfig  {
             completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeDeliveryConfig_lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * Delete the wake kit: sharing was turned off, or the wake setting was.
+     */
+open func discardWakeKit()async throws   {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_discard_wake_kit(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_void,
+            completeFunc: ffi_iroh_location_rust_future_complete_void,
+            freeFunc: ffi_iroh_location_rust_future_free_void,
+            liftFunc: { $0 },
             errorHandler: FfiConverterTypeLocationError_lift
         )
 }
@@ -3122,6 +3156,30 @@ open func refreshRepeaterNames()async throws  -> UInt32  {
             completeFunc: ffi_iroh_location_rust_future_complete_u32,
             freeFunc: ffi_iroh_location_rust_future_free_u32,
             liftFunc: FfiConverterUInt32.lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
+    /**
+     * Make sure a usable wake kit is on disk, minting one when there is none, when it is more
+     * than half spent, or when it is past half its life (`wake_kit.rs`).
+     *
+     * The platform calls this when a wake's work is done, every time: a publish deletes the
+     * kit, so "is there one" is the whole question, and asking costs two file reads.
+     */
+open func refreshWakeKit()async throws  -> WakeKitStatus  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_refresh_wake_kit(
+                    self.uniffiCloneHandle()
+                    
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWakeKitStatus_lift,
             errorHandler: FfiConverterTypeLocationError_lift
         )
 }
@@ -9516,6 +9574,497 @@ public func FfiConverterTypeTransportDiagnostics_lower(_ value: TransportDiagnos
     return FfiConverterTypeTransportDiagnostics.lower(value)
 }
 
+
+/**
+ * What the extension itself saw of one wake, start to finish: the half of the story the publish
+ * cannot know. One `wake.extension` span per wake, recorded last.
+ */
+public struct WakeExtensionEvent: Equatable, Hashable {
+    /**
+     * How the wake ended: the publish's `outcome`, or `not_authorized`, `locked` (before the
+     * first unlock: the kit and the keys cannot be read), `no_identity`, `disabled`,
+     * `terminated` (iOS called `serviceExtensionWillTerminate` first).
+     */
+    public var outcome: String
+    /**
+     * `fresh` | `timeout` | `error` | `denied` | `skipped`.
+     */
+    public var fix: String
+    /**
+     * How long Core Location took to answer.
+     */
+    public var fixWaitMs: UInt64
+    public var fixAccuracyM: Double?
+    /**
+     * How old the position was when it arrived.
+     */
+    public var fixAgeMs: UInt64?
+    /**
+     * `always` | `when_in_use` | `denied` | `restricted` | `not_determined`.
+     */
+    public var authorization: String
+    public var precise: Bool?
+    /**
+     * What the publish was given to work with.
+     */
+    public var budgetMs: UInt64
+    /**
+     * The whole wake, from `didReceiveLocationPushPayload` to its completion handler.
+     */
+    public var wallMs: UInt64
+    /**
+     * CPU this process used during the wake.
+     */
+    public var cpuMs: UInt64?
+    /**
+     * `task_vm_info.phys_footprint` at the end: what the extension's memory limit is judged by.
+     */
+    public var footprintBytes: UInt64?
+    public var footprintPeakBytes: UInt64?
+    /**
+     * `os_proc_available_memory()` at the end: how far from the limit.
+     */
+    public var availableBytes: UInt64?
+    public var lowPower: Bool?
+    public var batteryPct: UInt32?
+    /**
+     * Wakes this process has served since it started: above 1 means iOS reused the process.
+     */
+    public var wakesInProcess: UInt32
+    /**
+     * Seconds since the wake before this one, across processes. `None` on the first.
+     */
+    public var sinceLastWakeS: UInt64?
+    /**
+     * Wakes that began and never recorded an ending, counted since the last one that did.
+     */
+    public var unfinishedBefore: UInt32
+    /**
+     * The extension's bundle version, which after an app update can lag the app's.
+     */
+    public var build: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * How the wake ended: the publish's `outcome`, or `not_authorized`, `locked` (before the
+         * first unlock: the kit and the keys cannot be read), `no_identity`, `disabled`,
+         * `terminated` (iOS called `serviceExtensionWillTerminate` first).
+         */outcome: String, 
+        /**
+         * `fresh` | `timeout` | `error` | `denied` | `skipped`.
+         */fix: String, 
+        /**
+         * How long Core Location took to answer.
+         */fixWaitMs: UInt64, fixAccuracyM: Double?, 
+        /**
+         * How old the position was when it arrived.
+         */fixAgeMs: UInt64?, 
+        /**
+         * `always` | `when_in_use` | `denied` | `restricted` | `not_determined`.
+         */authorization: String, precise: Bool?, 
+        /**
+         * What the publish was given to work with.
+         */budgetMs: UInt64, 
+        /**
+         * The whole wake, from `didReceiveLocationPushPayload` to its completion handler.
+         */wallMs: UInt64, 
+        /**
+         * CPU this process used during the wake.
+         */cpuMs: UInt64?, 
+        /**
+         * `task_vm_info.phys_footprint` at the end: what the extension's memory limit is judged by.
+         */footprintBytes: UInt64?, footprintPeakBytes: UInt64?, 
+        /**
+         * `os_proc_available_memory()` at the end: how far from the limit.
+         */availableBytes: UInt64?, lowPower: Bool?, batteryPct: UInt32?, 
+        /**
+         * Wakes this process has served since it started: above 1 means iOS reused the process.
+         */wakesInProcess: UInt32, 
+        /**
+         * Seconds since the wake before this one, across processes. `None` on the first.
+         */sinceLastWakeS: UInt64?, 
+        /**
+         * Wakes that began and never recorded an ending, counted since the last one that did.
+         */unfinishedBefore: UInt32, 
+        /**
+         * The extension's bundle version, which after an app update can lag the app's.
+         */build: String?) {
+        self.outcome = outcome
+        self.fix = fix
+        self.fixWaitMs = fixWaitMs
+        self.fixAccuracyM = fixAccuracyM
+        self.fixAgeMs = fixAgeMs
+        self.authorization = authorization
+        self.precise = precise
+        self.budgetMs = budgetMs
+        self.wallMs = wallMs
+        self.cpuMs = cpuMs
+        self.footprintBytes = footprintBytes
+        self.footprintPeakBytes = footprintPeakBytes
+        self.availableBytes = availableBytes
+        self.lowPower = lowPower
+        self.batteryPct = batteryPct
+        self.wakesInProcess = wakesInProcess
+        self.sinceLastWakeS = sinceLastWakeS
+        self.unfinishedBefore = unfinishedBefore
+        self.build = build
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WakeExtensionEvent: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWakeExtensionEvent: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WakeExtensionEvent {
+        return
+            try WakeExtensionEvent(
+                outcome: FfiConverterString.read(from: &buf), 
+                fix: FfiConverterString.read(from: &buf), 
+                fixWaitMs: FfiConverterUInt64.read(from: &buf), 
+                fixAccuracyM: FfiConverterOptionDouble.read(from: &buf), 
+                fixAgeMs: FfiConverterOptionUInt64.read(from: &buf), 
+                authorization: FfiConverterString.read(from: &buf), 
+                precise: FfiConverterOptionBool.read(from: &buf), 
+                budgetMs: FfiConverterUInt64.read(from: &buf), 
+                wallMs: FfiConverterUInt64.read(from: &buf), 
+                cpuMs: FfiConverterOptionUInt64.read(from: &buf), 
+                footprintBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                footprintPeakBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                availableBytes: FfiConverterOptionUInt64.read(from: &buf), 
+                lowPower: FfiConverterOptionBool.read(from: &buf), 
+                batteryPct: FfiConverterOptionUInt32.read(from: &buf), 
+                wakesInProcess: FfiConverterUInt32.read(from: &buf), 
+                sinceLastWakeS: FfiConverterOptionUInt64.read(from: &buf), 
+                unfinishedBefore: FfiConverterUInt32.read(from: &buf), 
+                build: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WakeExtensionEvent, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.outcome, into: &buf)
+        FfiConverterString.write(value.fix, into: &buf)
+        FfiConverterUInt64.write(value.fixWaitMs, into: &buf)
+        FfiConverterOptionDouble.write(value.fixAccuracyM, into: &buf)
+        FfiConverterOptionUInt64.write(value.fixAgeMs, into: &buf)
+        FfiConverterString.write(value.authorization, into: &buf)
+        FfiConverterOptionBool.write(value.precise, into: &buf)
+        FfiConverterUInt64.write(value.budgetMs, into: &buf)
+        FfiConverterUInt64.write(value.wallMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.cpuMs, into: &buf)
+        FfiConverterOptionUInt64.write(value.footprintBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.footprintPeakBytes, into: &buf)
+        FfiConverterOptionUInt64.write(value.availableBytes, into: &buf)
+        FfiConverterOptionBool.write(value.lowPower, into: &buf)
+        FfiConverterOptionUInt32.write(value.batteryPct, into: &buf)
+        FfiConverterUInt32.write(value.wakesInProcess, into: &buf)
+        FfiConverterOptionUInt64.write(value.sinceLastWakeS, into: &buf)
+        FfiConverterUInt32.write(value.unfinishedBefore, into: &buf)
+        FfiConverterOptionString.write(value.build, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeExtensionEvent_lift(_ buf: RustBuffer) throws -> WakeExtensionEvent {
+    return try FfiConverterTypeWakeExtensionEvent.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeExtensionEvent_lower(_ value: WakeExtensionEvent) -> RustBuffer {
+    return FfiConverterTypeWakeExtensionEvent.lower(value)
+}
+
+
+/**
+ * What [`LocationNode::refresh_wake_kit`] left on disk.
+ */
+public struct WakeKitStatus: Equatable, Hashable {
+    /**
+     * Whether this call minted a kit, or found one good enough to keep.
+     */
+    public var minted: Bool
+    /**
+     * Tickets available. Zero after a mint means nobody could be wrapped for.
+     */
+    public var tickets: UInt32
+    /**
+     * Friends in each ticket (only known for a kit this call minted).
+     */
+    public var recipients: UInt32
+    /**
+     * Friends left out of a kit this call minted.
+     */
+    public var dropped: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Whether this call minted a kit, or found one good enough to keep.
+         */minted: Bool, 
+        /**
+         * Tickets available. Zero after a mint means nobody could be wrapped for.
+         */tickets: UInt32, 
+        /**
+         * Friends in each ticket (only known for a kit this call minted).
+         */recipients: UInt32, 
+        /**
+         * Friends left out of a kit this call minted.
+         */dropped: UInt32) {
+        self.minted = minted
+        self.tickets = tickets
+        self.recipients = recipients
+        self.dropped = dropped
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WakeKitStatus: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWakeKitStatus: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WakeKitStatus {
+        return
+            try WakeKitStatus(
+                minted: FfiConverterBool.read(from: &buf), 
+                tickets: FfiConverterUInt32.read(from: &buf), 
+                recipients: FfiConverterUInt32.read(from: &buf), 
+                dropped: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WakeKitStatus, into buf: inout [UInt8]) {
+        FfiConverterBool.write(value.minted, into: &buf)
+        FfiConverterUInt32.write(value.tickets, into: &buf)
+        FfiConverterUInt32.write(value.recipients, into: &buf)
+        FfiConverterUInt32.write(value.dropped, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeKitStatus_lift(_ buf: RustBuffer) throws -> WakeKitStatus {
+    return try FfiConverterTypeWakeKitStatus.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeKitStatus_lower(_ value: WakeKitStatus) -> RustBuffer {
+    return FfiConverterTypeWakeKitStatus.lower(value)
+}
+
+
+/**
+ * What one wake did. Every field is meant to be read on a dashboard, by someone who cannot ask
+ * the phone.
+ */
+public struct WakeReport: Equatable, Hashable {
+    /**
+     * `published` (a carrier holds the envelope and its bytes) | `unsent` (sealed, and nobody
+     * took it: see `iroh`) |
+     * `stale_kit` (the app published while this wake ran) | `no_kit` | `kit_expired` |
+     * `kit_used_up` | `all_lapsed` | `kit_unreadable` | `no_position` | `seal_failed`.
+     */
+    public var outcome: String
+    /**
+     * The envelope's `seq`, once a ticket was taken.
+     */
+    public var seq: UInt64?
+    /**
+     * Friends the envelope was sealed for.
+     */
+    public var recipients: UInt32
+    /**
+     * Tickets left in the kit after this wake.
+     */
+    public var ticketsLeft: UInt32
+    /**
+     * How long ago the app minted the kit: how long the app has been silent.
+     */
+    public var kitAgeMs: UInt64
+    /**
+     * Whether the position was measured on this wake, or is the app's last one sent again.
+     */
+    public var freshFix: Bool
+    /**
+     * `FIX_STATE_*` as stamped on the envelope.
+     */
+    public var fixState: UInt8?
+    /**
+     * `pushed` | `none` (our trail has no carrier: no stash and no repeater) | `skipped` (no
+     * time left) | `bind_failed` | `failed`.
+     */
+    public var iroh: String
+    public var irohPeers: UInt32
+    /**
+     * Peers that finished a reconciliation: they hold the entry's record.
+     */
+    public var irohFinished: UInt32
+    /**
+     * Of those, how many then fetched its bytes from us before the wake ended. Only these can
+     * serve it.
+     */
+    public var irohFetched: UInt32
+    public var irohMs: UInt64
+    /**
+     * The whole call, kit read to last byte.
+     */
+    public var totalMs: UInt64
+    /**
+     * The first error met, shortened. Never a key, a token or a position.
+     */
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `published` (a carrier holds the envelope and its bytes) | `unsent` (sealed, and nobody
+         * took it: see `iroh`) |
+         * `stale_kit` (the app published while this wake ran) | `no_kit` | `kit_expired` |
+         * `kit_used_up` | `all_lapsed` | `kit_unreadable` | `no_position` | `seal_failed`.
+         */outcome: String, 
+        /**
+         * The envelope's `seq`, once a ticket was taken.
+         */seq: UInt64?, 
+        /**
+         * Friends the envelope was sealed for.
+         */recipients: UInt32, 
+        /**
+         * Tickets left in the kit after this wake.
+         */ticketsLeft: UInt32, 
+        /**
+         * How long ago the app minted the kit: how long the app has been silent.
+         */kitAgeMs: UInt64, 
+        /**
+         * Whether the position was measured on this wake, or is the app's last one sent again.
+         */freshFix: Bool, 
+        /**
+         * `FIX_STATE_*` as stamped on the envelope.
+         */fixState: UInt8?, 
+        /**
+         * `pushed` | `none` (our trail has no carrier: no stash and no repeater) | `skipped` (no
+         * time left) | `bind_failed` | `failed`.
+         */iroh: String, irohPeers: UInt32, 
+        /**
+         * Peers that finished a reconciliation: they hold the entry's record.
+         */irohFinished: UInt32, 
+        /**
+         * Of those, how many then fetched its bytes from us before the wake ended. Only these can
+         * serve it.
+         */irohFetched: UInt32, irohMs: UInt64, 
+        /**
+         * The whole call, kit read to last byte.
+         */totalMs: UInt64, 
+        /**
+         * The first error met, shortened. Never a key, a token or a position.
+         */error: String?) {
+        self.outcome = outcome
+        self.seq = seq
+        self.recipients = recipients
+        self.ticketsLeft = ticketsLeft
+        self.kitAgeMs = kitAgeMs
+        self.freshFix = freshFix
+        self.fixState = fixState
+        self.iroh = iroh
+        self.irohPeers = irohPeers
+        self.irohFinished = irohFinished
+        self.irohFetched = irohFetched
+        self.irohMs = irohMs
+        self.totalMs = totalMs
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WakeReport: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWakeReport: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WakeReport {
+        return
+            try WakeReport(
+                outcome: FfiConverterString.read(from: &buf), 
+                seq: FfiConverterOptionUInt64.read(from: &buf), 
+                recipients: FfiConverterUInt32.read(from: &buf), 
+                ticketsLeft: FfiConverterUInt32.read(from: &buf), 
+                kitAgeMs: FfiConverterUInt64.read(from: &buf), 
+                freshFix: FfiConverterBool.read(from: &buf), 
+                fixState: FfiConverterOptionUInt8.read(from: &buf), 
+                iroh: FfiConverterString.read(from: &buf), 
+                irohPeers: FfiConverterUInt32.read(from: &buf), 
+                irohFinished: FfiConverterUInt32.read(from: &buf), 
+                irohFetched: FfiConverterUInt32.read(from: &buf), 
+                irohMs: FfiConverterUInt64.read(from: &buf), 
+                totalMs: FfiConverterUInt64.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WakeReport, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.outcome, into: &buf)
+        FfiConverterOptionUInt64.write(value.seq, into: &buf)
+        FfiConverterUInt32.write(value.recipients, into: &buf)
+        FfiConverterUInt32.write(value.ticketsLeft, into: &buf)
+        FfiConverterUInt64.write(value.kitAgeMs, into: &buf)
+        FfiConverterBool.write(value.freshFix, into: &buf)
+        FfiConverterOptionUInt8.write(value.fixState, into: &buf)
+        FfiConverterString.write(value.iroh, into: &buf)
+        FfiConverterUInt32.write(value.irohPeers, into: &buf)
+        FfiConverterUInt32.write(value.irohFinished, into: &buf)
+        FfiConverterUInt32.write(value.irohFetched, into: &buf)
+        FfiConverterUInt64.write(value.irohMs, into: &buf)
+        FfiConverterUInt64.write(value.totalMs, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeReport_lift(_ buf: RustBuffer) throws -> WakeReport {
+    return try FfiConverterTypeWakeReport.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWakeReport_lower(_ value: WakeReport) -> RustBuffer {
+    return FfiConverterTypeWakeReport.lower(value)
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -9958,6 +10507,13 @@ public enum LocationRuntimeKind: Equatable, Hashable {
      * refresh that ran, one that never ran and one that was never accepted looked the same.
      */
     case refresh
+    /**
+     * A silent push from the wake service (`SilentWake`), which runs the app itself; a location
+     * push runs the extension and is `wake.extension`. One per push iOS delivered, at its end:
+     * `reason` is `completed`, `deadline` (our own 25 s bound) or `skipped`, and `detail` has
+     * `ran_ms`, the fetched position's `accuracy_m` (or `fix=none`), and `why` for a skip.
+     */
+    case push
 
 
 
@@ -10006,6 +10562,8 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         case 13: return .fenceRearm
         
         case 14: return .refresh
+        
+        case 15: return .push
         
         default: throw UniffiInternalError.unexpectedEnumCase
         }
@@ -10069,6 +10627,10 @@ public struct FfiConverterTypeLocationRuntimeKind: FfiConverterRustBuffer {
         
         case .refresh:
             writeInt(&buf, Int32(14))
+        
+        
+        case .push:
+            writeInt(&buf, Int32(15))
         
         }
     }
@@ -12081,6 +12643,17 @@ public func meshSealFix(identitySecret: Data, recvSecret: Data, authorEndpointId
 })
 }
 /**
+ * Name the directory the wake kit is kept in, for every node in this process. iOS passes a
+ * directory in the App Group container, which is the only place the Location Push Service
+ * Extension can read; an empty string goes back to the node's own state directory.
+ */
+public func setWakeKitDir(dir: String)  {try! rustCall() {
+    uniffi_iroh_location_fn_func_set_wake_kit_dir(
+        FfiConverterString.lower(dir),$0
+    )
+}
+}
+/**
  * Record one pull as a `friend.pull` span. Synchronous and cheap, like `record_location_runtime`;
  * safe to call from an expiration handler.
  */
@@ -12240,6 +12813,33 @@ public func setTelemetrySpoolDir(dir: String) -> Bool  {
     )
 })
 }
+/**
+ * Record one wake as the extension saw it. See [`WakeExtensionEvent`].
+ */
+public func recordWakeExtension(event: WakeExtensionEvent)  {try! rustCall() {
+    uniffi_iroh_location_fn_func_record_wake_extension(
+        FfiConverterTypeWakeExtensionEvent_lower(event),$0
+    )
+}
+}
+/**
+ * [`publish_wake`] for the platform: the kit directory by path, the clock read here.
+ */
+public func wakePublish(kitDir: String, identitySeed: Data, fix: LocationFix?, lowBattery: Bool, budgetMs: UInt64)async  -> WakeReport  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_wake_publish(FfiConverterString.lower(kitDir),FfiConverterData.lower(identitySeed),FfiConverterOptionTypeLocationFix.lower(fix),FfiConverterBool.lower(lowBattery),FfiConverterUInt64.lower(budgetMs)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWakeReport_lift,
+            errorHandler: nil
+            
+        )
+}
 
 private enum InitializationResult {
     case ok
@@ -12301,6 +12901,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_func_mesh_seal_fix() != 60001) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_func_set_wake_kit_dir() != 45745) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_func_record_friend_pull() != 38676) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12335,6 +12938,12 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_set_telemetry_spool_dir() != 28941) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_record_wake_extension() != 47605) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_devicesecrets_identity_secret() != 9294) {
@@ -12380,6 +12989,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_delivery_config() != 3587) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_discard_wake_kit() != 45087) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_doc_ticket() != 34643) {
@@ -12527,6 +13139,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_refresh_repeater_names() != 65088) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_refresh_wake_kit() != 44591) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_remove_repeater() != 54199) {

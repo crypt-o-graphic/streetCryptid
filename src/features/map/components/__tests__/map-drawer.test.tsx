@@ -15,12 +15,21 @@ type TestGesture = {
 };
 const mockPans: TestGesture[] = [];
 const mockScrollTo = jest.fn();
+const mockCancelWhenOutside = jest.fn();
 const mockWithSpring = jest.fn((value: number) => value);
 
 jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
   Gesture: {
-    Native: () => ({}),
+    Native: () => {
+      const gesture = {
+        shouldCancelWhenOutside: (on: boolean) => {
+          mockCancelWhenOutside(on);
+          return gesture;
+        },
+      };
+      return gesture;
+    },
     Pan: () => {
       const gesture = {
         enabled: (on: boolean) => {
@@ -199,6 +208,14 @@ describe('MapDrawer grip', () => {
   it('will not scroll a body that fits the detent it is in', () => {
     render('full', 100);
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
+  });
+
+  // Android cancels a native gesture whose finger leaves the view, which kills the fling of a swipe
+  // up on a list as short as the one at `peek`.
+  it('keeps scrolling the list when the finger leaves it', () => {
+    mockCancelWhenOutside.mockClear();
+    render('full', 900);
+    expect(mockCancelWhenOutside).toHaveBeenCalledWith(false);
   });
 
   it('leaves an upward drag to the list', () => {
