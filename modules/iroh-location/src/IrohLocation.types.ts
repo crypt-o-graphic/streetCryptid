@@ -685,6 +685,12 @@ export interface IrohLocationApi {
    * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
    */
   setSharingLimits?(bits: number): Promise<void>;
+  /**
+   * Whether this iPhone asks the wake service for location pushes, and which service (`PushWake.swift`).
+   * Remembered natively, so a launch with no JS keeps the token fresh. Off also withdraws the token.
+   * OPTIONAL: iOS only, and absent on binaries before 2026-12-15.
+   */
+  configurePushWake?(enabled: boolean, url: string, psk: string): void;
   setDataMode?(mode: DataMode): Promise<void>;
   /** The data mode in force. Throws without a node. OPTIONAL, like {@link setDataMode}. */
   dataMode?(): DataMode;

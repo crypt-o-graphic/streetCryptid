@@ -26,6 +26,7 @@ import {
   type SasRole,
   type TrailReplicaAuthor,
   type TransportDiagnostics,
+  getWakeConfig,
 } from 'iroh-location';
 
 import {
@@ -121,6 +122,7 @@ import {
   clearInitWatermark,
   type InitPhase,
 } from './persistence';
+import { loadPushWake, savePushWake, type PushWakeSnapshot } from './push-wake';
 import { createAppLifecycleController } from './background/lifecycle';
 import {
   awaitNativeRuntimeIdle,
@@ -360,6 +362,8 @@ export interface SharingSnapshot {
   stash: { available: boolean; optedIn: boolean; endpointId?: string | null };
   /** Which route sealed envelopes take, what was asked for, and what this build can offer. */
   officialRepeater: OfficialRepeaterSnapshot;
+  /** Waking this iPhone with location pushes from the official service. */
+  pushWake: PushWakeSnapshot;
   /** Live iroh endpoint addresses and known peer path usage for the diagnostics screen. */
   transportDiagnostics: {
     snapshot: TransportDiagnostics | null;
@@ -814,6 +818,8 @@ export class LocationSharingService {
   private stashEndpointId: string | null = null;
   /** How the official repeater is used (persisted). Unused until loaded. */
   private officialRepeaterUse: OfficialRepeaterUse = DEFAULT_OFFICIAL_REPEATER_USE;
+  /** On unless turned off. `null` until loaded: an opt-out must never be mistaken for the default. */
+  private pushWakeOn: boolean | null = null;
   /** Persisted native endpoint transports. All paths are enabled by default. */
   private transportPreferences: TransportPreferences = { ...DEFAULT_TRANSPORT_PREFERENCES };
   private pairingActivity = '';
@@ -1133,7 +1139,43 @@ export class LocationSharingService {
     await saveOfficialRepeaterUse(this.kv, use);
     if (this.stashReadable()) await this.syncStashGrants();
     this.pushDeliveryConfig();
+    this.applyPushWake();
     this.emit();
+  }
+
+  pushWakeState(): PushWakeSnapshot {
+    return {
+      available:
+        typeof this.mod?.configurePushWake === 'function' &&
+        getWakeConfig() !== null &&
+        this.stashReadable(),
+      on: this.pushWakeOn ?? true,
+    };
+  }
+
+  /** Ask for, or stop, location wake pushes (Settings → Repeaters). */
+  async setPushWake(on: boolean): Promise<void> {
+    this.pushWakeOn = on;
+    await savePushWake(this.kv, on);
+    this.applyPushWake();
+    this.emit();
+  }
+
+  /**
+   * Tell the native side what to do now. Off is said too, on every launch: a build without the
+   * service, or a phone that stopped using the official repeater, must withdraw a token an earlier
+   * one left there.
+   */
+  private applyPushWake(): void {
+    if (this.pushWakeOn === null) return;
+    if (typeof this.mod?.configurePushWake !== 'function') return;
+    const { available, on } = this.pushWakeState();
+    const config = getWakeConfig();
+    try {
+      this.mod.configurePushWake(available && on, config?.baseUrl ?? '', config?.psk ?? '');
+    } catch {
+      // The wake is an extra; sharing does not depend on it.
+    }
   }
 
   /**
@@ -1343,6 +1385,7 @@ export class LocationSharingService {
     // Before native start, which can stall for a long time: until this lands, Settings → Repeaters
     // would show (and let someone flip) the default rather than what they chose.
     this.officialRepeaterUse = await loadOfficialRepeaterUse(this.kv);
+    this.pushWakeOn = await loadPushWake(this.kv);
     this.emit();
     await this.markInitPhase('native-start', interactive);
     await this.startNativeBounded(this.mod);
@@ -1377,6 +1420,7 @@ export class LocationSharingService {
     // Seed the native push targets from the pool and the official-repeater choice loaded above —
     // after both, for the same reason, or it would be mirrored as off on every launch.
     this.pushDeliveryConfig();
+    this.applyPushWake();
     // The cadence used to be a setting. Drop the stored choice so nothing can read it back.
     await clearLegacyShareInterval(this.kv).catch(() => undefined);
     // Reaching `ready` is the only thing that clears the watermark, so a value left on disk always
@@ -4741,6 +4785,7 @@ export class LocationSharingService {
       lastSyncRecovered: this.lastSyncRecovered,
       stash: this.stashState(),
       officialRepeater: this.officialRepeaterState(),
+      pushWake: this.pushWakeState(),
       transportDiagnostics: {
         snapshot: this.transportDiagnostics,
         updatedAt: this.transportDiagnosticsUpdatedAt,

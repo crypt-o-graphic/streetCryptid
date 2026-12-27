@@ -1,0 +1,223 @@
+import Foundation
+import Security
+
+/// What the app and its Location Push Service Extension share, and nothing else.
+///
+/// This file is compiled into BOTH: the app (through the pod's source glob) and the extension
+/// target (`plugins/withLocationPushExtension.js` adds it by path). It must not touch `UIKit`,
+/// the node, or anything else only one of them has.
+///
+/// ## Why so little is shared
+///
+/// The extension is a second process, woken by a push while the app is suspended. It cannot open
+/// the app's stores: they are claimed by the suspended app, and two processes ratcheting one
+/// session is how keys get used twice. So the app sets aside what one publish needs in a wake kit
+/// (`rust/src/wake_kit.rs`) and the extension spends from it. Three things cross:
+///
+/// - **the kit directory**, in the App Group container. The app writes `kit.bin`; the extension
+///   writes `spent.bin`. Neither writes the other's file.
+/// - **the identity secret**, in a Keychain item in the App Group's access group. The kit is
+///   sealed under a key derived from it and every envelope is signed with it.
+/// - **defaults** in the App Group suite: whether wakes are on, where telemetry goes, and the
+///   extension's durable counters (`WakeExtensionLedger`).
+enum WakeShared {
+  /// `plugins/withLocationPushExtension.js` puts the same string in both targets' entitlements;
+  /// its test reads this line.
+  static let appGroup = "group.com.unrealjune.streetcryptid"
+
+  static let enabledKey = "sc.wake.enabled"
+  static let otelEndpointKey = "sc.otel.endpoint"
+  static let otelInstanceKey = "sc.otel.instance_id"
+
+  /// `nil` when the build has no App Group entitlement (an unsigned simulator build, or a profile
+  /// made before the group was added). Everything here then does nothing, and says so once.
+  static let defaults: UserDefaults? = UserDefaults(suiteName: appGroup)
+
+  static var container: URL? {
+    FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: appGroup)
+  }
+
+  /// Where the wake kit lives. Created on first use, excluded from backups: a restored kit would
+  /// hold keys the ratchet has moved past.
+  static var kitDirectory: URL? {
+    guard let base = container else { return nil }
+    var dir = base.appendingPathComponent("wake-kit", isDirectory: true)
+    if !FileManager.default.fileExists(atPath: dir.path) {
+      // Readable with the phone locked in a pocket, which is the whole scenario.
+      try? FileManager.default.createDirectory(
+        at: dir, withIntermediateDirectories: true,
+        attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+      var values = URLResourceValues()
+      values.isExcludedFromBackup = true
+      try? dir.setResourceValues(values)
+    }
+    return dir
+  }
+
+  /// The app's kit file (`wake_kit.rs` `KIT_FILE`). Only for "is there one" and for deleting it.
+  static var kitFile: URL? { kitDirectory?.appendingPathComponent("kit.bin") }
+
+  /// Where the extension's Rust exporter keeps batches it could not send. Its own directory: two
+  /// processes draining one spool would send every batch twice.
+  static var extensionSpoolDirectory: URL? {
+    container?.appendingPathComponent("Library/Caches/otel-spool-wake", isDirectory: true)
+  }
+
+  // MARK: - The identity secret
+
+  private static let identityService = "com.unrealjune.streetcryptid.wake-identity"
+  private static let identityAccount = "identity"
+
+  private static var identityQuery: [String: Any] {
+    [
+      kSecClass as String: kSecClassGenericPassword,
+      kSecAttrService as String: identityService,
+      kSecAttrAccount as String: identityAccount,
+      // An App Group doubles as a Keychain access group for every target that has it.
+      kSecAttrAccessGroup as String: appGroup,
+    ]
+  }
+
+  /// Put the identity secret where the extension can read it. The app calls this; the identity
+  /// never changes, so a copy cannot go stale. Returns the Keychain's status.
+  @discardableResult
+  static func saveIdentity(_ seed: Data) -> OSStatus {
+    let (existing, _) = identity()
+    if existing == seed { return errSecSuccess }
+    SecItemDelete(identityQuery as CFDictionary)
+    var attributes = identityQuery
+    attributes[kSecValueData as String] = seed
+    // Same class as the app's own copy (`KeychainDeviceSecrets`): readable locked, never backed up.
+    attributes[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+    return SecItemAdd(attributes as CFDictionary, nil)
+  }
+
+  static func removeIdentity() {
+    SecItemDelete(identityQuery as CFDictionary)
+  }
+
+  /// The identity secret and the Keychain's status. `errSecInteractionNotAllowed` is a phone not
+  /// unlocked since it booted; `errSecItemNotFound` an app that has not shared it yet;
+  /// `errSecMissingEntitlement` (-34018) a build without the App Group.
+  static func identity() -> (Data?, OSStatus) {
+    var query = identityQuery
+    query[kSecReturnData as String] = true
+    query[kSecMatchLimit as String] = kSecMatchLimitOne
+    var item: CFTypeRef?
+    let status = SecItemCopyMatching(query as CFDictionary, &item)
+    return (status == errSecSuccess ? item as? Data : nil, status)
+  }
+}
+
+/// The extension's durable account of itself, in the App Group's defaults.
+///
+/// Counters and not only spans, for the reason `BackgroundWakeLedger` exists: the wakes that
+/// matter most are the ones that end before they can ship anything. A push that iOS delivered and
+/// then killed, or one that found no kit, still moves a number here, and the app reports the
+/// numbers on its next `device.health` as `wake.ext_*`.
+///
+/// The extension writes; the app reads and resets. `open` is never reset: it is how the next wake
+/// learns that the last one never recorded an ending.
+enum WakeExtensionLedger {
+  private static let prefix = "sc.wake.ext."
+  private static var defaults: UserDefaults? { WakeShared.defaults }
+
+  /// Counted outcomes. Anything else lands in `other`.
+  private static let counted: Set<String> = [
+    "published", "unsent", "stale_kit", "no_kit", "kit_expired", "kit_used_up", "all_lapsed",
+    "kit_unreadable", "no_position", "seal_failed", "disabled", "locked", "no_identity",
+    "no_container", "low_battery", "deadline", "terminated",
+  ]
+  private static let counters =
+    ["begun", "ended", "died", "other", "fix_fresh", "iroh_finished", "iroh_fetched"]
+    + counted.sorted()
+  private static let gauges = ["wall_ms_total", "wall_ms_max", "footprint_peak_max"]
+
+  private static func bump(_ name: String, by amount: Int = 1) {
+    guard let defaults else { return }
+    defaults.set(defaults.integer(forKey: prefix + name) + amount, forKey: prefix + name)
+  }
+
+  private static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+  /// A wake has started. Returns how many earlier wakes began and never ended, and how long ago
+  /// the last one began.
+  static func begin() -> (unfinished: Int, sinceLastS: UInt64?) {
+    guard let defaults else { return (0, nil) }
+    let unfinished = defaults.integer(forKey: prefix + "open")
+    if unfinished > 0 { bump("died", by: unfinished) }
+    let last = defaults.object(forKey: prefix + "last_at_ms") as? Double
+    defaults.set(1, forKey: prefix + "open")
+    defaults.set(nowMs(), forKey: prefix + "last_at_ms")
+    bump("begun")
+    return (unfinished, last.map { UInt64(max(0, nowMs() - $0) / 1000) })
+  }
+
+  struct Ending {
+    var outcome: String
+    var freshFix = false
+    var iroh = "none"
+    var irohFinished: UInt32 = 0
+    var irohFetched: UInt32 = 0
+    var ticketsLeft: UInt32?
+    var kitAgeMs: UInt64?
+    var wallMs: UInt64 = 0
+    var footprintPeak: UInt64?
+    var error: String?
+  }
+
+  static func end(_ ending: Ending) {
+    guard let defaults else { return }
+    bump("ended")
+    bump(counted.contains(ending.outcome) ? ending.outcome : "other")
+    if ending.freshFix { bump("fix_fresh") }
+    if ending.irohFinished > 0 { bump("iroh_finished") }
+    if ending.irohFetched > 0 { bump("iroh_fetched") }
+    bump("wall_ms_total", by: Int(ending.wallMs))
+    if Int(ending.wallMs) > defaults.integer(forKey: prefix + "wall_ms_max") {
+      defaults.set(Int(ending.wallMs), forKey: prefix + "wall_ms_max")
+    }
+    if let peak = ending.footprintPeak,
+      Int(peak) > defaults.integer(forKey: prefix + "footprint_peak_max")
+    {
+      defaults.set(Int(peak), forKey: prefix + "footprint_peak_max")
+    }
+    defaults.set(ending.outcome, forKey: prefix + "last_outcome")
+    defaults.set(ending.iroh, forKey: prefix + "last_iroh")
+    if let left = ending.ticketsLeft { defaults.set(Int(left), forKey: prefix + "last_tickets_left") }
+    if let age = ending.kitAgeMs { defaults.set(Int(age), forKey: prefix + "last_kit_age_ms") }
+    if let error = ending.error {
+      defaults.set(String(error.prefix(160)), forKey: prefix + "last_error")
+    } else {
+      defaults.removeObject(forKey: prefix + "last_error")
+    }
+    defaults.set(0, forKey: prefix + "open")
+  }
+
+  /// For the app's `device.health`: every counter as `ext_<name>`, plus what the last wake said.
+  static func snapshot(into out: inout [String: Any]) {
+    guard let defaults else {
+      out["ext_available"] = false
+      return
+    }
+    out["ext_available"] = true
+    for name in counters + gauges {
+      out["ext_" + name] = defaults.integer(forKey: prefix + name)
+    }
+    if let last = defaults.object(forKey: prefix + "last_at_ms") as? Double {
+      out["ext_last_age_ms"] = Int(max(0, nowMs() - last))
+    }
+    for name in ["last_outcome", "last_iroh", "last_error"] {
+      if let value = defaults.string(forKey: prefix + name) { out["ext_" + name] = value }
+    }
+    for name in ["last_tickets_left", "last_kit_age_ms"] {
+      if let value = defaults.object(forKey: prefix + name) as? Int { out["ext_" + name] = value }
+    }
+  }
+
+  /// Clear the counters, with `BackgroundWakeLedger.reset()`. The `last_*` values and `open` stay.
+  static func reset() {
+    guard let defaults else { return }
+    for name in counters + gauges { defaults.removeObject(forKey: prefix + name) }
+  }
+}

@@ -115,6 +115,22 @@ impl SeqStore {
         Ok(candidate)
     }
 
+    /// Advance by `count` in one write and return the first value of the run.
+    ///
+    /// The values `first..first + count` are the caller's, in order, exactly as if [`Self::next`]
+    /// had been called `count` times. The wake kit reserves its tickets' values this way.
+    pub fn reserve(&self, count: u64) -> Result<u64, SeqError> {
+        let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if count == 0 {
+            return Ok(guard.saturating_add(1));
+        }
+        let last = guard.saturating_add(count);
+        self.persist(last)?;
+        let first = guard.saturating_add(1);
+        *guard = last;
+        Ok(first)
+    }
+
     /// Raise the counter to at least `floor`, and report whether it moved.
     ///
     /// Monotone and idempotent by construction, which is what makes it safe as both the one-time
