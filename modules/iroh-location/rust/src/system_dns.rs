@@ -44,6 +44,16 @@
 //! [`wire`] reads. The symbols are looked up at run time because `minSdkVersion` is below 29; a
 //! phone without them keeps iroh's resolver and says so once in the log.
 //!
+//! ## One socket per question
+//!
+//! Both of those hold a socket for as long as a question is unanswered, and iroh asks each one up
+//! to seven times: again after 0.2, 0.3, 0.6, 1, 2 and 3 s, with every earlier attempt still
+//! waiting. That is meant for nameservers which drop packets; the OS resolver retransmits by
+//! itself, so the repeats bought nothing here. At a launch on a slow network, with every friend
+//! and relay looked up at once, they took all of the 256 handles iOS gives an app (2026-12-27; see
+//! [`crate::handles`]): 27 names held 172 sockets. So callers asking the same question share one
+//! lookup ([`Lookups`]), and at most [`MAX_INFLIGHT`] run at once.
+//!
 //! A failure names its cause in the log MESSAGE (`iroh_location::system_dns`), because Loki keeps
 //! the message and drops the fields, and iroh's own `Failed to resolve` hides the source chain.
 //! That opacity is why the phones above took weeks, and then a day, to explain.
@@ -55,6 +65,17 @@
     not(any(target_vendor = "apple", target_os = "android")),
     allow(dead_code)
 )]
+
+use std::collections::HashMap;
+use std::future::Future;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Mutex};
+use std::time::Duration;
+
+use futures_util::future::{FutureExt, Shared, WeakShared};
+use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
 /// RR types this module asks for.
 pub(crate) const RR_A: u16 = 1;
@@ -193,6 +214,84 @@ pub(crate) fn dnssd_error_name(code: i32) -> &'static str {
     }
 }
 
+/// Lookups that may hold a socket at once. More than a launch needs once repeats are shared (a few
+/// dozen friends and relays), and a quarter of iOS's default even if every name is slow.
+const MAX_INFLIGHT: usize = 64;
+
+/// How long after a lookup starts another caller may still join it. Past iroh's own 3 s per attempt
+/// the lookup may be stuck, so a later caller gets a fresh one instead of waiting on it for ever.
+const JOIN_WITHIN: Duration = Duration::from_secs(4);
+
+static INFLIGHT_PEAK: AtomicU64 = AtomicU64::new(0);
+static SHARED: AtomicU64 = AtomicU64::new(0);
+
+/// The most lookups that ran at once, and how many callers were answered by somebody else's, both
+/// since the process started.
+pub(crate) fn lookup_counts() -> (u64, u64) {
+    (
+        INFLIGHT_PEAK.load(Ordering::Relaxed),
+        SHARED.load(Ordering::Relaxed),
+    )
+}
+
+type Question = (String, u16);
+type Pending<T> = Shared<Pin<Box<dyn Future<Output = T> + Send>>>;
+type WeakPending<T> = WeakShared<Pin<Box<dyn Future<Output = T> + Send>>>;
+
+/// Lookups in flight, by question. Only the callers keep a lookup alive: when the last of them
+/// gives up it is dropped, which cancels it in the OS and closes its socket.
+struct Lookups<T: Clone> {
+    inflight: Mutex<HashMap<Question, (Instant, WeakPending<T>)>>,
+    permits: Arc<Semaphore>,
+}
+
+impl<T: Clone + Send + 'static> Lookups<T> {
+    fn new(permits: Arc<Semaphore>) -> Self {
+        Self {
+            inflight: Mutex::new(HashMap::new()),
+            permits,
+        }
+    }
+
+    /// The answer to `question`: from the lookup already asking it, or from `start`.
+    async fn ask<F>(&self, question: Question, start: impl FnOnce() -> F) -> T
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        self.join_or_start(question, start).await
+    }
+
+    fn join_or_start<F>(&self, question: Question, start: impl FnOnce() -> F) -> Pending<T>
+    where
+        F: Future<Output = T> + Send + 'static,
+    {
+        let mut inflight = self.inflight.lock().unwrap_or_else(|e| e.into_inner());
+        inflight.retain(|_, (_, lookup)| lookup.upgrade().is_some());
+        if let Some((started, lookup)) = inflight.get(&question) {
+            if started.elapsed() < JOIN_WITHIN {
+                if let Some(lookup) = lookup.upgrade() {
+                    SHARED.fetch_add(1, Ordering::Relaxed);
+                    return lookup;
+                }
+            }
+        }
+        let lookup = start();
+        let permits = self.permits.clone();
+        let lookup: Pin<Box<dyn Future<Output = T> + Send>> = Box::pin(async move {
+            // Never closed, so this only ever waits its turn.
+            let _permit = permits.acquire().await;
+            let running = MAX_INFLIGHT.saturating_sub(permits.available_permits());
+            INFLIGHT_PEAK.fetch_max(running as u64, Ordering::Relaxed);
+            lookup.await
+        });
+        let lookup = lookup.shared();
+        if let Some(weak) = lookup.downgrade() {
+            inflight.insert(question, (Instant::now(), weak));
+        }
+        lookup
+    }
+}
+
 fn rr_name(rrtype: u16) -> &'static str {
     match rrtype {
         RR_A => "A",
@@ -225,6 +324,7 @@ mod system {
     use std::future::Future;
     use std::net::{Ipv4Addr, Ipv6Addr};
     use std::pin::Pin;
+    use std::sync::Arc;
 
     use iroh::dns::{BoxIter, DnsError, DnsResolver, Resolver, TxtRecordData};
 
@@ -232,7 +332,7 @@ mod system {
     use super::android as platform;
     #[cfg(target_vendor = "apple")]
     use super::apple as platform;
-    use super::{rdata, RR_A, RR_AAAA, RR_TXT};
+    use super::{rdata, Lookups, Semaphore, MAX_INFLIGHT, RR_A, RR_AAAA, RR_TXT};
 
     type BoxFuture<T> = Pin<Box<dyn Future<Output = T> + Send + 'static>>;
 
@@ -247,6 +347,24 @@ mod system {
 
     impl std::error::Error for Malformed {}
 
+    /// One failure, handed to every caller that shared the lookup.
+    #[derive(Debug, Clone)]
+    struct SharedError(Arc<DnsError>);
+
+    impl std::fmt::Display for SharedError {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            self.0.fmt(f)
+        }
+    }
+
+    impl std::error::Error for SharedError {
+        fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+            Some(&*self.0)
+        }
+    }
+
+    type Answer = Result<Vec<Vec<u8>>, SharedError>;
+
     fn decode<T>(records: Vec<Vec<u8>>, f: fn(&[u8]) -> Option<T>) -> Result<Vec<T>, DnsError> {
         records
             .iter()
@@ -258,35 +376,67 @@ mod system {
     /// One platform query, counted for `net.health` when it answers. Failures are counted where
     /// they are logged ([`super::log_failure`]), which is the only place that knows a negative
     /// answer from a fault.
-    async fn counted(host: String, rrtype: u16) -> Result<Vec<Vec<u8>>, DnsError> {
-        let result = platform::query(host, rrtype).await;
+    async fn counted(host: String, rrtype: u16) -> Answer {
+        let result = platform::query(host, rrtype)
+            .await
+            .map_err(|e| SharedError(Arc::new(e)));
         if result.is_ok() {
             crate::net_health::note_dns_ok();
         }
         result
     }
 
-    #[derive(Debug, Default)]
-    struct SystemResolver;
+    struct SystemResolver {
+        lookups: Arc<Lookups<Answer>>,
+        permits: Arc<Semaphore>,
+    }
+
+    impl std::fmt::Debug for SystemResolver {
+        fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+            f.write_str("SystemResolver")
+        }
+    }
+
+    impl SystemResolver {
+        fn new(permits: Arc<Semaphore>) -> Self {
+            Self {
+                lookups: Arc::new(Lookups::new(permits.clone())),
+                permits,
+            }
+        }
+
+        fn ask(&self, host: String, rrtype: u16) -> BoxFuture<Result<Vec<Vec<u8>>, DnsError>> {
+            let lookups = self.lookups.clone();
+            Box::pin(async move {
+                lookups
+                    .ask((host.clone(), rrtype), || counted(host, rrtype))
+                    .await
+                    .map_err(|e| DnsError::from(n0_error::AnyError::from_std(e)))
+            })
+        }
+    }
 
     impl Resolver for SystemResolver {
         fn lookup_ipv4(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv4Addr>, DnsError>> {
+            let answer = self.ask(host, RR_A);
             Box::pin(async move {
-                let addrs = decode(counted(host, RR_A).await?, rdata::a)?;
+                let addrs = decode(answer.await?, rdata::a)?;
                 Ok(Box::new(addrs.into_iter()) as BoxIter<Ipv4Addr>)
             })
         }
 
         fn lookup_ipv6(&self, host: String) -> BoxFuture<Result<BoxIter<Ipv6Addr>, DnsError>> {
+            let answer = self.ask(host, RR_AAAA);
             Box::pin(async move {
-                let addrs = decode(counted(host, RR_AAAA).await?, rdata::aaaa)?;
+                let addrs = decode(answer.await?, rdata::aaaa)?;
                 Ok(Box::new(addrs.into_iter()) as BoxIter<Ipv6Addr>)
             })
         }
 
         fn lookup_txt(&self, host: String) -> BoxFuture<Result<BoxIter<TxtRecordData>, DnsError>> {
+            let answer = self.ask(host, RR_TXT);
             Box::pin(async move {
-                let records = decode(counted(host, RR_TXT).await?, rdata::txt)?;
+                let records = decode(answer.await?, rdata::txt)?;
                 Ok(Box::new(records.into_iter().map(TxtRecordData::from))
                     as BoxIter<TxtRecordData>)
             })
@@ -297,10 +447,14 @@ mod system {
 
         /// Nothing to rebind: every query is its own call into the OS, which tracks network
         /// changes itself. A reset that re-reads a nameserver list is what stranded the Pixel in
-        /// the module docs.
+        /// the module docs. The new one shares no lookup made on the old network.
         fn reset(&self) -> Box<dyn Resolver> {
-            Box::new(SystemResolver)
+            Box::new(SystemResolver::new(self.permits.clone()))
         }
+    }
+
+    pub(super) fn resolver_with(permits: Arc<Semaphore>) -> DnsResolver {
+        DnsResolver::custom(SystemResolver::new(permits))
     }
 
     /// The resolver `LocationNode::start` hands the endpoint, or `None` where the OS offers no
@@ -309,7 +463,7 @@ mod system {
         match platform::backend() {
             Ok(backend) => {
                 tracing::info!("system dns: iroh lookups go through {backend}");
-                Some(DnsResolver::custom(SystemResolver))
+                Some(resolver_with(Arc::new(Semaphore::new(MAX_INFLIGHT))))
             }
             Err(why) => {
                 tracing::warn!("system dns: unavailable ({why}); iroh keeps its own resolver");
@@ -467,8 +621,12 @@ mod android {
                 )
             };
             if raw < 0 {
+                if crate::handles::is_shortage(&std::io::Error::from_raw_os_error(-raw)) {
+                    crate::handles::note_refused();
+                }
                 return Err(QueryError::Start(-raw));
             }
+            crate::handles::note_opened(raw);
             let mut query = Query { api, raw, fd: None };
             // On failure Drop cancels the query, which closes the socket.
             query.fd = Some(AsyncFd::new(NetdFd(raw)).map_err(QueryError::Socket)?);
@@ -588,6 +746,8 @@ mod apple {
     const FLAG_SUPPRESS_UNUSABLE: u32 = 0x8000;
     const INTERFACE_ANY: u32 = 0;
     const CLASS_IN: u16 = 1;
+    /// What dns_sd answers when it cannot open its socket to the daemon.
+    const ERR_NO_MEMORY: i32 = -65539;
     const ERR_NO_SUCH_RECORD: i32 = -65554;
     const ERR_NO_SUCH_NAME: i32 = -65538;
 
@@ -740,6 +900,9 @@ mod apple {
                 fd: None,
             };
             if err != 0 {
+                if err == ERR_NO_MEMORY {
+                    crate::handles::note_refused();
+                }
                 return Err(QueryError::Start(err));
             }
             // SAFETY: `sd_ref` is a live ref that `DNSServiceQueryRecord` just returned.
@@ -749,6 +912,7 @@ mod apple {
                     "no daemon socket",
                 )));
             }
+            crate::handles::note_opened(raw);
             query.fd = Some(AsyncFd::new(DaemonFd(raw)).map_err(QueryError::Socket)?);
             Ok(query)
         }
@@ -828,6 +992,140 @@ mod apple {
 mod tests {
     use super::*;
     use std::net::{Ipv4Addr, Ipv6Addr};
+
+    /// Starts lookups that answer only when told to, and counts them.
+    struct Slow {
+        lookups: Lookups<u32>,
+        started: Arc<AtomicU64>,
+        answer: tokio::sync::watch::Sender<Option<u32>>,
+    }
+
+    impl Slow {
+        fn new(permits: usize) -> Self {
+            Self {
+                lookups: Lookups::new(Arc::new(Semaphore::new(permits))),
+                started: Arc::default(),
+                answer: tokio::sync::watch::channel(None).0,
+            }
+        }
+
+        fn ask(&self, host: &str, rrtype: u16) -> Pending<u32> {
+            let (started, mut answer) = (self.started.clone(), self.answer.subscribe());
+            self.lookups
+                .join_or_start((host.into(), rrtype), || async move {
+                    started.fetch_add(1, Ordering::Relaxed);
+                    let answer = answer.wait_for(Option::is_some).await.unwrap();
+                    answer.unwrap()
+                })
+        }
+
+        fn started(&self) -> u64 {
+            self.started.load(Ordering::Relaxed)
+        }
+    }
+
+    async fn let_them_run() {
+        for _ in 0..20 {
+            tokio::task::yield_now().await;
+        }
+    }
+
+    #[tokio::test]
+    async fn everyone_asking_the_same_question_shares_one_lookup() {
+        let dns = Slow::new(8);
+        let callers: Vec<_> = (0..7).map(|_| tokio::spawn(dns.ask("a", RR_TXT))).collect();
+        let other_type = tokio::spawn(dns.ask("a", RR_A));
+        let other_name = tokio::spawn(dns.ask("b", RR_TXT));
+        let_them_run().await;
+        assert_eq!(dns.started(), 3, "one per question");
+        dns.answer.send_replace(Some(9));
+        for caller in callers.into_iter().chain([other_type, other_name]) {
+            assert_eq!(caller.await.unwrap(), 9);
+        }
+        // Answered: not a cache, so the next caller asks again.
+        assert_eq!(dns.ask("a", RR_TXT).await, 9);
+        assert_eq!(dns.started(), 4);
+    }
+
+    /// iroh gives up on an attempt after 3 s while later attempts are still waiting on it.
+    #[tokio::test]
+    async fn a_lookup_outlives_the_caller_that_started_it_but_not_the_last_one() {
+        let dns = Slow::new(1);
+        let first = tokio::spawn(dns.ask("a", RR_TXT));
+        let second = tokio::spawn(dns.ask("a", RR_TXT));
+        let_them_run().await;
+        first.abort();
+        let_them_run().await;
+        assert!(!second.is_finished());
+        assert_eq!(dns.lookups.permits.available_permits(), 0, "still running");
+        second.abort();
+        let_them_run().await;
+        assert_eq!(dns.lookups.permits.available_permits(), 1, "cancelled");
+        dns.answer.send_replace(Some(1));
+        assert_eq!(dns.ask("a", RR_TXT).await, 1, "and can be asked again");
+    }
+
+    #[tokio::test(start_paused = true)]
+    async fn a_lookup_that_may_be_stuck_is_not_joined() {
+        let dns = Slow::new(8);
+        let _stuck = tokio::spawn(dns.ask("a", RR_TXT));
+        tokio::time::sleep(JOIN_WITHIN - Duration::from_millis(1)).await;
+        let _joined = tokio::spawn(dns.ask("a", RR_TXT));
+        let_them_run().await;
+        assert_eq!(dns.started(), 1);
+        tokio::time::sleep(Duration::from_millis(1)).await;
+        let _fresh = tokio::spawn(dns.ask("a", RR_TXT));
+        let_them_run().await;
+        assert_eq!(dns.started(), 2);
+    }
+
+    #[tokio::test]
+    async fn no_more_than_the_cap_run_at_once_and_the_rest_get_their_turn() {
+        let dns = Slow::new(4);
+        let callers: Vec<_> = (0..10)
+            .map(|i| tokio::spawn(dns.ask(&format!("name-{i}"), RR_TXT)))
+            .collect();
+        let_them_run().await;
+        assert_eq!(dns.started(), 4);
+        dns.answer.send_replace(Some(2));
+        for caller in callers {
+            assert_eq!(caller.await.unwrap(), 2);
+        }
+        assert_eq!(dns.started(), 10);
+    }
+
+    /// The real resolver under iroh's own repeats, for names nobody answers. Each running lookup
+    /// is one socket; before lookups were shared this held 172 of them.
+    #[cfg(target_vendor = "apple")]
+    #[tokio::test]
+    async fn slow_lookups_hold_one_socket_per_name() {
+        const NAMES: u8 = 27;
+        let permits = Arc::new(Semaphore::new(MAX_INFLIGHT));
+        let resolver = system::resolver_with(permits.clone());
+        let callers: Vec<_> = (1..=NAMES)
+            .map(|i| {
+                let resolver = resolver.clone();
+                tokio::spawn(async move {
+                    let id = iroh::SecretKey::from_bytes(&[i; 32]).public();
+                    let _ = resolver
+                        .lookup_endpoint_by_id_staggered(
+                            &id,
+                            "sc-dns-test.local",
+                            &[200, 300, 600, 1000, 2000, 3000],
+                        )
+                        .await;
+                })
+            })
+            .collect();
+        let mut most = 0;
+        for _ in 0..28 {
+            tokio::time::sleep(Duration::from_millis(100)).await;
+            most = most.max(MAX_INFLIGHT - permits.available_permits());
+        }
+        callers.iter().for_each(|caller| caller.abort());
+        assert!(most > 0, "the lookups went through the resolver");
+        assert!(most <= usize::from(NAMES), "{most} for {NAMES} names");
+    }
 
     #[test]
     fn decodes_address_records() {

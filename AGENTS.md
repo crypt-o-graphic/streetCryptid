@@ -986,6 +986,17 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   change. Failures log under `iroh_location::system_dns` as
   `system dns: <type> <host> failed: <reason>`, and which backend a node got is logged once at
   start (`system dns: iroh lookups go through …`).
+- **An iPhone app has 256 file handles, and a DNS lookup is a socket** (`system_dns.rs` `Lookups`,
+  `handles.rs`). iroh asks every name again after 0.2, 0.3, 0.6, 1, 2 and 3 s without cancelling the
+  earlier attempts, and each held its own socket to mDNSResponder. On 2026-12-27 an iPhone 16 Pro
+  Max ran out 1.4 s after a launch, looking up every friend and relay on a slow network; two iPhones
+  on 4.11.0 show the same DNS failures at the same point. Callers asking the same question now share
+  one lookup, at most 64 run at once (27 slow names: 172 sockets before, 27 after), and the soft
+  limit is raised to 1024 (not past it: `select()` breaks there). **Running out is not damage**:
+  `StoreError::OutOfHandles` is `Health::Unavailable`, which recovery never acts on, where it used
+  to judge every session damaged and go on with an empty record it could save over the good one.
+  Anything new that reads a store and has a path for "damaged" must keep the two apart.
+  `process.footprint` carries `handles.*` and `dns.*`.
 - **A stored ticket's relay is history, not an address** (`relay::scrub_addr`). Tickets record the
   relay their owner had when they were minted and live as long as the friendship, so every friend
   paired before 2026-10-11 still named a retired `iroh-*.junephilip.com` relay, which now lands on a

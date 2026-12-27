@@ -185,7 +185,7 @@ pub fn plan_leader(
     now_ms: u64,
 ) -> Action {
     debug_assert_eq!(assessment.role, Role::Leader);
-    if assessment.health == Health::NoSession {
+    if matches!(assessment.health, Health::NoSession | Health::Unavailable) {
         return Action::None;
     }
     let request = peer_control
@@ -225,6 +225,8 @@ pub fn plan_follower(
     match (assessment.health, outstanding) {
         (Health::NoSession, Some(_)) => Action::Withdraw,
         (Health::NoSession, None) => Action::None,
+        // An outstanding request stands until the session can be read again.
+        (Health::Unavailable, _) => Action::None,
         (Health::Healthy, Some(_)) => Action::Withdraw,
         (Health::Healthy, None) => Action::None,
         (Health::Broken(_), None) => Action::Request { ts: now_ms },

@@ -80,6 +80,10 @@ pub enum StoreError {
     AlreadyOpen,
     #[error("session store io: {0}")]
     Io(String),
+    /// The process is out of file handles. Says nothing about the blob, which is as good as it
+    /// was: whoever meets this leaves the session alone and lets the next attempt read it.
+    #[error("session store: {0}")]
+    OutOfHandles(String),
     /// The blob did not authenticate: wrong key, wrong peer, or tampering.
     #[error("session blob failed to authenticate")]
     Cipher,
@@ -90,6 +94,10 @@ pub enum StoreError {
 
 impl From<std::io::Error> for StoreError {
     fn from(e: std::io::Error) -> Self {
+        if crate::handles::is_shortage(&e) {
+            crate::handles::note_refused();
+            return StoreError::OutOfHandles(e.to_string());
+        }
         StoreError::Io(e.to_string())
     }
 }
