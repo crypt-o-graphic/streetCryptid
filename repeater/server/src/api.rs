@@ -5,32 +5,31 @@
 
 use serde::Deserialize;
 
-use crate::subscriptions::{NamespaceId, Platform, PushSubscription};
+use crate::subscriptions::NamespaceId;
 
 /// Upper bound on an iroh-docs read-ticket string (base32; real ones are a few hundred chars).
 pub const MAX_TICKET_LEN: usize = 4096;
-/// Upper bound on a push token (APNs ~64 hex; FCM tokens are longer — leave headroom).
-pub const MAX_TOKEN_LEN: usize = 512;
 /// Minimum plausible ticket length; anything shorter is obviously junk.
 pub const MIN_TICKET_LEN: usize = 16;
 
-/// `POST /v1/namespaces` body. `push_token` + `platform` are optional but must appear together;
-/// a ticket-only registration replicates the namespace without arranging a wake for this device.
+/// `POST /v1/namespaces` body: a read ticket, and nothing that identifies a device.
+///
+/// Old app versions also sent `push_token` and `platform`. They are still accepted, so those
+/// phones keep registering, and their values are skipped by the parser without being kept.
 #[derive(Debug, Clone, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct RegisterRequest {
     pub read_ticket: String,
-    #[serde(default)]
-    pub push_token: Option<String>,
-    #[serde(default)]
-    pub platform: Option<String>,
+    #[serde(default, rename = "push_token")]
+    _push_token: serde::de::IgnoredAny,
+    #[serde(default, rename = "platform")]
+    _platform: serde::de::IgnoredAny,
 }
 
 /// A validated registration ready for the node to act on.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ValidRegister {
     pub read_ticket: String,
-    pub subscription: Option<PushSubscription>,
 }
 
 /// Validation failures, each mapping to a `400 Bad Request`.
@@ -38,23 +37,8 @@ pub struct ValidRegister {
 pub enum ApiError {
     #[error("read ticket missing or malformed")]
     BadTicket,
-    #[error("push token missing or too long")]
-    BadToken,
-    #[error("platform must be 'apns' or 'fcm'")]
-    BadPlatform,
-    #[error("push token and platform must be provided together")]
-    IncompletePush,
     #[error("namespace id must be 64 lowercase hex characters")]
     BadNamespace,
-}
-
-/// Parse the wire platform string.
-pub fn parse_platform(s: &str) -> Option<Platform> {
-    match s {
-        "apns" => Some(Platform::Apns),
-        "fcm" => Some(Platform::Fcm),
-        _ => None,
-    }
 }
 
 /// Validate a registration. The authoritative ticket parse happens later in the node when the
@@ -66,25 +50,8 @@ pub fn validate_register(req: &RegisterRequest) -> Result<ValidRegister, ApiErro
         return Err(ApiError::BadTicket);
     }
 
-    let subscription = match (req.push_token.as_deref(), req.platform.as_deref()) {
-        (None, None) => None,
-        (Some(token), Some(platform)) => {
-            let token = token.trim();
-            if token.is_empty() || token.len() > MAX_TOKEN_LEN {
-                return Err(ApiError::BadToken);
-            }
-            let platform = parse_platform(platform).ok_or(ApiError::BadPlatform)?;
-            Some(PushSubscription {
-                platform,
-                token: token.to_string(),
-            })
-        }
-        _ => return Err(ApiError::IncompletePush),
-    };
-
     Ok(ValidRegister {
         read_ticket: ticket.to_string(),
-        subscription,
     })
 }
 
@@ -94,7 +61,7 @@ fn looks_like_ticket(s: &str) -> bool {
         && s.chars().all(|c| c.is_ascii_alphanumeric())
 }
 
-/// Parse a `{namespaceId}` path segment (from `DELETE /v1/namespaces/{id}/subscription`) into raw
+/// Parse a `{namespaceId}` path segment (from `/v1/namespaces/{id}/content/{hash}`) into raw
 /// bytes. Requires exactly 64 lowercase hex chars, matching how `docs.rs` encodes namespaces.
 pub fn parse_namespace_hex(s: &str) -> Result<NamespaceId, ApiError> {
     if s.len() != 64 {
@@ -123,90 +90,42 @@ fn lower_hex_val(b: u8) -> Option<u8> {
 mod tests {
     use super::*;
 
-    fn req(ticket: &str, token: Option<&str>, platform: Option<&str>) -> RegisterRequest {
-        RegisterRequest {
-            read_ticket: ticket.to_string(),
-            push_token: token.map(String::from),
-            platform: platform.map(String::from),
-        }
+    fn req(ticket: &str) -> RegisterRequest {
+        serde_json::from_value(serde_json::json!({ "read_ticket": ticket })).unwrap()
     }
 
     const OK_TICKET: &str = "docaaaabbbbccccdddd1234"; // alnum, > MIN_TICKET_LEN
 
     #[test]
-    fn ticket_only_registration_is_valid() {
-        let v = validate_register(&req(OK_TICKET, None, None)).unwrap();
+    fn a_ticket_registers() {
+        let v = validate_register(&req(&format!("  {OK_TICKET}  "))).unwrap();
         assert_eq!(v.read_ticket, OK_TICKET);
-        assert!(v.subscription.is_none());
     }
 
     #[test]
-    fn ticket_with_push_is_valid() {
-        let v = validate_register(&req(OK_TICKET, Some("tok123"), Some("fcm"))).unwrap();
-        assert_eq!(
-            v.subscription,
-            Some(PushSubscription {
-                platform: Platform::Fcm,
-                token: "tok123".to_string(),
-            })
+    fn an_old_apps_push_token_is_accepted_and_not_kept() {
+        let body = format!(
+            r#"{{"read_ticket":"{OK_TICKET}","push_token":"secret-token","platform":"apns"}}"#
         );
+        let req: RegisterRequest = serde_json::from_str(&body).unwrap();
+        assert!(!format!("{req:?}").contains("secret-token"));
+        assert!(validate_register(&req).is_ok());
     }
 
     #[test]
-    fn trims_ticket_and_token() {
-        let v = validate_register(&req("  docaaaabbbbccccdddd  ", Some(" tok "), Some("apns")))
-            .unwrap();
-        assert_eq!(v.read_ticket, "docaaaabbbbccccdddd");
-        assert_eq!(v.subscription.unwrap().token, "tok");
+    fn any_other_field_is_refused() {
+        let body = format!(r#"{{"read_ticket":"{OK_TICKET}","device":"x"}}"#);
+        assert!(serde_json::from_str::<RegisterRequest>(&body).is_err());
     }
 
     #[test]
     fn rejects_junk_ticket() {
+        assert_eq!(validate_register(&req("short")), Err(ApiError::BadTicket));
         assert_eq!(
-            validate_register(&req("short", None, None)),
+            validate_register(&req("has spaces and!!!")),
             Err(ApiError::BadTicket)
         );
-        assert_eq!(
-            validate_register(&req("has spaces and!!!", None, None)),
-            Err(ApiError::BadTicket)
-        );
-        assert_eq!(
-            validate_register(&req("", None, None)),
-            Err(ApiError::BadTicket)
-        );
-    }
-
-    #[test]
-    fn rejects_partial_push() {
-        assert_eq!(
-            validate_register(&req(OK_TICKET, Some("tok"), None)),
-            Err(ApiError::IncompletePush)
-        );
-        assert_eq!(
-            validate_register(&req(OK_TICKET, None, Some("apns"))),
-            Err(ApiError::IncompletePush)
-        );
-    }
-
-    #[test]
-    fn rejects_bad_platform_and_empty_token() {
-        assert_eq!(
-            validate_register(&req(OK_TICKET, Some("tok"), Some("sms"))),
-            Err(ApiError::BadPlatform)
-        );
-        assert_eq!(
-            validate_register(&req(OK_TICKET, Some("   "), Some("apns"))),
-            Err(ApiError::BadToken)
-        );
-    }
-
-    #[test]
-    fn rejects_oversized_token() {
-        let big = "a".repeat(MAX_TOKEN_LEN + 1);
-        assert_eq!(
-            validate_register(&req(OK_TICKET, Some(&big), Some("apns"))),
-            Err(ApiError::BadToken)
-        );
+        assert_eq!(validate_register(&req("")), Err(ApiError::BadTicket));
     }
 
     #[test]

@@ -631,8 +631,8 @@ impl PeerOutcome {
 /// most informative row there is.
 /// The push deadline once the settling peer has its copy: [`PUSH_GRACE_AFTER_SETTLE`] from now, and
 /// never later than the deadline already standing.
-fn settled_deadline(deadline: Instant, now: Instant) -> Instant {
-    deadline.min(now + PUSH_GRACE_AFTER_SETTLE)
+fn settled_deadline(deadline: Instant, now: Instant, grace: Duration) -> Instant {
+    deadline.min(now + grace)
 }
 
 /// What the settle grace's end decided, per peer outstanding then: `true` held, `false` let go.
@@ -1025,6 +1025,56 @@ impl TrailDocs {
         Ok(docs)
     }
 
+    /// A replica that holds only our own trail namespace, opened from its secret, for a process
+    /// that publishes without the app's stores (`wake_publish.rs`).
+    ///
+    /// `docs` is expected to be in memory and empty. The author is imported so that an entry
+    /// written here has the same id as the app's and replaces it in the slot. Nothing is put
+    /// live: [`Self::push`] hands the namespace to the engine with the peers it names.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn for_publisher(
+        docs: Docs,
+        blobs: BlobsStore,
+        namespace_secret: [u8; 32],
+        author_secret: [u8; 32],
+    ) -> Result<Self> {
+        let author = iroh_docs::Author::from_bytes(&author_secret);
+        let author_id = author.id();
+        docs.author_import(author).await?;
+        let own = docs
+            .import_namespace(iroh_docs::Capability::Write(
+                iroh_docs::NamespaceSecret::from_bytes(&namespace_secret),
+            ))
+            .await?;
+        let own_ns = own.id();
+        let mut handles = HashMap::new();
+        handles.insert(own_ns.to_bytes(), own);
+        Ok(Self {
+            docs,
+            blobs,
+            downloader: std::sync::OnceLock::new(),
+            author: author_id,
+            own_ns,
+            handles: Mutex::new(handles),
+            book: None,
+            serving_peers: Arc::new(Mutex::new(HashMap::new())),
+            observer: None,
+            watchers: std::sync::Mutex::new(HashMap::new()),
+            stranded_backoff: StrandedBackoff::default(),
+            uploaded: Default::default(),
+        })
+    }
+
+    /// The secret of the iroh-docs author this replica signs entries with, for the wake kit.
+    pub async fn own_author_secret(&self) -> Result<[u8; 32]> {
+        let author = self
+            .docs
+            .author_export(self.author)
+            .await?
+            .ok_or_else(|| anyhow!("the docs author is not in the replica"))?;
+        Ok(author.to_bytes())
+    }
+
     /// Watch `doc` (when there is an observer) and put it into the live engine, joining `peers`.
     ///
     /// Subscribes FIRST: `start_sync` opens reconciliations with `peers` and with every peer the
@@ -1246,116 +1296,6 @@ impl TrailDocs {
             }
         }
         Ok(report)
-    }
-
-    /// Our own entries written after `since_us`, signed and with their bytes: what the stash batch
-    /// publishes (`streetcryptid_repeater::stash_batch`). Returns them with the newest timestamp
-    /// among them.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn own_signed_since(
-        &self,
-        since_us: u64,
-    ) -> Result<(Vec<streetcryptid_repeater::stash_batch::BatchEntry>, u64)> {
-        let doc = self.doc_for(self.own_ns).await?;
-        let stream = doc
-            .get_many_signed(Query::single_latest_per_key().build())
-            .await?;
-        tokio::pin!(stream);
-        let mut out = Vec::new();
-        let mut newest = since_us;
-        while let Some(signed) = stream.next().await {
-            let signed = signed?;
-            let entry = signed.entry();
-            if entry.timestamp() <= since_us || entry.content_len() == 0 {
-                continue;
-            }
-            let Ok(content) = self.blobs.blobs().get_bytes(entry.content_hash()).await else {
-                continue;
-            };
-            newest = newest.max(entry.timestamp());
-            out.push(streetcryptid_repeater::stash_batch::BatchEntry {
-                namespace: self.own_ns.to_bytes(),
-                entry: postcard::to_allocvec(&signed)?,
-                content: content.to_vec(),
-            });
-        }
-        Ok((out, newest))
-    }
-
-    /// Every friend namespace with the newest entry timestamp this replica holds in it: the
-    /// stash batch's read cursors.
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn pull_cursors(&self) -> Vec<streetcryptid_repeater::stash_batch::PullCursor> {
-        let mut cursors = Vec::new();
-        for ns in self.namespaces().await {
-            if ns == self.own_ns {
-                continue;
-            }
-            let mut since_us = 0;
-            if let Ok(doc) = self.doc_for(ns).await {
-                if let Ok(stream) = doc.get_many(Query::single_latest_per_key().build()).await {
-                    tokio::pin!(stream);
-                    while let Some(Ok(entry)) = stream.next().await {
-                        since_us = since_us.max(entry.timestamp());
-                    }
-                }
-            }
-            cursors.push(streetcryptid_repeater::stash_batch::PullCursor {
-                namespace: ns.to_bytes(),
-                since_us,
-            });
-        }
-        cursors
-    }
-
-    /// Put entries the stash handed over into the replica, bytes first, as a sync would: the
-    /// replica verifies both signatures and keeps the newer of two entries for a key, and the
-    /// namespace's watch reports each as delivered by `from`. Returns (inserted, refused).
-    #[cfg(not(target_arch = "wasm32"))]
-    pub async fn import_batch(
-        &self,
-        entries: Vec<streetcryptid_repeater::stash_batch::BatchEntry>,
-        from: [u8; 32],
-    ) -> (usize, usize) {
-        let held: std::collections::HashSet<[u8; 32]> = self
-            .namespaces()
-            .await
-            .into_iter()
-            .map(|ns| ns.to_bytes())
-            .collect();
-        let (mut inserted, mut refused) = (0, 0);
-        for item in entries {
-            let ok = async {
-                if !held.contains(&item.namespace) || item.namespace == self.own_ns.to_bytes() {
-                    return false;
-                }
-                let Ok(signed) = postcard::from_bytes::<iroh_docs::SignedEntry>(&item.entry) else {
-                    return false;
-                };
-                let entry = signed.entry();
-                if entry.namespace().to_bytes() != item.namespace
-                    || entry.content_len() != item.content.len() as u64
-                    || Hash::new(&item.content) != entry.content_hash()
-                {
-                    return false;
-                }
-                match self.blobs.blobs().add_bytes(item.content).await {
-                    Ok(tag) if tag.hash == entry.content_hash() => {}
-                    _ => return false,
-                }
-                let Ok(doc) = self.doc_for(NamespaceId::from(item.namespace)).await else {
-                    return false;
-                };
-                doc.insert_remote(signed, from, true).await.is_ok()
-            }
-            .await;
-            if ok {
-                inserted += 1;
-            } else {
-                refused += 1;
-            }
-        }
-        (inserted, refused)
     }
 
     /// Fetch a cached [`Doc`] handle for `ns`, or open it from the local replica store.
@@ -1907,6 +1847,31 @@ impl TrailDocs {
         settle_on: &[[u8; 32]],
         liveness: Option<&iroh::Endpoint>,
     ) -> Result<Option<PushReport>> {
+        self.push_with_grace(
+            ns,
+            peers,
+            unwaited,
+            budget,
+            settle_on,
+            liveness,
+            PUSH_GRACE_AFTER_SETTLE,
+        )
+        .await
+    }
+
+    /// [`Self::push`] with the settle grace chosen by the caller: a location-push wake dials
+    /// carriers alone and gives them less than the app gives friends.
+    #[allow(clippy::too_many_arguments)]
+    pub async fn push_with_grace(
+        &self,
+        ns: NamespaceId,
+        peers: Vec<EndpointAddr>,
+        unwaited: Vec<EndpointAddr>,
+        budget: Duration,
+        settle_on: &[[u8; 32]],
+        liveness: Option<&iroh::Endpoint>,
+        settle_grace: Duration,
+    ) -> Result<Option<PushReport>> {
         use tracing::Instrument;
         // The phases of a push are spans of their own (`trail.push.open`, `.start_sync`, `.wait`)
         // because the deadline below bounds only the wait: on 2026-11-08 `trail.push` spans ran
@@ -2023,7 +1988,8 @@ impl TrailDocs {
                                 if settled_ms.is_none() && settle_on.contains(&peer) {
                                     settled_ms = Some(latency_ms);
                                     report.settled_by = Some(peer);
-                                    deadline = settled_deadline(deadline, Instant::now());
+                                    deadline =
+                                        settled_deadline(deadline, Instant::now(), settle_grace);
                                 }
                             }
                             Err(err) => {
@@ -2414,6 +2380,27 @@ pub struct SyncPass {
     pub ends: SyncEnds,
 }
 
+impl SyncPass {
+    /// Somebody answered: a namespace reached `ContentReady` or closed, or an entry came in. A
+    /// namespace that only went idle was not answered (see `LocationNode::observe_reachability`).
+    pub fn answered(&self) -> bool {
+        self.ends.content_ready > 0 || self.ends.closed > 0 || !self.delivered.is_empty()
+    }
+
+    /// Fold an earlier pass over the same namespaces into this one: what either delivered, and
+    /// every way a namespace ended in either.
+    pub fn absorb(&mut self, earlier: SyncPass) {
+        self.delivered.extend(earlier.delivered);
+        self.namespaces = self.namespaces.max(earlier.namespaces);
+        self.failed += earlier.failed;
+        self.ends.content_ready += earlier.ends.content_ready;
+        self.ends.closed += earlier.ends.closed;
+        self.ends.idle += earlier.ends.idle;
+        self.ends.no_answer += earlier.ends.no_answer;
+        self.ends.deadline += earlier.ends.deadline;
+    }
+}
+
 /// How long to wait for the next event, and whether the caller's deadline is what bounds it.
 fn next_wait(saw_event: bool, remaining: Option<Duration>) -> (Duration, bool) {
     let natural = Duration::from_secs(if saw_event {
@@ -2666,14 +2653,20 @@ pub(crate) mod tests {
     fn the_stash_settling_cuts_the_wait_for_friends_to_the_grace() {
         let now = Instant::now();
         let far = now + Duration::from_secs(30);
-        assert_eq!(settled_deadline(far, now), now + PUSH_GRACE_AFTER_SETTLE);
+        assert_eq!(
+            settled_deadline(far, now, PUSH_GRACE_AFTER_SETTLE),
+            now + PUSH_GRACE_AFTER_SETTLE
+        );
+        // A caller with carriers alone gives them less.
+        let short = Duration::from_secs(1);
+        assert_eq!(settled_deadline(far, now, short), now + short);
     }
 
     #[test]
     fn the_stash_settling_never_extends_a_deadline() {
         let now = Instant::now();
         let near = now + Duration::from_millis(500);
-        assert_eq!(settled_deadline(near, now), near);
+        assert_eq!(settled_deadline(near, now, PUSH_GRACE_AFTER_SETTLE), near);
     }
 
     #[test]

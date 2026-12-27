@@ -7,6 +7,7 @@
 # always runs and asks this script instead. The rules (docs/MONOREPO.md, "CI"):
 #
 #   repeater/server/**, .dockerignore (the server image's)   -> server
+#   wake/** (the wake service, tested in the same lane)      -> server
 #   repeater/windows/**                                      -> windows
 #   repeater/linux/**                                        -> linux
 #   repeater/host/** (the desktop host both link)            -> windows + linux
@@ -46,7 +47,8 @@ classify() {
     [[ -z "$path" ]] && continue
     case "$path" in .github/* | scripts/ci-changes.sh | scripts/ci-last-green.sh) workflows=true ;; esac
     case "$path" in
-      .github/workflows/ci-repeater-server.yml | .github/workflows/release-repeater-server.yml)
+      .github/workflows/ci-repeater-server.yml | .github/workflows/release-repeater-server.yml | \
+      .github/workflows/release-wake.yml)
         server=true ;;
       .github/workflows/ci-repeater-windows.yml | .github/workflows/release-repeater-windows.yml)
         windows=true ;;
@@ -63,7 +65,7 @@ classify() {
       .github/workflows/copilot-setup-steps.yml | .github/actions/eas-*/*)
         app=true; native=true ;;
       repeater/server/src/* | repeater/server/Cargo.toml) server=true; macos=true ;;
-      repeater/server/* | .dockerignore) server=true ;;
+      repeater/server/* | wake/* | .dockerignore) server=true ;;
       repeater/windows/app/Assets/*) windows=true; macos=true ;;
       repeater/windows/*) windows=true ;;
       repeater/linux/*) linux=true ;;

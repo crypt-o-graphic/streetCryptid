@@ -172,7 +172,11 @@ export function MapDrawer({
   // The list's own scroll, as a gesture the drawer's pan can be declared simultaneous with.
   // Without it RNGH treats the two as competitors and the pan wins, so the roster would refuse to
   // scroll at the very detent that exists to let it.
-  const nativeScroll = useMemo(() => Gesture.Native(), []);
+  //
+  // `shouldCancelWhenOutside(false)` because Android's default is true for a native gesture: the
+  // moment the finger leaves the ScrollView, RNGH sends it a cancel, and the list stops dead with
+  // no fling. A swipe up at `peek` leaves a list that short almost every time; at `full` it can't.
+  const nativeScroll = useMemo(() => Gesture.Native().shouldCancelWhenOutside(false), []);
   const height = useSharedValue(0);
   const startHeight = useSharedValue(0);
   const gestureActive = useSharedValue(false);
