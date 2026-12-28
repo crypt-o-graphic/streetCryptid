@@ -536,6 +536,19 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   its read ticket. Rules: an unreadable book fails the start rather than starting over; a
   namespace that is listed but fails to open fails the start rather than being replaced; removing a
   friend must call `forgetDocTicket` / `forgetProfileTicket`, or every later start reopens them.
+- **The state directory is shared between processes, under one lock, and a store never answers
+  from memory** (`durable::StateLock`, `docs/social/ONE-PATH.md`). The publish counter, the gate,
+  the outbox and the own-trail log read their file under the lock before every use, and the
+  ratchet's load → derive → persist runs inside the same lock, so an extension can run the app's
+  own send and receive against the app's state instead of a copy of it. The lock is a file lock
+  (`.state-lock`) plus a re-entrant in-process half. Never hold it across an `await`: iOS ends a
+  process suspended holding a lock in a shared container, and the guard is not `Send` so most
+  attempts do not compile. A store that caches again brings back the wake kit's reason to exist:
+  the second process hands out a counter value or a ratchet key the first already used. On iOS
+  the state root is the App Group since this change (`WakeShared.resolveStateRoot`: one rename
+  from Application Support, marked after; any failure leaves the app where it was, and nothing
+  on that path may delete or create state). `wake.state_root` on `device.health` says where a
+  phone's state is. `claim_dir` is still what makes a store the only writer INSIDE a process.
 - **The stash grant belongs to the node** (`rust/src/stash.rs`, span `stash.grant`). The stash keeps
   its namespace list in memory and forgets it on every restart (2026-10-03 18:39, 2026-10-06 03:56);
   JS re-registered only on a foreground launch, so a phone the native runtime drove stayed

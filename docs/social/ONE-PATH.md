@@ -1,9 +1,10 @@
 # One group, one send, one receive
 
-> Status: **proposal for review (2026-12-27). Not built.** It replaces the read-kit proposal
-> from earlier the same day, and it would retire the wake kit (`wake_kit.rs`,
-> [`LOCATION-PUSH-PLAN.md`](./LOCATION-PUSH-PLAN.md)). It needs an amendment to
-> [`FORWARD-SECRECY.md`](./FORWARD-SECRECY.md), drafted at the end.
+> Status: **steps 1 to 3 are built on `feat/one-path` (2026-12-27); steps 4 and 5 are not.** The
+> wake kit (`wake_kit.rs`, [`LOCATION-PUSH-PLAN.md`](./LOCATION-PUSH-PLAN.md)) is untouched and
+> still what the push extension publishes with. See "Order of work" for what each step turned
+> out to be. The amendment to [`FORWARD-SECRECY.md`](./FORWARD-SECRECY.md) for step 2 is in
+> that document (§4.4); the one for steps 4 and 5 is still the draft at the end of this one.
 
 ## The idea
 
@@ -120,14 +121,33 @@ Each is meant to become a test.
 
 Each step ships alone and leaves the app working.
 
-1. Cross-process lock, and the six stores stop caching. No behaviour change.
-2. The core keeps friends' latest positions; receive becomes one function; JavaScript reads it.
-   This alone gives background receive on both platforms.
-3. Move the state directory into the group.
-4. The push extension runs the real drain. Delete the wake kit.
-5. The widget extension: join the group, run receive, draw.
+1. **Built.** Cross-process lock (`durable::StateLock`: a file lock on the state directory plus
+   a re-entrant in-process half, never held across an `await`), and the stores a second process
+   needs read their file under it before every use: the publish counter, the gate, the outbox
+   and the own-trail log, with the ratchet's critical section inside the same lock. No
+   behaviour change for one process. `tests/state_lock.rs` runs four processes against one
+   counter. Left alone on purpose: the recipients store and the namespace book, which only the
+   app writes and only at moments a person chose; they need the same treatment before a second
+   process **reads** them (step 4).
+2. **Built.** The core keeps each friend's newest position beside that friend's sessions
+   (`SessionManager::open_keeping`, `sessions/<peer>.pos`), and `receive_from_replica` is the
+   one place an envelope is opened. Every pull receives. JavaScript did not have to change how
+   it reads: its read is handed what it has not seen, including what another process opened.
+   Its own copy of friends' positions is still there as the map's launch cache; removing it is
+   a cleanup, not a dependency.
+3. **Built for iOS.** The state root moves into the group in one rename
+   (`WakeShared.resolveStateRoot`). Android needs no move: its widgets run in the app's process.
+4. **Not built.** The push extension runs the real drain; delete the wake kit. What it needs,
+   found while building 1 to 3: a node that seals as the app's identity while dialling as a
+   throwaway endpoint, over an in-memory replica (today `LocationNode` uses one key for both);
+   the docs author key and the delivery peers readable from the state directory (they live in
+   the replica store and in memory); and the recipients store reading under the lock. It must
+   be tried on a physical iPhone before the kit is deleted: a location push cannot be delivered
+   to a simulator's extension, and this is the path that keeps a parked phone on the map.
+5. **Not built.** The widget extension: join the group, pull (`friend_peek::pull_sealed`),
+   `receive_sealed`, draw.
 
-Steps 1 and 2 are worth doing even if the rest is dropped.
+Steps 1 and 2 are worth having even if the rest is dropped.
 
 ## Open questions
 
@@ -137,8 +157,9 @@ Steps 1 and 2 are worth doing even if the rest is dropped.
 - **How does the widget draw?** It will hold a position and has no map tiles. Unchanged from the
   earlier proposal: move the dot inside a picture the app drew, share the tile cache, or show
   the age only. With one group, sharing the tile cache is at least possible.
-- **Does the lock need to cover the outbox across a push?** An entry must not be sent twice by
-  two processes that both saw it queued. Likely a "taken by" mark inside the file.
+- **Does the lock need to cover the outbox across a push?** Settled without one: the outbox
+  commits only the fix it peeked, so two processes that both send the head produce a duplicate
+  envelope (harmless, the slot is last-write-wins) and never remove a fix nobody sent.
 
 ## Proposed amendment to FORWARD-SECRECY.md
 
