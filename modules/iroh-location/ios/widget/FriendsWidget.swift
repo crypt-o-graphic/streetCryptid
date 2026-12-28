@@ -791,9 +791,29 @@ struct FriendTileView: View {
   @Environment(\.widgetFamily) private var family
   let entry: Entry
 
+  /// The friend this tile is for. A chosen friend we hold no position for is still the one
+  /// shown, by name and with no place: the tile must never show someone else in their stead.
+  /// Only a choice that is no longer a friend at all falls back to whoever was heard from last.
+  static func shown(
+    _ chosen: String?, among friends: [Friend], roster: [String: WidgetRoster.Friend]
+  ) -> Friend? {
+    guard let chosen else { return friends.first }
+    if let located = friends.first(where: { $0.id == chosen }) { return located }
+    guard let known = roster[chosen] else { return friends.first }
+    return Friend(
+      id: chosen,
+      name: known.name.isEmpty ? String(chosen.prefix(6)) : known.name,
+      sigil: known.sigil ?? "",
+      color: (known.color ?? "").isEmpty ? Palette.fern : Color(hex: known.color ?? ""),
+      place: "Waiting for location",
+      sealed: .distantPast,
+      parked: false,
+      distanceM: nil)
+  }
+
   var body: some View {
     let friends = entry.scene.friends
-    let shown = entry.chosen.flatMap { id in friends.first { $0.id == id } } ?? friends.first
+    let shown = Self.shown(entry.chosen, among: friends, roster: WidgetRoster.load())
     Group {
       if let first = shown {
         switch family {
