@@ -92,6 +92,14 @@ if [[ -z "$http_status" ]]; then
   exit 1
 fi
 
+# The storefront attaches an upload to a build once and then answers 404 for it. "Re-run failed
+# jobs" registers the platform that already succeeded again, so on a later attempt that is the
+# listing already being there. On a first attempt it is a real failure.
+if [[ "$http_status" == "404" && "$status" == "success" && "${GITHUB_RUN_ATTEMPT:-1}" -gt 1 ]]; then
+  echo "The $platform build was already listed by an earlier attempt."
+  exit 0
+fi
+
 if [[ "$http_status" != "201" ]]; then
   echo "The builds storefront answered HTTP $http_status for the $platform build." >&2
   exit 1
