@@ -316,6 +316,11 @@ internal object NativeBackgroundRuntime {
     )
     if (report == null) return
     Log.i(TAG, "pulled ${report.entries} entries from ${tickets.size} peer(s) in $elapsed ms")
+    // The home screen widgets draw what the pull just opened (no dial of their own: this node is
+    // alive). Debounced there, and a no-op with no widget placed.
+    if (report.entries > 0u) {
+      com.unrealjune.irohlocation.widget.WidgetRefresher.refresh(context, "pull")
+    }
     // A mounted app draws friends from its own store; tell it there is something to read, so the
     // map is current the moment it is opened rather than one network round trip later.
     if (wired && report.entries > 0u) {

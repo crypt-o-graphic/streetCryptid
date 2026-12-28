@@ -63,6 +63,7 @@ import { isPairingFigureIndex } from '../core/pairing-figures';
 import { BUMP_SEARCH_DURATION_MS } from '../core/pairing-countdown';
 import { hasVerifiedProfile } from '../core/persona-reveal';
 import * as pool from '../core/pool';
+import { buildWidgetData } from './widget-data';
 import { mergeProfileIntoFriend } from '../core/profile';
 import type {
   ContactCard,
@@ -651,6 +652,11 @@ async function readBatteryForNative(): Promise<BatteryState> {
  * - The background service (started via {@link startBackground}) samples GPS foreground and
  *   background and feeds fixes through a {@link LocationEngine} into the same native drain.
  */
+const NO_EXPLORATION = {
+  exportCells: async () => [],
+  firstSeenSince: async () => [],
+};
+
 export class LocationSharingService {
   private mod: IrohLocationNativeModule | null = null;
   private keys: NodeKeys | null = null;
@@ -4103,16 +4109,7 @@ export class LocationSharingService {
         });
       }),
     ];
-    // Friends' names for the iOS widget, which runs without JavaScript and holds endpoint ids
-    // only. Names and sigils, never a position.
-    if (typeof mod.setWidgetRoster === 'function') {
-      const roster = Object.fromEntries(
-        pool
-          .friendList(this.state)
-          .map((f) => [f.endpointId, { name: f.handle, sigil: f.sigil, color: f.color }])
-      );
-      writes.push(mod.setWidgetRoster(JSON.stringify(roster)).catch(() => false));
-    }
+    writes.push(this.pushWidgetData());
     // Every friend's receiving key, for native session recovery (§4.6). The resync record is
     // sealed to it, the ratchet session does not carry it, and a headless wake has no pool to ask —
     // so without this the only driver of recovery left would have nothing to seal for.
@@ -5023,7 +5020,30 @@ export class LocationSharingService {
   /**
    * The app left the screen. Stop the work that cannot accomplish anything out here.
    */
+  /**
+   * Hand the home screen widgets what they cannot work out without JavaScript: friends' names
+   * and sigils, the tile server, and our own explored hexes (`widget-data.ts`). Never a
+   * position. Sent when the friend list changes and when the app leaves the screen, which is
+   * when a widget is next looked at.
+   */
+  private async pushWidgetData(): Promise<void> {
+    const mod = this.mod;
+    if (typeof mod?.setWidgetRoster !== 'function' || !this.poolRestored) return;
+    try {
+      const json = await buildWidgetData(
+        pool.friendList(this.state),
+        // An injected sink (tests) records visits and holds nothing to read.
+        this.explorationSink ? NO_EXPLORATION : sharedExplorationStore(),
+        process.env.EXPO_PUBLIC_TILE_URL
+      );
+      await mod.setWidgetRoster(json);
+    } catch {
+      // A widget showing last hour's names is not worth a failed sync.
+    }
+  }
+
   private onEnterBackground(): void {
+    void this.pushWidgetData();
     // Stop the pairing loop. It is the single largest consumer of a backgrounded phone's
     // CPU and it cannot accomplish anything out here — a pair needs two present humans,
     // and every sampled poll returned zero sessions and zero BLE peers.

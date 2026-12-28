@@ -236,7 +236,9 @@ function withExtensionTarget(config, spec) {
         INFOPLIST_FILE: q(`${TARGET}/Info.plist`),
         CODE_SIGN_ENTITLEMENTS: q(`${TARGET}/${TARGET}.entitlements`),
         CODE_SIGN_STYLE: 'Automatic',
-        IPHONEOS_DEPLOYMENT_TARGET: appSettings?.IPHONEOS_DEPLOYMENT_TARGET ?? '16.4',
+        // An extension may need a newer iOS than the app; on an older one it is not offered.
+        IPHONEOS_DEPLOYMENT_TARGET:
+          spec.deploymentTarget ?? appSettings?.IPHONEOS_DEPLOYMENT_TARGET ?? '16.4',
         TARGETED_DEVICE_FAMILY: q('1,2'),
         SWIFT_VERSION: '5.0',
         MARKETING_VERSION: appSettings?.MARKETING_VERSION ?? q(mod.version ?? '1.0'),

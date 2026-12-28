@@ -284,12 +284,23 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
     stores per wake and never keep one across wakes: iOS reuses the process, and only the app
     writes the recipients, the carriers and the relay settings.
-  - **A widget receives the same way** (`widget_receive.rs`, `ios/widget/FriendsWidget.swift`):
-    the sessions in the group, a pull into memory, `receive_into`. The target is off unless
-    `SC_WIDGET_EXTENSION=1` at prebuild, because its design is not built. It must never write a
-    friend's position anywhere, monitor a region for anyone, or send a coordinate to a
-    geocoder: one position per friend, in the session store, is all there is. The names it
-    shows come from `WidgetRoster` (names and sigils only), which only the app writes.
+  - **A widget receives the same way, and the core draws it** (`widget_receive.rs`,
+    `widget_scene.rs`, `widget_map.rs`; `ios/widget/FriendsWidget.swift`, Android's
+    `widget/`): the sessions in the group, a pull into memory, `receive_into`, then place
+    names and maps returned as pixels, so both platforms show the same thing. The iOS target
+    is off unless `SC_WIDGET_EXTENSION=1` at prebuild, until it has run on a phone. It must
+    never write a friend's position anywhere, monitor a region for anyone, or send a
+    coordinate to a geocoder: one position per friend, in the session store, is all there is.
+    Place names come out of map tiles, tiles are fetched as whole z10 bundles like the app's,
+    and the tile cache drops every bundle the current positions do not need (`keep_only`), or
+    it would say where friends have been. The friends map's stops are worked out from the
+    positions in hand on each refresh and never stored. What the app hands over
+    (`setWidgetRoster`, `widget-data.ts`) is names, sigils, the tile address and our own
+    explored hexes. `just widget-shot` draws the maps to PNG without a phone. On Android the
+    widget shares the app's process: with a node alive it must ask the node
+    (`LocationNode::widget_scene`), because the node holds the session store and a second
+    open is refused; only with none does it call the free `widgetScene`, which pulls before
+    it opens the sessions so a starting node is not locked out for a dial.
   - **The wake kit is the fallback until the drain has run on a physical iPhone**, and is
     then deleted. A kit is 12 tickets (reserved `seq` + one ratchet wrap per friend, already
     stepped past), valid 24 h. Only the app writes `kit.bin`, only the extension writes

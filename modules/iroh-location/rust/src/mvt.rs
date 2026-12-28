@@ -1069,6 +1069,110 @@ fn bundle_tiles(anchor_z: u32, anchor_x: u32, anchor_y: u32, tile_z: u32) -> Vec
     out
 }
 
+/// What a widget's map is drawn from: streets, water, parks and place labels, in absolute
+/// world coordinates (normalized Web Mercator). See `widget_map.rs`.
+#[derive(Default)]
+pub(crate) struct WidgetTiles {
+    /// `(road class 0..4, points)`.
+    pub streets: Vec<(u8, Vec<[f64; 2]>)>,
+    pub water: Vec<Vec<Vec<[f64; 2]>>>,
+    pub parks: Vec<Vec<Vec<[f64; 2]>>>,
+    /// `(name, kind, position)`.
+    pub places: Vec<(String, String, [f64; 2])>,
+}
+
+/// The anchor and tile zoom an SCB1 bundle says it holds.
+pub(crate) fn bundle_header(bundle: &[u8]) -> Option<(u32, u32, u32, u32)> {
+    if bundle.len() < SCB1_HEADER || bundle[0..4] != SCB1_MAGIC {
+        return None;
+    }
+    Some((
+        bundle[5] as u32,
+        be_u32(bundle, 8),
+        be_u32(bundle, 12),
+        bundle[6] as u32,
+    ))
+}
+
+/// Decode the member tiles of an SCB1 bundle that `want(x, y)` asks for, and nothing else: a
+/// widget draws a kilometre or two out of a bundle forty kilometres wide, in a process with
+/// little memory.
+pub(crate) fn widget_tiles(
+    bundle: &[u8],
+    want: &dyn Fn(u32, u32) -> bool,
+    into: &mut WidgetTiles,
+) -> Result<(), String> {
+    let (anchor_z, anchor_x, anchor_y, tile_z) =
+        bundle_header(bundle).ok_or_else(|| "bad SCB1 header".to_owned())?;
+    if tile_z < anchor_z || tile_z - anchor_z > 6 {
+        return Err("bundle zooms out of range".into());
+    }
+    let entry_count = be_u32(bundle, 16) as usize;
+    let tiles = bundle_tiles(anchor_z, anchor_x, anchor_y, tile_z);
+    if entry_count != tiles.len() {
+        return Err("bundle entry count mismatch".into());
+    }
+    let mut off = SCB1_HEADER;
+    for (z, x, y) in tiles {
+        if off + 4 > bundle.len() {
+            return Err("bundle truncated".into());
+        }
+        let len = be_u32(bundle, off);
+        off += 4;
+        if len == EMPTY_TILE {
+            continue;
+        }
+        let len = len as usize;
+        if off + len > bundle.len() {
+            return Err("bundle entry exceeds length".into());
+        }
+        if want(x, y) {
+            // Deltas from the tile's own corner keep f32 precision; widened on the way out.
+            let (ox, oy, _) = tile_min(z, x, y);
+            let mut geo = Geometry::default();
+            if let Some(raw) = inflate_tile(&bundle[off..off + len]) {
+                decode_tile_into(&raw, z, x, y, (ox, oy), &mut geo);
+            }
+            let wide = |points: &[[f32; 2]]| -> Vec<[f64; 2]> {
+                points
+                    .iter()
+                    .map(|p| [ox + f64::from(p[0]), oy + f64::from(p[1])])
+                    .collect()
+            };
+            for street in &geo.streets {
+                into.streets.push((street.road_class, wide(&street.points)));
+            }
+            for river in &geo.rivers {
+                into.water.push(vec![wide(&river.points)]);
+            }
+            for area in &geo.water {
+                into.water
+                    .push(area.rings.iter().map(|r| wide(r)).collect());
+            }
+            for area in &geo.parks {
+                into.parks
+                    .push(area.rings.iter().map(|r| wide(r)).collect());
+            }
+            for place in &geo.places {
+                let text = |i: i32| {
+                    usize::try_from(i)
+                        .ok()
+                        .and_then(|i| geo.strings.list.get(i))
+                        .cloned()
+                        .unwrap_or_default()
+                };
+                let name = text(place.name);
+                if !name.is_empty() {
+                    let at = [ox + f64::from(place.pos[0]), oy + f64::from(place.pos[1])];
+                    into.places.push((name, text(place.kind), at));
+                }
+            }
+        }
+        off += len;
+    }
+    Ok(())
+}
+
 /// Parse an SCB1 bundle and decode every member tile into one Geometry, with all
 /// coordinates relative to the anchor tile's world origin.
 fn decode_bundle_geometry(bundle: &[u8]) -> Result<Geometry, String> {

@@ -376,6 +376,12 @@ profile-mvt:
 heap-profile *args:
     bash scripts/profile/android-heap.sh {{args}}
 
+# Draw the widgets' maps to PNG files with real tiles, without a phone: the pictures the iOS and
+# Android widgets get from the core. Reads EXPO_PUBLIC_TILE_URL from .env.local.
+#   just widget-shot "--out /tmp/shots --own 47.6245,-122.3175 --friend 47.63,-122.315 --friend 35.0116,135.7681"
+widget-shot *args:
+    cargo run -q -p iroh-location --features cli --bin widget-shot -- {{args}}
+
 # Compile the Rust crate against the pinned iroh/gossip/docs deps (no bindings generated).
 build-rust:
     cd modules/iroh-location/rust && cargo build

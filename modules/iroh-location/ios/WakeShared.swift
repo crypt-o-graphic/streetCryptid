@@ -324,23 +324,35 @@ enum WidgetRoster {
     let color: String?
   }
 
-  private static var file: URL? {
+  /// What the app hands its widgets: who the friends are by name, where the map tiles come
+  /// from, and the hexes we have walked. Nothing in it says where a friend is.
+  private struct Contents: Codable {
+    let friends: [String: Friend]
+  }
+
+  /// The file, which the Rust core reads too (`widget_scene.rs`).
+  static var file: URL? {
     WakeShared.container?.appendingPathComponent("widget-roster.json")
   }
 
-  /// Replace the roster with `json`: an object of endpoint id to `{name, sigil, color}`.
-  /// Returns whether it was written. Refused when it is not that shape.
+  /// Where the core keeps the map tiles a widget is drawing from.
+  static var tileCache: URL? {
+    WakeShared.container?.appendingPathComponent("Library/Caches/widget-tiles", isDirectory: true)
+  }
+
+  /// Replace the file with `json`: `{tileUrl, friends: {endpoint id: {name, sigil, color}},
+  /// explored, week}`. Returns whether it was written. Refused when it has no `friends`.
   static func save(json: String) -> Bool {
     guard let file, let data = json.data(using: .utf8),
-      (try? JSONDecoder().decode([String: Friend].self, from: data)) != nil
+      (try? JSONDecoder().decode(Contents.self, from: data)) != nil
     else { return false }
     return (try? data.write(to: file, options: .atomic)) != nil
   }
 
   static func load() -> [String: Friend] {
     guard let file, let data = try? Data(contentsOf: file),
-      let roster = try? JSONDecoder().decode([String: Friend].self, from: data)
+      let contents = try? JSONDecoder().decode(Contents.self, from: data)
     else { return [:] }
-    return roster
+    return contents.friends
   }
 }

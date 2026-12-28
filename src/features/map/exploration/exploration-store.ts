@@ -45,6 +45,8 @@ export interface ExplorationDb {
   touchCell(cell: CellIndex, ts: number): Promise<void>;
   getKv(key: string): Promise<string | null>;
   setKv(key: string, value: string): Promise<void>;
+  /** When each cell first explored at or after `sinceTs` was explored. */
+  firstSeenSince(sinceTs: number): Promise<number[]>;
 }
 
 export interface ExplorationStore {
@@ -71,6 +73,11 @@ export interface ExplorationStore {
    * the DB; nothing but the cell index leaves the store.
    */
   exportCells(): Promise<CellIndex[]>;
+  /**
+   * When each cell first explored at or after `sinceTs` was explored: what "new this week" is
+   * counted from. Cells from a backup have no date and are never in it.
+   */
+  firstSeenSince(sinceTs: number): Promise<number[]>;
   /**
    * Fold cells from a backup in. Idempotent (already-known cells are counted as
    * skipped, never re-dated), and cells the grid does not recognise at the
@@ -206,6 +213,10 @@ class DbExplorationStore implements ExplorationStore {
     return [...(await this.known())].sort();
   }
 
+  async firstSeenSince(sinceTs: number): Promise<number[]> {
+    return (await this.db()).firstSeenSince(sinceTs).catch(() => []);
+  }
+
   async importCells(cells: Iterable<CellIndex>): Promise<ExplorationImportResult> {
     const known = await this.known();
     const db = await this.db();
@@ -282,6 +293,9 @@ export class InMemoryExplorationDb implements ExplorationDb {
   async setKv(key: string, value: string): Promise<void> {
     this.kv.set(key, value);
   }
+  async firstSeenSince(sinceTs: number): Promise<number[]> {
+    return [...this.cells.values()].map((row) => row.firstTs).filter((ts) => ts >= sinceTs);
+  }
 }
 
 // ─── expo-sqlite ExplorationDb ────────────────────────────────────────────────
@@ -354,5 +368,13 @@ class SqliteExplorationDb implements ExplorationDb {
       key,
       value
     );
+  }
+
+  async firstSeenSince(sinceTs: number): Promise<number[]> {
+    const rows = await this.db.getAllAsync<{ first_ts: number }>(
+      'SELECT first_ts FROM explored WHERE first_ts >= ?',
+      sinceTs
+    );
+    return rows.map((r) => r.first_ts);
   }
 }

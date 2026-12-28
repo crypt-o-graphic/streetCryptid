@@ -1,0 +1,589 @@
+//! Everything a widget shows, from one call: friends' newest positions (the shared receive,
+//! `widget_receive.rs`), where each of them is by name, and the maps, drawn (`widget_map.rs`).
+//!
+//! The same call serves the iOS widget extension and the Android widget, so the two show the
+//! same thing. The platform draws text and markers over the pictures and nothing else.
+//!
+//! What it reads besides the sessions is one small file the app writes (`data_path`): the
+//! friends' names and sigils, the tile server's address, and the hexes we have walked. It
+//! holds nothing about where a friend is. What this call writes is the tile cache, which is
+//! emptied of everything the positions in hand do not need.
+
+use std::collections::{HashMap, HashSet};
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::widget_map::{self, Frame, Style, TileCache};
+use crate::widget_receive::{self, FriendPosition, WidgetRead};
+use crate::LocationNode;
+
+/// How long one tile bundle may take. A refresh that cannot get its tiles draws the dots
+/// without streets, and the next one tries again.
+const BUNDLE_WAIT: Duration = Duration::from_secs(8);
+/// The ground widget's width, in metres.
+const GROUND_M: f64 = 1_050.0;
+/// One friend's map, in metres.
+const FRIEND_M: f64 = 950.0;
+
+/// One picture a widget wants.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WidgetAsk {
+    /// `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+    /// friends map: one picture per stop).
+    pub kind: String,
+    /// For `friend`: whose map. `None` is the friend heard from most recently.
+    pub friend: Option<String>,
+    /// The picture's size in pixels.
+    pub width: u32,
+    pub height: u32,
+    /// Pixels per point.
+    pub scale: f32,
+    pub dark: bool,
+    /// For `stops`: at most this many pictures.
+    pub max_stops: u32,
+}
+
+/// A marker to draw over a map, in the picture's pixels.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WidgetPin {
+    pub endpoint: String,
+    pub x: f32,
+    pub y: f32,
+}
+
+/// One drawn map.
+#[derive(Debug, Clone, uniffi::Record)]
+pub struct WidgetMap {
+    /// Which ask this answers (its index).
+    pub ask: u32,
+    /// The name of the place the map shows.
+    pub place: Option<String>,
+    pub width: u32,
+    pub height: u32,
+    /// `width * height * 4` bytes, opaque RGBA, rows top to bottom.
+    pub rgba: Vec<u8>,
+    pub pins: Vec<WidgetPin>,
+    /// Where we are, if we are in the picture: `[x, y]`.
+    pub you: Option<Vec<f32>>,
+    /// Of the hexes in the picture, the share we have walked, 0 to 100.
+    pub explored_pct: u32,
+    /// Whether streets were drawn (the tiles were there).
+    pub streets: bool,
+}
+
+/// A friend as a widget shows them.
+#[derive(Debug, Clone, PartialEq, uniffi::Record)]
+pub struct WidgetFriend {
+    pub endpoint: String,
+    pub name: String,
+    /// The friend's cryptid, as lines of text.
+    pub sigil: String,
+    pub color: String,
+    /// The name of the place they are in, when the tiles could say.
+    pub place: Option<String>,
+    pub position: FriendPosition,
+    /// How far from us, when we know where we are.
+    pub distance_m: Option<f64>,
+}
+
+#[derive(Debug, Clone, Default, uniffi::Record)]
+pub struct WidgetScene {
+    pub read: WidgetRead,
+    /// Newest first.
+    pub friends: Vec<WidgetFriend>,
+    /// The name of the place we are in.
+    pub own_place: Option<String>,
+    pub maps: Vec<WidgetMap>,
+    /// New hexes per day this week, Monday first, as the app last counted them.
+    pub week: Vec<u32>,
+    pub total_ms: u64,
+}
+
+#[derive(Default, serde::Deserialize)]
+#[serde(default, rename_all = "camelCase")]
+struct WidgetData {
+    tile_url: String,
+    friends: HashMap<String, WidgetPerson>,
+    explored: Vec<String>,
+    week: Vec<u32>,
+}
+
+#[derive(Default, Clone, serde::Deserialize)]
+#[serde(default)]
+struct WidgetPerson {
+    name: String,
+    sigil: String,
+    color: String,
+}
+
+fn read_data(path: &str) -> WidgetData {
+    std::fs::read(path)
+        .ok()
+        .and_then(|bytes| {
+            // The first version of this file was the friends alone.
+            serde_json::from_slice::<WidgetData>(&bytes)
+                .ok()
+                .filter(|data| !data.friends.is_empty() || !data.tile_url.is_empty())
+                .or_else(|| {
+                    serde_json::from_slice(&bytes)
+                        .ok()
+                        .map(|friends| WidgetData {
+                            friends,
+                            ..WidgetData::default()
+                        })
+                })
+        })
+        .unwrap_or_default()
+}
+
+/// Our own last position, from the gate the drain keeps.
+fn own_position(state_dir: &Path) -> Option<(f64, f64)> {
+    if !state_dir.join("gate").is_dir() {
+        return None;
+    }
+    let gate = crate::gate::GateStore::open(state_dir).ok()?;
+    gate.get().last_known_fix.map(|fix| (fix.lat, fix.lon))
+}
+
+/// Receive, name and draw, for a process with no node. See the module docs; where a node is
+/// running in this process, ask it instead ([`crate::LocationNode::widget_scene`]).
+#[uniffi::export(async_runtime = "tokio")]
+#[allow(clippy::too_many_arguments)]
+pub async fn widget_scene(
+    state_root: String,
+    identity_seed: Vec<u8>,
+    data_path: String,
+    cache_dir: String,
+    pull: bool,
+    budget_ms: u64,
+    asks: Vec<WidgetAsk>,
+) -> WidgetScene {
+    let work = async move {
+        let Ok(seed) = <[u8; 32]>::try_from(identity_seed.as_slice()) else {
+            return WidgetScene::default();
+        };
+        let scope = crate::encode_hex(iroh::SecretKey::from_bytes(&seed).public().as_bytes());
+        let state_dir = Path::new(&state_root).join(scope);
+        let read =
+            widget_receive::receive_in(&state_dir, &seed, pull, Duration::from_millis(budget_ms))
+                .await;
+        let data = read_data(&data_path);
+        scene_from(
+            read,
+            own_position(&state_dir),
+            &data,
+            Path::new(&cache_dir),
+            &asks,
+        )
+        .await
+    };
+    match crate::wake_publish::OwnRuntime::new() {
+        Ok(runtime) => runtime.run_any(work, |_| WidgetScene::default()).await,
+        Err(_) => work.await,
+    }
+}
+
+/// The same scene from a node that is running, for a widget drawn in the app's own process
+/// (Android, where the foreground service keeps the node alive): the node holds the session
+/// store, so nothing else in the process may open it, and it already pulls and receives. This
+/// reads what its sessions hold and dials nobody.
+#[uniffi::export(async_runtime = "tokio")]
+impl LocationNode {
+    pub async fn widget_scene(
+        &self,
+        data_path: String,
+        cache_dir: String,
+        asks: Vec<WidgetAsk>,
+    ) -> Result<WidgetScene, crate::LocationError> {
+        let manager = self.session_manager().await?;
+        let read = WidgetRead {
+            outcome: "node".to_owned(),
+            friends: widget_receive::positions_of(&manager),
+            ..WidgetRead::default()
+        };
+        let data = read_data(&data_path);
+        let own = own_position(&self.state_dir);
+        Ok(scene_from(read, own, &data, Path::new(&cache_dir), &asks).await)
+    }
+}
+
+async fn scene_from(
+    read: WidgetRead,
+    own: Option<(f64, f64)>,
+    data: &WidgetData,
+    cache_dir: &Path,
+    asks: &[WidgetAsk],
+) -> WidgetScene {
+    let started = Instant::now();
+    let span = tracing::info_span!(
+        "widget.scene",
+        widget.asks = asks.len(),
+        widget.friends = read.friends.len(),
+        widget.maps = tracing::field::Empty,
+        widget.streets = tracing::field::Empty,
+        widget.bundles_dropped = tracing::field::Empty,
+        widget.total_ms = tracing::field::Empty,
+    );
+    let mut positions = read.friends.clone();
+    positions.sort_by_key(|friend| std::cmp::Reverse(friend.sealed_ms));
+    let explored = widget_map::explored_cells(&data.explored);
+    let mut cache = TileCache::new(cache_dir, &data.tile_url);
+    let mut places: HashMap<String, String> = HashMap::new();
+    let mut own_place = None;
+    let mut maps = Vec::new();
+
+    for (index, ask) in asks.iter().enumerate() {
+        let style = Style {
+            dark: ask.dark,
+            scale: ask.scale.max(1.0),
+            fog: ask.kind == "ground",
+        };
+        let (width, height) = (ask.width.clamp(16, 2048), ask.height.clamp(16, 2048));
+        let aspect = f64::from(width) / f64::from(height);
+        // Each frame: where it looks, and who is asked to be in it (`None`: whoever is).
+        let mut frames: Vec<(Frame, Option<Vec<usize>>)> = Vec::new();
+        match ask.kind.as_str() {
+            "ground" => {
+                if let Some((lat, lon)) = own {
+                    frames.push((
+                        Frame {
+                            lat,
+                            lon,
+                            meters: GROUND_M,
+                            width,
+                            height,
+                        },
+                        None,
+                    ));
+                }
+            }
+            "friend" => {
+                let chosen = ask
+                    .friend
+                    .as_ref()
+                    .and_then(|id| positions.iter().position(|f| &f.endpoint == id))
+                    .or((!positions.is_empty() && ask.friend.is_none()).then_some(0));
+                if let Some(i) = chosen {
+                    let (lat, lon) = (positions[i].lat, positions[i].lon);
+                    frames.push((
+                        Frame {
+                            lat,
+                            lon,
+                            meters: FRIEND_M * aspect.max(1.0),
+                            width,
+                            height,
+                        },
+                        Some(vec![i]),
+                    ));
+                }
+            }
+            _ => {
+                let at: Vec<(f64, f64)> = positions.iter().map(|f| (f.lat, f.lon)).collect();
+                for stop in widget_map::stops(&at, aspect)
+                    .into_iter()
+                    .take(ask.max_stops.max(1) as usize)
+                {
+                    frames.push((
+                        Frame {
+                            lat: stop.lat,
+                            lon: stop.lon,
+                            meters: stop.meters,
+                            width,
+                            height,
+                        },
+                        Some(stop.members),
+                    ));
+                }
+            }
+        }
+        for (frame, members) in frames {
+            let tiles = cache.tiles_for(&frame, BUNDLE_WAIT).await;
+            let drawn = widget_map::draw(&frame, &tiles, &explored, &style);
+            let within = |p: [f32; 2]| {
+                p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= width as f32 && p[1] <= height as f32
+            };
+            let mut pins = Vec::new();
+            for (i, friend) in positions.iter().enumerate() {
+                let p = frame.px_of(friend.lat, friend.lon);
+                let asked = members.as_ref().is_none_or(|m| m.contains(&i));
+                if asked && within(p) {
+                    pins.push(WidgetPin {
+                        endpoint: friend.endpoint.clone(),
+                        x: p[0],
+                        y: p[1],
+                    });
+                    if !places.contains_key(&friend.endpoint) {
+                        if let Some(name) = widget_map::place_name(&tiles, friend.lat, friend.lon) {
+                            places.insert(friend.endpoint.clone(), name);
+                        }
+                    }
+                }
+            }
+            let you = own
+                .map(|(lat, lon)| frame.px_of(lat, lon))
+                .filter(|p| within(*p));
+            if ask.kind == "ground" && own_place.is_none() {
+                own_place = widget_map::place_name(&tiles, frame.lat, frame.lon);
+            }
+            maps.push(WidgetMap {
+                ask: index as u32,
+                place: widget_map::place_name(&tiles, frame.lat, frame.lon),
+                width,
+                height,
+                rgba: drawn.canvas.rgba,
+                pins,
+                you: you.map(|p| vec![p[0], p[1]]),
+                explored_pct: (drawn.hexes_lit * 100)
+                    .checked_div(drawn.hexes)
+                    .unwrap_or(0),
+                streets: !tiles.streets.is_empty(),
+            });
+        }
+    }
+
+    // A friend no map asked about still gets a place name, for the widgets that are lists.
+    for friend in &positions {
+        if places.contains_key(&friend.endpoint) {
+            continue;
+        }
+        let frame = Frame {
+            lat: friend.lat,
+            lon: friend.lon,
+            meters: widget_map::MIN_FRAME_M,
+            width: 64,
+            height: 64,
+        };
+        let tiles = cache.tiles_for(&frame, BUNDLE_WAIT).await;
+        if let Some(name) = widget_map::place_name(&tiles, friend.lat, friend.lon) {
+            places.insert(friend.endpoint.clone(), name);
+        }
+    }
+    if let (None, Some((lat, lon))) = (&own_place, own) {
+        let frame = Frame {
+            lat,
+            lon,
+            meters: widget_map::MIN_FRAME_M,
+            width: 64,
+            height: 64,
+        };
+        own_place = widget_map::place_name(&cache.tiles_for(&frame, BUNDLE_WAIT).await, lat, lon);
+    }
+    // Whatever these positions did not need says where someone used to be.
+    let dropped = cache.keep_only();
+
+    let known: HashSet<&String> = data.friends.keys().collect();
+    let friends = positions
+        .into_iter()
+        // Someone the app has removed is not shown, whatever the sessions still hold.
+        .filter(|friend| known.is_empty() || known.contains(&friend.endpoint))
+        .map(|position| {
+            let person = data
+                .friends
+                .get(&position.endpoint)
+                .cloned()
+                .unwrap_or_default();
+            WidgetFriend {
+                endpoint: position.endpoint.clone(),
+                name: person.name,
+                sigil: person.sigil,
+                color: person.color,
+                place: places.get(&position.endpoint).cloned(),
+                distance_m: own
+                    .map(|own| widget_map::distance_m(own, (position.lat, position.lon))),
+                position,
+            }
+        })
+        .collect();
+    let total_ms = started.elapsed().as_millis() as u64;
+    span.record("widget.maps", maps.len());
+    span.record(
+        "widget.streets",
+        maps.iter().filter(|map| map.streets).count(),
+    );
+    span.record("widget.bundles_dropped", dropped);
+    span.record("widget.total_ms", total_ms);
+    WidgetScene {
+        read,
+        friends,
+        own_place,
+        maps,
+        week: data.week.clone(),
+        total_ms,
+    }
+}
+
+/// For the developer tool and the tests: draw from positions given, with no sessions.
+#[doc(hidden)]
+pub async fn scene_for(
+    friends: Vec<FriendPosition>,
+    own: Option<(f64, f64)>,
+    data_json: &str,
+    cache_dir: &Path,
+    asks: &[WidgetAsk],
+) -> WidgetScene {
+    let data = serde_json::from_str(data_json).unwrap_or_default();
+    let read = WidgetRead {
+        outcome: "read".to_owned(),
+        friends,
+        ..WidgetRead::default()
+    };
+    scene_from(read, own, &data, cache_dir, asks).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn friend(endpoint: &str, lat: f64, lon: f64, sealed_ms: u64) -> FriendPosition {
+        FriendPosition {
+            endpoint: endpoint.to_owned(),
+            lat,
+            lon,
+            accuracy_m: 10.0,
+            ts: sealed_ms,
+            sealed_ms,
+            state: None,
+            limits: None,
+            received_ms: sealed_ms,
+        }
+    }
+
+    fn ask(kind: &str, friend: Option<&str>) -> WidgetAsk {
+        WidgetAsk {
+            kind: kind.to_owned(),
+            friend: friend.map(str::to_owned),
+            width: 200,
+            height: 120,
+            scale: 2.0,
+            dark: false,
+            max_stops: 4,
+        }
+    }
+
+    fn cache() -> std::path::PathBuf {
+        std::env::temp_dir().join(format!("sc-widget-scene-{}", rand::random::<u64>()))
+    }
+
+    const SEATTLE: (f64, f64) = (47.6245, -122.3175);
+
+    #[tokio::test]
+    async fn a_friend_far_from_everyone_is_a_stop_of_their_own() {
+        let friends = vec![
+            friend("near-a", 47.6300, -122.3150, 30),
+            friend("near-b", 47.6262, -122.3210, 20),
+            friend("kyoto", 35.0116, 135.7681, 10),
+        ];
+        let scene = scene_for(
+            friends,
+            Some(SEATTLE),
+            "{}",
+            &cache(),
+            &[ask("stops", None)],
+        )
+        .await;
+        assert_eq!(scene.maps.len(), 2);
+        let mut ids: Vec<&str> = scene.maps[0]
+            .pins
+            .iter()
+            .map(|p| p.endpoint.as_str())
+            .collect();
+        ids.sort_unstable();
+        assert_eq!(ids, ["near-a", "near-b"]);
+        // We are near the first group, so we are drawn on it; nobody is drawn twice.
+        assert!(scene.maps[0].you.is_some());
+        assert_eq!(scene.maps[1].pins.len(), 1);
+        assert_eq!(scene.maps[1].pins[0].endpoint, "kyoto");
+        assert!(scene.maps[1].you.is_none());
+        for map in &scene.maps {
+            assert_eq!(map.rgba.len(), 200 * 120 * 4);
+            for pin in &map.pins {
+                assert!((0.0..=200.0).contains(&pin.x) && (0.0..=120.0).contains(&pin.y));
+            }
+        }
+        assert!(scene.friends[2].distance_m.unwrap() > 7_000_000.0);
+    }
+
+    #[tokio::test]
+    async fn the_ground_is_ours_and_shows_friends_who_are_on_it() {
+        let friends = vec![
+            friend("here", 47.6250, -122.3170, 20),
+            friend("kyoto", 35.0116, 135.7681, 10),
+        ];
+        let here = h3o::LatLng::new(SEATTLE.0, SEATTLE.1)
+            .unwrap()
+            .to_cell(h3o::Resolution::Nine);
+        let data = format!(r#"{{"explored":["{here}"],"week":[0,2,0,0,0,0,0]}}"#);
+        let scene = scene_for(
+            friends,
+            Some(SEATTLE),
+            &data,
+            &cache(),
+            &[ask("ground", None)],
+        )
+        .await;
+        let map = &scene.maps[0];
+        assert_eq!(map.you.as_deref(), Some(&[100.0, 60.0][..]));
+        assert_eq!(map.pins.len(), 1);
+        assert_eq!(map.pins[0].endpoint, "here");
+        assert!(
+            map.explored_pct > 0 && map.explored_pct < 100,
+            "{}",
+            map.explored_pct
+        );
+        assert_eq!(scene.week, [0, 2, 0, 0, 0, 0, 0]);
+        // With no position of our own there is no ground to draw.
+        let scene = scene_for(vec![], None, "{}", &cache(), &[ask("ground", None)]).await;
+        assert!(scene.maps.is_empty());
+    }
+
+    #[tokio::test]
+    async fn one_friend_is_the_one_asked_for_or_the_newest() {
+        let friends = vec![
+            friend("old", 35.0, 135.7, 10),
+            friend("new", 47.63, -122.31, 20),
+        ];
+        let asks = [
+            ask("friend", None),
+            ask("friend", Some("old")),
+            ask("friend", Some("gone")),
+        ];
+        let scene = scene_for(friends, None, "{}", &cache(), &asks).await;
+        assert_eq!(scene.maps.len(), 2);
+        assert_eq!(
+            (scene.maps[0].ask, scene.maps[0].pins[0].endpoint.as_str()),
+            (0, "new")
+        );
+        assert_eq!(
+            (scene.maps[1].ask, scene.maps[1].pins[0].endpoint.as_str()),
+            (1, "old")
+        );
+        // Centred on them.
+        assert_eq!(
+            (scene.maps[1].pins[0].x, scene.maps[1].pins[0].y),
+            (100.0, 60.0)
+        );
+    }
+
+    #[tokio::test]
+    async fn a_removed_friend_is_not_shown_and_names_come_from_the_app() {
+        let friends = vec![
+            friend("kept", 47.63, -122.31, 20),
+            friend("removed", 47.62, -122.32, 10),
+        ];
+        let data = r##"{"friends":{"kept":{"name":"@moth","sigil":"/\\","color":"#4CFFAB"}}}"##;
+        let scene = scene_for(friends.clone(), None, data, &cache(), &[]).await;
+        assert_eq!(scene.friends.len(), 1);
+        assert_eq!(scene.friends[0].name, "@moth");
+        assert_eq!(scene.friends[0].color, "#4CFFAB");
+        // The file's first shape, the friends alone, still reads.
+        let dir = cache();
+        std::fs::create_dir_all(&dir).unwrap();
+        let path = dir.join("roster.json");
+        std::fs::write(&path, r#"{"kept":{"name":"@moth"}}"#).unwrap();
+        assert_eq!(
+            read_data(path.to_str().unwrap()).friends["kept"].name,
+            "@moth"
+        );
+        assert!(read_data("/nonexistent").friends.is_empty());
+    }
+}

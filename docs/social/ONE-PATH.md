@@ -155,29 +155,53 @@ Each step ships alone and leaves the app working.
    the fallback (`not_ready`) until `wake.push{wake.path=drain}` has been seen from a
    physical iPhone. Then: delete `wake_kit.rs`, `WakeKitMinter`, the kit half of
    `wake_publish.rs` and the fallback in `LocationPushService.swift`.
-5. **The data path is built; the widget's design is not.** `widget_receive.rs` is the receive
-   for a process with no node: open the sessions in the group, pull
+5. **Built, on both platforms; untested on a physical phone.** `widget_receive.rs` is the
+   receive for a process with no node: open the sessions in the group, pull
    (`friend_peek::pull_sealed`), open with `receive_into` (the node's receive, now a function),
    return each friend's newest position. `tests/widget_receive.rs` runs it as a second process
-   beside a live node. The target (`plugins/withFriendsWidgetExtension.js`,
-   `ios/widget/FriendsWidget.swift`) is the push extension's target with another extension
-   point, in the same group, and is **off unless `SC_WIDGET_EXTENSION=1` at prebuild**: it
-   draws names and ages only. The names come from a roster the app writes into the group
-   (`setWidgetRoster`: names and sigils, never a position). What the design needs and this
-   process cannot read yet is the app's map tiles: the map, and the place names, which the app
-   reads out of the tiles and not from a geocoder (sending friends' coordinates to one is not
-   on the table).
+   beside a live node. `widget_scene.rs` is what a widget calls: that receive, then the place
+   name of each friend and the maps, drawn (`widget_map.rs`) and returned as pixels, so the
+   iOS extension and the Android widget show the same thing and only lay it out
+   (`ios/widget/FriendsWidget.swift`, `android/.../widget/`). The iOS target
+   (`plugins/withFriendsWidgetExtension.js`) is the push extension's target with another
+   extension point, in the same group, and is **off unless `SC_WIDGET_EXTENSION=1` at
+   prebuild**, until it has run on a phone. How it draws:
+   - **Tiles come the way the app's do**: one whole z10-anchored bundle per request
+     (`/bundle/v1`), never a fine tile coordinate, at z13 for a frame under 6 km and z12 above.
+     The cache (`Library/Caches/widget-tiles` in the group) is emptied after every refresh of
+     every bundle the positions in hand did not need, so it is not a record of where anyone
+     has been. It does not read the app's own tile cache yet: that is an expo-sqlite database
+     of single tiles in the app's container, and moving a SQLite file a background-resident
+     app holds open into the shared container invites the `0xDEAD10CC` kill.
+   - **Place names come out of those tiles** (`place_name`, the rule in `map/core/readout.ts`),
+     never from a geocoder.
+   - **The friends map is a list of stops worked out from the positions in hand** (`stops`):
+     friends within 2.5 km of each other are one stop, a friend near nobody is a stop of
+     their own, wherever in the world. Nothing about a stop is stored; the next refresh works
+     them out again. There are no saved places and no regions.
+   - **On Android the widget is in the app's process**, where a session store has one holder.
+     With a node alive (the foreground service's, or the app's) the widget asks that node
+     (`LocationNode::widget_scene`): it reads what the node's sessions hold and dials nobody,
+     so it is as fresh as the app's own background pull. With none, it makes the same call the
+     iOS extension makes, at most one pull a minute; the core pulls first and opens the
+     sessions only for the receive, so a node starting meanwhile is not refused its store for
+     the length of a dial. A start that lands inside that receive (milliseconds) is still
+     refused once and retried by the app; nothing serialises the two yet.
+   - **What the app hands over** (`setWidgetRoster`, `social/net/widget-data.ts`): friends'
+     names, sigils and colours, the tile server's address, our own explored hexes and this
+     week's counts. Never a position.
 
 Steps 1 and 2 are worth having even if the rest is dropped.
 
 ## Open questions
 
-- **Does iOS let a widget extension open a QUIC connection?** Unverified; needs a phone.
+- **Does iOS let a widget extension open a QUIC connection?** On the simulator, yes: with the
+  app quit, a refresh pulled and opened a friend's new envelope (2026-12-28). Unverified on a
+  phone.
 - **Does the real drain fit the push extension?** It ran in about 5 MB with the kit. The drain
   adds session recovery; it should be measured, not assumed.
-- **How does the widget draw?** It will hold a position and has no map tiles. Unchanged from the
-  earlier proposal: move the dot inside a picture the app drew, share the tile cache, or show
-  the age only. With one group, sharing the tile cache is at least possible.
+- **Does the widget fit its memory?** A map is drawn at two pixels a point and a z13 bundle is
+  3 MB; unmeasured on a phone, where a widget has about 30 MB.
 - **Does the lock need to cover the outbox across a push?** Settled without one: the outbox
   commits only the fix it peeked, so two processes that both send the head produce a duplicate
   envelope (harmless, the slot is last-write-wins) and never remove a fix nobody sent.

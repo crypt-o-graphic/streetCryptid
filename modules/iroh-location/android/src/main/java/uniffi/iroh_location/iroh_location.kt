@@ -749,9 +749,15 @@ external fun uniffi_iroh_location_checksum_func_push_telemetry_now(
 ): Int
 external fun uniffi_iroh_location_checksum_func_set_telemetry_spool_dir(
 ): Int
+external fun uniffi_iroh_location_checksum_func_wake_drain(
+): Int
 external fun uniffi_iroh_location_checksum_func_record_wake_extension(
 ): Int
 external fun uniffi_iroh_location_checksum_func_wake_publish(
+): Int
+external fun uniffi_iroh_location_checksum_func_widget_receive(
+): Int
+external fun uniffi_iroh_location_checksum_func_widget_scene(
 ): Int
 external fun uniffi_iroh_location_checksum_method_devicesecrets_identity_secret(
 ): Int
@@ -954,6 +960,8 @@ external fun uniffi_iroh_location_checksum_method_locationnode_unwatch_replica(
 external fun uniffi_iroh_location_checksum_method_locationnode_want_repeater(
 ): Int
 external fun uniffi_iroh_location_checksum_method_locationnode_watch_replica(
+): Int
+external fun uniffi_iroh_location_checksum_method_locationnode_widget_scene(
 ): Int
 external fun uniffi_iroh_location_checksum_method_meshcapsulestore_deliver(
 ): Int
@@ -1237,6 +1245,8 @@ external fun uniffi_iroh_location_fn_method_locationnode_want_repeater(`ptr`: Lo
 ): Long
 external fun uniffi_iroh_location_fn_method_locationnode_watch_replica(`ptr`: Long,`listener`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+external fun uniffi_iroh_location_fn_method_locationnode_widget_scene(`ptr`: Long,`dataPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`asks`: RustBuffer.ByValue,
+): Long
 external fun uniffi_iroh_location_fn_clone_meshcapsulestore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): Long
 external fun uniffi_iroh_location_fn_free_meshcapsulestore(`handle`: Long,uniffi_out_err: UniffiRustCallStatus, 
@@ -1349,9 +1359,15 @@ external fun uniffi_iroh_location_fn_func_push_telemetry_now(
 ): Long
 external fun uniffi_iroh_location_fn_func_set_telemetry_spool_dir(`dir`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Byte
+external fun uniffi_iroh_location_fn_func_wake_drain(`stateRoot`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`fix`: RustBuffer.ByValue,`battery`: RustBuffer.ByValue,`budgetMs`: Long,
+): Long
 external fun uniffi_iroh_location_fn_func_record_wake_extension(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 external fun uniffi_iroh_location_fn_func_wake_publish(`kitDir`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`fix`: RustBuffer.ByValue,`lowBattery`: Byte,`budgetMs`: Long,
+): Long
+external fun uniffi_iroh_location_fn_func_widget_receive(`stateRoot`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`pull`: Byte,`budgetMs`: Long,
+): Long
+external fun uniffi_iroh_location_fn_func_widget_scene(`stateRoot`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`dataPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`pull`: Byte,`budgetMs`: Long,`asks`: RustBuffer.ByValue,
 ): Long
 external fun ffi_iroh_location_rustbuffer_alloc(`size`: Long,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
@@ -1556,10 +1572,19 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_func_set_telemetry_spool_dir() != 28941) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iroh_location_checksum_func_wake_drain() != 24443) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iroh_location_checksum_func_record_wake_extension() != 47605) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_widget_receive() != 30699) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_widget_scene() != 1692) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_devicesecrets_identity_secret() != 9294) {
@@ -1863,6 +1888,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_watch_replica() != 20728) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_widget_scene() != 42442) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_meshcapsulestore_deliver() != 47836) {
@@ -2275,6 +2303,29 @@ public object FfiConverterULong: FfiConverter<ULong, Long> {
 
     override fun write(value: ULong, buf: ByteBuffer) {
         buf.putLong(value.toLong())
+    }
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterFloat: FfiConverter<Float, Float> {
+    override fun lift(value: Float): Float {
+        return value
+    }
+
+    override fun read(buf: ByteBuffer): Float {
+        return buf.getFloat()
+    }
+
+    override fun lower(value: Float): Float {
+        return value
+    }
+
+    override fun allocationSize(value: Float) = 4UL
+
+    override fun write(value: Float, buf: ByteBuffer) {
+        buf.putFloat(value)
     }
 }
 
@@ -3666,6 +3717,8 @@ public interface LocationNodeInterface {
      * the new generation again. See [`ReplicaListener`].
      */
     fun `watchReplica`(`listener`: ReplicaListener)
+    
+    suspend fun `widgetScene`(`dataPath`: kotlin.String, `cacheDir`: kotlin.String, `asks`: List<WidgetAsk>): WidgetScene
     
     companion object
 }
@@ -6369,6 +6422,27 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
     
 
     
+    @Throws(LocationException::class)
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+    override suspend fun `widgetScene`(`dataPath`: kotlin.String, `cacheDir`: kotlin.String, `asks`: List<WidgetAsk>) : WidgetScene {
+        return uniffiRustCallAsync(
+        callWithHandle { uniffiHandle ->
+            UniffiLib.uniffi_iroh_location_fn_method_locationnode_widget_scene(
+                uniffiHandle,
+                FfiConverterString.lower(`dataPath`),FfiConverterString.lower(`cacheDir`),FfiConverterSequenceTypeWidgetAsk.lower(`asks`),
+            )
+        },
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWidgetScene.lift(it) },
+        // Error FFI converter
+        LocationException.ErrorHandler,
+    )
+    }
+
+    
 
     
 
@@ -7665,9 +7739,9 @@ public object FfiConverterTypeRepeaterSetupSession: FfiConverter<RepeaterSetupSe
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 public interface ReplicaListener {
     
@@ -7685,9 +7759,9 @@ public interface ReplicaListener {
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 open class ReplicaListenerImpl: Disposable, AutoCloseable, ReplicaListener
 {
@@ -8265,6 +8339,101 @@ public object FfiConverterTypeEnqueueOutcome: FfiConverterRustBuffer<EnqueueOutc
     override fun write(value: EnqueueOutcome, buf: ByteBuffer) {
             FfiConverterUInt.write(value.`pending`, buf)
             FfiConverterUInt.write(value.`overflowDropped`, buf)
+    }
+}
+
+
+
+/**
+ * A friend's newest position, as this device last opened it.
+ */
+data class FriendPosition (
+    /**
+     * The friend's endpoint id, lowercase hex.
+     */
+    var `endpoint`: kotlin.String
+    , 
+    var `lat`: kotlin.Double
+    , 
+    var `lon`: kotlin.Double
+    , 
+    var `accuracyM`: kotlin.Double
+    , 
+    /**
+     * When the position was measured (ms).
+     */
+    var `ts`: kotlin.ULong
+    , 
+    /**
+     * When the friend's phone sealed the envelope carrying it (ms): the last proof it was
+     * alive. Equal to `ts` from a sender that does not say.
+     */
+    var `sealedMs`: kotlin.ULong
+    , 
+    /**
+     * `FIX_STATE_*`, when the sender said.
+     */
+    var `state`: kotlin.UByte?
+    , 
+    /**
+     * `LIMIT_*` bits, when the sender said.
+     */
+    var `limits`: kotlin.UByte?
+    , 
+    /**
+     * When this device opened it (ms).
+     */
+    var `receivedMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeFriendPosition: FfiConverterRustBuffer<FriendPosition> {
+    override fun read(buf: ByteBuffer): FriendPosition {
+        return FriendPosition(
+            FfiConverterString.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterDouble.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterOptionalUByte.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: FriendPosition) = (
+            FfiConverterString.allocationSize(value.`endpoint`) +
+            FfiConverterDouble.allocationSize(value.`lat`) +
+            FfiConverterDouble.allocationSize(value.`lon`) +
+            FfiConverterDouble.allocationSize(value.`accuracyM`) +
+            FfiConverterULong.allocationSize(value.`ts`) +
+            FfiConverterULong.allocationSize(value.`sealedMs`) +
+            FfiConverterOptionalUByte.allocationSize(value.`state`) +
+            FfiConverterOptionalUByte.allocationSize(value.`limits`) +
+            FfiConverterULong.allocationSize(value.`receivedMs`)
+    )
+
+    override fun write(value: FriendPosition, buf: ByteBuffer) {
+            FfiConverterString.write(value.`endpoint`, buf)
+            FfiConverterDouble.write(value.`lat`, buf)
+            FfiConverterDouble.write(value.`lon`, buf)
+            FfiConverterDouble.write(value.`accuracyM`, buf)
+            FfiConverterULong.write(value.`ts`, buf)
+            FfiConverterULong.write(value.`sealedMs`, buf)
+            FfiConverterOptionalUByte.write(value.`state`, buf)
+            FfiConverterOptionalUByte.write(value.`limits`, buf)
+            FfiConverterULong.write(value.`receivedMs`, buf)
     }
 }
 
@@ -11826,6 +11995,446 @@ public object FfiConverterTypeWakeReport: FfiConverterRustBuffer<WakeReport> {
 
 
 /**
+ * One picture a widget wants.
+ */
+data class WidgetAsk (
+    /**
+     * `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+     * friends map: one picture per stop).
+     */
+    var `kind`: kotlin.String
+    , 
+    /**
+     * For `friend`: whose map. `None` is the friend heard from most recently.
+     */
+    var `friend`: kotlin.String?
+    , 
+    /**
+     * The picture's size in pixels.
+     */
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    /**
+     * Pixels per point.
+     */
+    var `scale`: kotlin.Float
+    , 
+    var `dark`: kotlin.Boolean
+    , 
+    /**
+     * For `stops`: at most this many pictures.
+     */
+    var `maxStops`: kotlin.UInt
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetAsk: FfiConverterRustBuffer<WidgetAsk> {
+    override fun read(buf: ByteBuffer): WidgetAsk {
+        return WidgetAsk(
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterBoolean.read(buf),
+            FfiConverterUInt.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetAsk) = (
+            FfiConverterString.allocationSize(value.`kind`) +
+            FfiConverterOptionalString.allocationSize(value.`friend`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterFloat.allocationSize(value.`scale`) +
+            FfiConverterBoolean.allocationSize(value.`dark`) +
+            FfiConverterUInt.allocationSize(value.`maxStops`)
+    )
+
+    override fun write(value: WidgetAsk, buf: ByteBuffer) {
+            FfiConverterString.write(value.`kind`, buf)
+            FfiConverterOptionalString.write(value.`friend`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterFloat.write(value.`scale`, buf)
+            FfiConverterBoolean.write(value.`dark`, buf)
+            FfiConverterUInt.write(value.`maxStops`, buf)
+    }
+}
+
+
+
+/**
+ * A friend as a widget shows them.
+ */
+data class WidgetFriend (
+    var `endpoint`: kotlin.String
+    , 
+    var `name`: kotlin.String
+    , 
+    /**
+     * The friend's cryptid, as lines of text.
+     */
+    var `sigil`: kotlin.String
+    , 
+    var `color`: kotlin.String
+    , 
+    /**
+     * The name of the place they are in, when the tiles could say.
+     */
+    var `place`: kotlin.String?
+    , 
+    var `position`: FriendPosition
+    , 
+    /**
+     * How far from us, when we know where we are.
+     */
+    var `distanceM`: kotlin.Double?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetFriend: FfiConverterRustBuffer<WidgetFriend> {
+    override fun read(buf: ByteBuffer): WidgetFriend {
+        return WidgetFriend(
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterTypeFriendPosition.read(buf),
+            FfiConverterOptionalDouble.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetFriend) = (
+            FfiConverterString.allocationSize(value.`endpoint`) +
+            FfiConverterString.allocationSize(value.`name`) +
+            FfiConverterString.allocationSize(value.`sigil`) +
+            FfiConverterString.allocationSize(value.`color`) +
+            FfiConverterOptionalString.allocationSize(value.`place`) +
+            FfiConverterTypeFriendPosition.allocationSize(value.`position`) +
+            FfiConverterOptionalDouble.allocationSize(value.`distanceM`)
+    )
+
+    override fun write(value: WidgetFriend, buf: ByteBuffer) {
+            FfiConverterString.write(value.`endpoint`, buf)
+            FfiConverterString.write(value.`name`, buf)
+            FfiConverterString.write(value.`sigil`, buf)
+            FfiConverterString.write(value.`color`, buf)
+            FfiConverterOptionalString.write(value.`place`, buf)
+            FfiConverterTypeFriendPosition.write(value.`position`, buf)
+            FfiConverterOptionalDouble.write(value.`distanceM`, buf)
+    }
+}
+
+
+
+/**
+ * One drawn map.
+ */
+data class WidgetMap (
+    /**
+     * Which ask this answers (its index).
+     */
+    var `ask`: kotlin.UInt
+    , 
+    /**
+     * The name of the place the map shows.
+     */
+    var `place`: kotlin.String?
+    , 
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    /**
+     * `width * height * 4` bytes, opaque RGBA, rows top to bottom.
+     */
+    var `rgba`: kotlin.ByteArray
+    , 
+    var `pins`: List<WidgetPin>
+    , 
+    /**
+     * Where we are, if we are in the picture: `[x, y]`.
+     */
+    var `you`: List<kotlin.Float>?
+    , 
+    /**
+     * Of the hexes in the picture, the share we have walked, 0 to 100.
+     */
+    var `exploredPct`: kotlin.UInt
+    , 
+    /**
+     * Whether streets were drawn (the tiles were there).
+     */
+    var `streets`: kotlin.Boolean
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetMap: FfiConverterRustBuffer<WidgetMap> {
+    override fun read(buf: ByteBuffer): WidgetMap {
+        return WidgetMap(
+            FfiConverterUInt.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+            FfiConverterSequenceTypeWidgetPin.read(buf),
+            FfiConverterOptionalSequenceFloat.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterBoolean.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetMap) = (
+            FfiConverterUInt.allocationSize(value.`ask`) +
+            FfiConverterOptionalString.allocationSize(value.`place`) +
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterByteArray.allocationSize(value.`rgba`) +
+            FfiConverterSequenceTypeWidgetPin.allocationSize(value.`pins`) +
+            FfiConverterOptionalSequenceFloat.allocationSize(value.`you`) +
+            FfiConverterUInt.allocationSize(value.`exploredPct`) +
+            FfiConverterBoolean.allocationSize(value.`streets`)
+    )
+
+    override fun write(value: WidgetMap, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`ask`, buf)
+            FfiConverterOptionalString.write(value.`place`, buf)
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterByteArray.write(value.`rgba`, buf)
+            FfiConverterSequenceTypeWidgetPin.write(value.`pins`, buf)
+            FfiConverterOptionalSequenceFloat.write(value.`you`, buf)
+            FfiConverterUInt.write(value.`exploredPct`, buf)
+            FfiConverterBoolean.write(value.`streets`, buf)
+    }
+}
+
+
+
+/**
+ * A marker to draw over a map, in the picture's pixels.
+ */
+data class WidgetPin (
+    var `endpoint`: kotlin.String
+    , 
+    var `x`: kotlin.Float
+    , 
+    var `y`: kotlin.Float
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetPin: FfiConverterRustBuffer<WidgetPin> {
+    override fun read(buf: ByteBuffer): WidgetPin {
+        return WidgetPin(
+            FfiConverterString.read(buf),
+            FfiConverterFloat.read(buf),
+            FfiConverterFloat.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetPin) = (
+            FfiConverterString.allocationSize(value.`endpoint`) +
+            FfiConverterFloat.allocationSize(value.`x`) +
+            FfiConverterFloat.allocationSize(value.`y`)
+    )
+
+    override fun write(value: WidgetPin, buf: ByteBuffer) {
+            FfiConverterString.write(value.`endpoint`, buf)
+            FfiConverterFloat.write(value.`x`, buf)
+            FfiConverterFloat.write(value.`y`, buf)
+    }
+}
+
+
+
+/**
+ * What one widget refresh did.
+ */
+data class WidgetRead (
+    /**
+     * `read` (positions returned, nothing dialled) | `pulled` (a pull ran; see `opened`) |
+     * `not_ready` (the state cannot be used from here: `error` says what is missing).
+     */
+    var `outcome`: kotlin.String
+    , 
+    var `friends`: List<FriendPosition>
+    , 
+    /**
+     * Friend namespaces asked for, and how many answered with content.
+     */
+    var `namespaces`: kotlin.UInt
+    , 
+    var `answered`: kotlin.UInt
+    , 
+    /**
+     * Envelopes this refresh opened.
+     */
+    var `opened`: kotlin.UInt
+    , 
+    var `totalMs`: kotlin.ULong
+    , 
+    var `error`: kotlin.String?
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetRead: FfiConverterRustBuffer<WidgetRead> {
+    override fun read(buf: ByteBuffer): WidgetRead {
+        return WidgetRead(
+            FfiConverterString.read(buf),
+            FfiConverterSequenceTypeFriendPosition.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterULong.read(buf),
+            FfiConverterOptionalString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetRead) = (
+            FfiConverterString.allocationSize(value.`outcome`) +
+            FfiConverterSequenceTypeFriendPosition.allocationSize(value.`friends`) +
+            FfiConverterUInt.allocationSize(value.`namespaces`) +
+            FfiConverterUInt.allocationSize(value.`answered`) +
+            FfiConverterUInt.allocationSize(value.`opened`) +
+            FfiConverterULong.allocationSize(value.`totalMs`) +
+            FfiConverterOptionalString.allocationSize(value.`error`)
+    )
+
+    override fun write(value: WidgetRead, buf: ByteBuffer) {
+            FfiConverterString.write(value.`outcome`, buf)
+            FfiConverterSequenceTypeFriendPosition.write(value.`friends`, buf)
+            FfiConverterUInt.write(value.`namespaces`, buf)
+            FfiConverterUInt.write(value.`answered`, buf)
+            FfiConverterUInt.write(value.`opened`, buf)
+            FfiConverterULong.write(value.`totalMs`, buf)
+            FfiConverterOptionalString.write(value.`error`, buf)
+    }
+}
+
+
+
+data class WidgetScene (
+    var `read`: WidgetRead
+    , 
+    /**
+     * Newest first.
+     */
+    var `friends`: List<WidgetFriend>
+    , 
+    /**
+     * The name of the place we are in.
+     */
+    var `ownPlace`: kotlin.String?
+    , 
+    var `maps`: List<WidgetMap>
+    , 
+    /**
+     * New hexes per day this week, Monday first, as the app last counted them.
+     */
+    var `week`: List<kotlin.UInt>
+    , 
+    var `totalMs`: kotlin.ULong
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetScene: FfiConverterRustBuffer<WidgetScene> {
+    override fun read(buf: ByteBuffer): WidgetScene {
+        return WidgetScene(
+            FfiConverterTypeWidgetRead.read(buf),
+            FfiConverterSequenceTypeWidgetFriend.read(buf),
+            FfiConverterOptionalString.read(buf),
+            FfiConverterSequenceTypeWidgetMap.read(buf),
+            FfiConverterSequenceUInt.read(buf),
+            FfiConverterULong.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetScene) = (
+            FfiConverterTypeWidgetRead.allocationSize(value.`read`) +
+            FfiConverterSequenceTypeWidgetFriend.allocationSize(value.`friends`) +
+            FfiConverterOptionalString.allocationSize(value.`ownPlace`) +
+            FfiConverterSequenceTypeWidgetMap.allocationSize(value.`maps`) +
+            FfiConverterSequenceUInt.allocationSize(value.`week`) +
+            FfiConverterULong.allocationSize(value.`totalMs`)
+    )
+
+    override fun write(value: WidgetScene, buf: ByteBuffer) {
+            FfiConverterTypeWidgetRead.write(value.`read`, buf)
+            FfiConverterSequenceTypeWidgetFriend.write(value.`friends`, buf)
+            FfiConverterOptionalString.write(value.`ownPlace`, buf)
+            FfiConverterSequenceTypeWidgetMap.write(value.`maps`, buf)
+            FfiConverterSequenceUInt.write(value.`week`, buf)
+            FfiConverterULong.write(value.`totalMs`, buf)
+    }
+}
+
+
+
+/**
  * How much mobile data the node may spend reaching friends' phones directly. The stash and the
  * repeaters are always reachable and always allowed; this decides the rest.
  */
@@ -13483,6 +14092,38 @@ public object FfiConverterOptionalTypeRepeaterSetupReply: FfiConverterRustBuffer
 /**
  * @suppress
  */
+public object FfiConverterOptionalSequenceFloat: FfiConverterRustBuffer<List<kotlin.Float>?> {
+    override fun read(buf: ByteBuffer): List<kotlin.Float>? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterSequenceFloat.read(buf)
+    }
+
+    override fun allocationSize(value: List<kotlin.Float>?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterSequenceFloat.allocationSize(value)
+        }
+    }
+
+    override fun write(value: List<kotlin.Float>?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterSequenceFloat.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>> {
     override fun read(buf: ByteBuffer): List<kotlin.UInt> {
         val len = buf.getInt()
@@ -13501,6 +14142,34 @@ public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterUInt.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceFloat: FfiConverterRustBuffer<List<kotlin.Float>> {
+    override fun read(buf: ByteBuffer): List<kotlin.Float> {
+        val len = buf.getInt()
+        return List<kotlin.Float>(len) {
+            FfiConverterFloat.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.Float>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterFloat.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.Float>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterFloat.write(it, buf)
         }
     }
 }
@@ -13613,6 +14282,34 @@ public object FfiConverterSequenceTypeBlePeer: FfiConverterRustBuffer<List<BlePe
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeBlePeer.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeFriendPosition: FfiConverterRustBuffer<List<FriendPosition>> {
+    override fun read(buf: ByteBuffer): List<FriendPosition> {
+        val len = buf.getInt()
+        return List<FriendPosition>(len) {
+            FfiConverterTypeFriendPosition.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<FriendPosition>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeFriendPosition.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<FriendPosition>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeFriendPosition.write(it, buf)
         }
     }
 }
@@ -14068,6 +14765,118 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
 
 
 
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWidgetAsk: FfiConverterRustBuffer<List<WidgetAsk>> {
+    override fun read(buf: ByteBuffer): List<WidgetAsk> {
+        val len = buf.getInt()
+        return List<WidgetAsk>(len) {
+            FfiConverterTypeWidgetAsk.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WidgetAsk>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWidgetAsk.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WidgetAsk>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWidgetAsk.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWidgetFriend: FfiConverterRustBuffer<List<WidgetFriend>> {
+    override fun read(buf: ByteBuffer): List<WidgetFriend> {
+        val len = buf.getInt()
+        return List<WidgetFriend>(len) {
+            FfiConverterTypeWidgetFriend.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WidgetFriend>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWidgetFriend.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WidgetFriend>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWidgetFriend.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWidgetMap: FfiConverterRustBuffer<List<WidgetMap>> {
+    override fun read(buf: ByteBuffer): List<WidgetMap> {
+        val len = buf.getInt()
+        return List<WidgetMap>(len) {
+            FfiConverterTypeWidgetMap.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WidgetMap>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWidgetMap.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WidgetMap>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWidgetMap.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterSequenceTypeWidgetPin: FfiConverterRustBuffer<List<WidgetPin>> {
+    override fun read(buf: ByteBuffer): List<WidgetPin> {
+        val len = buf.getInt()
+        return List<WidgetPin>(len) {
+            FfiConverterTypeWidgetPin.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<WidgetPin>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterTypeWidgetPin.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<WidgetPin>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterTypeWidgetPin.write(it, buf)
+        }
+    }
+}
+
+
+
+
 
 
 
@@ -14495,6 +15304,27 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
     
 
         /**
+         * [`drain_wake`] for the platform: the state ROOT (the directory the app's node keeps
+         * per-identity state under), the clock read here.
+         *
+         * `fix` is a position measured on this wake, or `None` when there was none: the drain then
+         * repeats the last one under whatever the app last declared, as a heartbeat does.
+         */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `wakeDrain`(`stateRoot`: kotlin.String, `identitySeed`: kotlin.ByteArray, `fix`: LocationFix?, `battery`: BatteryState, `budgetMs`: kotlin.ULong) : WakeReport {
+        return uniffiRustCallAsync(
+        UniffiLib.uniffi_iroh_location_fn_func_wake_drain(FfiConverterString.lower(`stateRoot`),FfiConverterByteArray.lower(`identitySeed`),FfiConverterOptionalTypeLocationFix.lower(`fix`),FfiConverterTypeBatteryState.lower(`battery`),FfiConverterULong.lower(`budgetMs`),),
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWakeReport.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+        /**
          * Record one wake as the extension saw it. See [`WakeExtensionEvent`].
          */ fun `recordWakeExtension`(`event`: WakeExtensionEvent)
         = 
@@ -14518,6 +15348,42 @@ public object FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConverterRu
         { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
         // lift function
         { FfiConverterTypeWakeReport.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+        /**
+         * [`receive_in`] for the platform: the state ROOT (the directory the app's node keeps
+         * per-identity state under).
+         */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `widgetReceive`(`stateRoot`: kotlin.String, `identitySeed`: kotlin.ByteArray, `pull`: kotlin.Boolean, `budgetMs`: kotlin.ULong) : WidgetRead {
+        return uniffiRustCallAsync(
+        UniffiLib.uniffi_iroh_location_fn_func_widget_receive(FfiConverterString.lower(`stateRoot`),FfiConverterByteArray.lower(`identitySeed`),FfiConverterBoolean.lower(`pull`),FfiConverterULong.lower(`budgetMs`),),
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWidgetRead.lift(it) },
+        // Error FFI converter
+        UniffiNullRustCallStatusErrorHandler,
+    )
+    }
+
+        /**
+         * Receive, name and draw, for a process with no node. See the module docs; where a node is
+         * running in this process, ask it instead ([`crate::LocationNode::widget_scene`]).
+         */
+    @Suppress("ASSIGNED_BUT_NEVER_ACCESSED_VARIABLE")
+     suspend fun `widgetScene`(`stateRoot`: kotlin.String, `identitySeed`: kotlin.ByteArray, `dataPath`: kotlin.String, `cacheDir`: kotlin.String, `pull`: kotlin.Boolean, `budgetMs`: kotlin.ULong, `asks`: List<WidgetAsk>) : WidgetScene {
+        return uniffiRustCallAsync(
+        UniffiLib.uniffi_iroh_location_fn_func_widget_scene(FfiConverterString.lower(`stateRoot`),FfiConverterByteArray.lower(`identitySeed`),FfiConverterString.lower(`dataPath`),FfiConverterString.lower(`cacheDir`),FfiConverterBoolean.lower(`pull`),FfiConverterULong.lower(`budgetMs`),FfiConverterSequenceTypeWidgetAsk.lower(`asks`),),
+        { future, callback, continuation -> UniffiLib.ffi_iroh_location_rust_future_poll_rust_buffer(future, callback, continuation) },
+        { future, continuation -> UniffiLib.ffi_iroh_location_rust_future_complete_rust_buffer(future, continuation) },
+        { future -> UniffiLib.ffi_iroh_location_rust_future_free_rust_buffer(future) },
+        // lift function
+        { FfiConverterTypeWidgetScene.lift(it) },
         // Error FFI converter
         UniffiNullRustCallStatusErrorHandler,
     )

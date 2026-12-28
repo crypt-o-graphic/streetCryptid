@@ -412,6 +412,10 @@ process, and are recorded three ways because that process can be ended at any li
   and `widget.answered`, `widget.opened`, `widget.total_ms`, with `peek.pull` under it. The
   widget extension does not configure the exporter yet, so on a phone this is only the
   `[sc-widget]` line in the device log.
+- `widget.scene`, beside it (`widget_scene.rs`): `widget.asks`, `widget.friends`,
+  `widget.maps` drawn, `widget.streets` (how many had tiles under them),
+  `widget.bundles_dropped` (tile bundles deleted because no position in hand needed them)
+  and `widget.total_ms`. No attribute carries a coordinate or a place name.
 - `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
   Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter
   per outcome, `ext_fix_fresh`, `ext_iroh_finished`, `ext_iroh_fetched`, `ext_wall_ms_total` /

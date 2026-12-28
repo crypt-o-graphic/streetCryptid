@@ -1,0 +1,565 @@
+package com.unrealjune.irohlocation.widget
+
+import android.content.Context
+import android.content.res.Configuration
+import android.graphics.Bitmap
+import android.graphics.Canvas
+import android.graphics.Color
+import android.graphics.Paint
+import android.graphics.Path
+import android.graphics.RectF
+import android.graphics.Typeface
+import android.os.Build
+import android.text.TextPaint
+import android.text.TextUtils
+import java.nio.ByteBuffer
+import kotlin.math.PI
+import kotlin.math.cos
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sin
+import uniffi.iroh_location.FriendPosition
+import uniffi.iroh_location.WidgetFriend
+import uniffi.iroh_location.WidgetMap
+
+/**
+ * The colours a widget is drawn in: Material You from the wallpaper on Android 12+, a fixed
+ * lavender before it.
+ */
+internal class WidgetPalette(
+  val dark: Boolean,
+  val surface: Int,
+  val onSurface: Int,
+  val secondary: Int,
+  val primary: Int,
+  val primaryContainer: Int,
+) {
+  companion object {
+    fun isNight(context: Context): Boolean =
+      (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
+        Configuration.UI_MODE_NIGHT_YES
+
+    fun of(context: Context, dark: Boolean): WidgetPalette {
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+        fun c(id: Int) = context.getColor(id)
+        return if (dark) {
+          WidgetPalette(
+            dark = true,
+            surface = c(android.R.color.system_neutral1_900),
+            onSurface = c(android.R.color.system_neutral1_50),
+            secondary = c(android.R.color.system_neutral2_200),
+            primary = c(android.R.color.system_accent1_200),
+            primaryContainer = c(android.R.color.system_accent1_700),
+          )
+        } else {
+          WidgetPalette(
+            dark = false,
+            surface = c(android.R.color.system_neutral1_50),
+            onSurface = c(android.R.color.system_neutral1_900),
+            secondary = c(android.R.color.system_neutral2_700),
+            primary = c(android.R.color.system_accent1_600),
+            primaryContainer = c(android.R.color.system_accent1_100),
+          )
+        }
+      }
+      return if (dark) {
+        WidgetPalette(
+          true,
+          0xFF1E1730.toInt(),
+          0xFFEDE5FF.toInt(),
+          0xFFB7AAD3.toInt(),
+          0xFFC9B8FF.toInt(),
+          0xFF4A3A8A.toInt(),
+        )
+      } else {
+        WidgetPalette(
+          false,
+          0xFFF6F0FF.toInt(),
+          0xFF1D1533.toInt(),
+          0xFF55496F.toInt(),
+          0xFF6B4FC8.toInt(),
+          0xFFDDD0FF.toInt(),
+        )
+      }
+    }
+  }
+}
+
+/** What a friend's shape says about them. The app's rules: `social/core/presence.ts`. */
+internal enum class WidgetPresence(val label: String) {
+  LIVE("here now"),
+  RECENT("recently"),
+  PARKED("parked"),
+  NO_SIGNAL("no signal"),
+  OUT_OF_CONTACT("out of contact"),
+  UNKNOWN("");
+
+  companion object {
+    private const val FIX_STATE_PARKED = 2
+    private const val FIX_STATE_NO_FIX = 3
+    private const val LIVE_WINDOW_MS = 15 * 60 * 1000L
+    private const val MOVING_SILENCE_MS = 2 * 60 * 60 * 1000L
+    private const val STALE_MS = 24 * 60 * 60 * 1000L
+
+    fun of(position: FriendPosition, nowMs: Long): WidgetPresence {
+      val contactAge = nowMs - position.sealedMs.toLong()
+      if (contactAge > STALE_MS) return OUT_OF_CONTACT
+      return when (position.state?.toInt()) {
+        FIX_STATE_PARKED -> PARKED
+        FIX_STATE_NO_FIX -> if (contactAge > MOVING_SILENCE_MS) OUT_OF_CONTACT else NO_SIGNAL
+        else -> {
+          val positionAge = nowMs - position.ts.toLong()
+          when {
+            contactAge <= LIVE_WINDOW_MS && positionAge <= LIVE_WINDOW_MS -> LIVE
+            contactAge <= MOVING_SILENCE_MS -> RECENT
+            else -> OUT_OF_CONTACT
+          }
+        }
+      }
+    }
+  }
+}
+
+/**
+ * Draws one widget as one bitmap. Everything is laid out in dp on a canvas scaled by [scale], so
+ * a map drawn by the core at the same scale lands pixel for pixel.
+ *
+ * Nothing here keeps anything: a bitmap goes into a `RemoteViews` and is dropped.
+ */
+internal class WidgetPainter(
+  private val context: Context,
+  val widthDp: Float,
+  val heightDp: Float,
+  val scale: Float,
+) {
+  val widthPx = (widthDp * scale).roundToInt().coerceAtLeast(16)
+  val heightPx = (heightDp * scale).roundToInt().coerceAtLeast(16)
+  private val bitmap: Bitmap = Bitmap.createBitmap(widthPx, heightPx, Bitmap.Config.ARGB_8888)
+  private val canvas = Canvas(bitmap).apply { scale(scale, scale) }
+  private val fill = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.FILL }
+  private val stroke = Paint(Paint.ANTI_ALIAS_FLAG).apply { style = Paint.Style.STROKE }
+
+  init {
+    // Before Android 12 nothing clips a widget to its corners for us.
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.S) {
+      canvas.clipPath(
+        Path().apply {
+          addRoundRect(RectF(0f, 0f, widthDp, heightDp), RADIUS, RADIUS, Path.Direction.CW)
+        }
+      )
+    }
+  }
+
+  fun finish(): Bitmap = bitmap
+
+  // ---- type ----
+
+  private fun display(sizeDp: Float, color: Int): TextPaint =
+    TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      typeface = DISPLAY
+      textSize = sizeDp
+      this.color = color
+      letterSpacing = 0.01f
+    }
+
+  private fun body(sizeDp: Float, color: Int, bold: Boolean = false): TextPaint =
+    TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+      typeface = if (bold) BODY_BOLD else BODY
+      textSize = sizeDp
+      this.color = color
+    }
+
+  private fun fit(text: String, paint: TextPaint, widthDp: Float): String =
+    TextUtils.ellipsize(text, paint, widthDp.coerceAtLeast(0f), TextUtils.TruncateAt.END).toString()
+
+  /** Text with its baseline at [y], starting at [x]. */
+  private fun text(value: String, x: Float, y: Float, paint: TextPaint, maxWidth: Float) {
+    canvas.drawText(fit(value, paint, maxWidth), x, y, paint)
+  }
+
+  private fun textCentered(value: String, cx: Float, y: Float, paint: TextPaint, maxWidth: Float) {
+    val fitted = fit(value, paint, maxWidth)
+    canvas.drawText(fitted, cx - paint.measureText(fitted) / 2f, y, paint)
+  }
+
+  // ---- pieces ----
+
+  fun background(color: Int) {
+    canvas.drawColor(color)
+  }
+
+  /** The core's picture, top-left at ([x], [y]) in dp. */
+  fun map(map: WidgetMap, x: Float, y: Float) {
+    val w = map.width.toInt()
+    val h = map.height.toInt()
+    if (w <= 0 || h <= 0 || map.rgba.size < w * h * 4) return
+    val picture = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888)
+    picture.copyPixelsFromBuffer(ByteBuffer.wrap(map.rgba, 0, w * h * 4))
+    canvas.save()
+    canvas.scale(1f / scale, 1f / scale)
+    canvas.drawBitmap(picture, x * scale, y * scale, null)
+    canvas.restore()
+    picture.recycle()
+  }
+
+  /** Where we are: a ring and a filled dot. */
+  fun you(xDp: Float, yDp: Float) {
+    fill.color = withAlpha(FERN, 0.24f)
+    canvas.drawCircle(xDp, yDp, 12f, fill)
+    stroke.color = INK
+    stroke.strokeWidth = 4f
+    canvas.drawCircle(xDp, yDp, 12f, stroke)
+    stroke.color = FERN
+    stroke.strokeWidth = 2f
+    canvas.drawCircle(xDp, yDp, 12f, stroke)
+    fill.color = INK
+    canvas.drawCircle(xDp, yDp, 6.5f, fill)
+    fill.color = FERN
+    canvas.drawCircle(xDp, yDp, 5f, fill)
+  }
+
+  /**
+   * A friend on a map: ring, dot and the card with their cryptid above it. [bounds] is the map's
+   * rectangle; a card that would not fit in it is drawn smaller, or left out.
+   */
+  fun pin(xDp: Float, yDp: Float, friend: WidgetFriend?, bounds: RectF) {
+    val color = friendColor(friend)
+    fill.color = withAlpha(color, 0.22f)
+    canvas.drawCircle(xDp, yDp, 15f, fill)
+    stroke.color = INK
+    stroke.strokeWidth = 1.5f
+    canvas.drawCircle(xDp, yDp, 15f, stroke)
+    fill.color = INK
+    canvas.drawCircle(xDp, yDp, 8.5f, fill)
+    fill.color = color
+    canvas.drawCircle(xDp, yDp, 7f, fill)
+
+    val sigil = friend?.sigil.orEmpty()
+    if (sigil.isBlank()) return
+    val room = min(bounds.height(), bounds.width())
+    val size = when {
+      room >= 150f -> 1f
+      room >= 96f -> 0.78f
+      else -> return
+    }
+    val cardW = 64f * size
+    val cardH = 44f * size
+    var left = xDp - cardW / 2f
+    var top = yDp - 15f - 5f - cardH
+    left = left.coerceIn(bounds.left + 4f, (bounds.right - 4f - cardW).coerceAtLeast(bounds.left + 4f))
+    // No room above the dot: the card goes under it.
+    if (top < bounds.top + 4f) top = yDp + 15f + 5f
+    if (top + cardH > bounds.bottom - 4f) return
+    val card = RectF(left, top, left + cardW, top + cardH)
+    val r = 9f * size
+    fill.color = color
+    canvas.drawRoundRect(card, r, r, fill)
+    stroke.color = INK
+    stroke.strokeWidth = 1.5f
+    canvas.drawRoundRect(card, r, r, stroke)
+    sigil(sigil, RectF(card.left + 4f, card.top + 3f, card.right - 4f, card.bottom - 3f), NAVY)
+  }
+
+  /** The cryptid's lines, monospace, as large as fits [box]. */
+  fun sigil(art: String, box: RectF, color: Int) {
+    val lines = art.lines().dropWhile { it.isBlank() }.dropLastWhile { it.isBlank() }
+    if (lines.isEmpty()) return
+    val paint =
+      TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+        typeface = MONO
+        this.color = color
+        textSize = 100f
+      }
+    val widest = lines.maxOf { paint.measureText(it.trimEnd()) }.coerceAtLeast(1f)
+    val lineHeight = 1.08f
+    val size =
+      min(box.width() / (widest / 100f), box.height() / (lines.size * lineHeight)).coerceAtMost(40f)
+    paint.textSize = size
+    val blockH = lines.size * size * lineHeight
+    val blockW = widest / 100f * size
+    val x = box.centerX() - blockW / 2f
+    var y = box.centerY() - blockH / 2f - paint.fontMetrics.ascent * 0.92f
+    for (line in lines) {
+      canvas.drawText(line.trimEnd(), x, y, paint)
+      y += size * lineHeight
+    }
+  }
+
+  /** The shape that is the status, centred at ([cx], [cy]) inside radius [r]. */
+  fun statusShape(presence: WidgetPresence, cx: Float, cy: Float, r: Float, color: Int) {
+    fill.color = color
+    when (presence) {
+      WidgetPresence.LIVE,
+      WidgetPresence.RECENT -> canvas.drawPath(wobble(cx, cy, r, 8, 0.085f), fill)
+      WidgetPresence.PARKED,
+      WidgetPresence.UNKNOWN -> canvas.drawPath(wobble(cx, cy, r, 12, 0.04f), fill)
+      WidgetPresence.NO_SIGNAL -> pixelCircle(cx, cy, r)
+      WidgetPresence.OUT_OF_CONTACT -> canvas.drawPath(ghost(cx, cy, r), fill)
+    }
+  }
+
+  private fun wobble(cx: Float, cy: Float, r: Float, bumps: Int, depth: Float): Path {
+    val path = Path()
+    val steps = 240
+    for (i in 0..steps) {
+      val t = 2.0 * PI * i / steps
+      val rr = r * (1f + depth * cos(bumps * t).toFloat()) / (1f + depth)
+      val x = cx + rr * cos(t).toFloat()
+      val y = cy + rr * sin(t).toFloat()
+      if (i == 0) path.moveTo(x, y) else path.lineTo(x, y)
+    }
+    path.close()
+    return path
+  }
+
+  private fun pixelCircle(cx: Float, cy: Float, r: Float) {
+    val cells = 9
+    val cell = 2f * r / cells
+    for (row in 0 until cells) {
+      for (col in 0 until cells) {
+        val x = (col + 0.5f - cells / 2f) * cell
+        val y = (row + 0.5f - cells / 2f) * cell
+        if (x * x + y * y <= (r * 0.97f) * (r * 0.97f)) {
+          canvas.drawRect(
+            cx + x - cell / 2f - 0.2f,
+            cy + y - cell / 2f - 0.2f,
+            cx + x + cell / 2f + 0.2f,
+            cy + y + cell / 2f + 0.2f,
+            fill,
+          )
+        }
+      }
+    }
+  }
+
+  private fun ghost(cx: Float, cy: Float, r: Float): Path {
+    val w = r * 0.88f
+    val path = Path()
+    val bottom = cy + r * 0.86f
+    path.moveTo(cx - w, bottom)
+    path.lineTo(cx - w, cy - r + w)
+    path.arcTo(RectF(cx - w, cy - r, cx + w, cy - r + 2f * w), 180f, 180f)
+    path.lineTo(cx + w, bottom)
+    // Three scallops along the hem.
+    val waves = 3
+    val step = 2f * w / waves
+    for (i in 0 until waves) {
+      val x0 = cx + w - i * step
+      path.quadTo(x0 - step / 4f, bottom + r * 0.2f, x0 - step / 2f, bottom)
+      path.quadTo(x0 - 3f * step / 4f, bottom - r * 0.2f, x0 - step, bottom)
+    }
+    path.close()
+    return path
+  }
+
+  // ---- whole widgets ----
+
+  fun message(palette: WidgetPalette, title: String) {
+    background(palette.surface)
+    fill.color = palette.primaryContainer
+    val r = min(widthDp, heightDp) * 0.2f
+    canvas.drawPath(wobble(widthDp / 2f, heightDp / 2f - 12f, r, 8, 0.085f), fill)
+    val paint = display(min(16f, widthDp / 9f), palette.onSurface)
+    textCentered(title, widthDp / 2f, heightDp / 2f + r + 12f, paint, widthDp - 24f)
+  }
+
+  fun ground(palette: WidgetPalette, map: WidgetMap?, place: String?, friends: Map<String, WidgetFriend>) {
+    background(palette.surface)
+    val panel = groundPanelDp(heightDp)
+    val mapH = heightDp - panel
+    if (map != null) {
+      map(map, 0f, 0f)
+      val bounds = RectF(0f, 0f, widthDp, mapH)
+      for (pin in map.pins) pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds)
+      map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
+    }
+    val pad = 14f
+    val pct = map?.exploredPct?.toInt() ?: 0
+    val pctPaint = display(15f, palette.onSurface)
+    val pctText = "$pct%"
+    val pctW = pctPaint.measureText(pctText)
+    val titleY = mapH + 24f
+    canvas.drawText(pctText, widthDp - pad - pctW, titleY, pctPaint)
+    text(
+      place ?: "Somewhere new",
+      pad,
+      titleY,
+      display(15f, palette.onSurface),
+      widthDp - 2f * pad - pctW - 8f,
+    )
+    // Sixteen segments, filled in proportion.
+    val segments = 16
+    val gap = 2.5f
+    val barTop = titleY + 10f
+    val barH = 6f
+    val segW = (widthDp - 2f * pad - gap * (segments - 1)) / segments
+    val lit = if (pct <= 0) 0 else ((pct * segments + 99) / 100).coerceIn(1, segments)
+    for (i in 0 until segments) {
+      fill.color = if (i < lit) FERN_DEEP.takeUnless { palette.dark } ?: FERN else withAlpha(palette.onSurface, 0.14f)
+      val x = pad + i * (segW + gap)
+      canvas.drawRoundRect(RectF(x, barTop, x + segW, barTop + barH), 2f, 2f, fill)
+    }
+  }
+
+  fun friends(palette: WidgetPalette, friends: List<WidgetFriend>, nowMs: Long) {
+    background(palette.surface)
+    val shown = friends.take(if (widthDp < 220f) 2 else 3)
+    if (shown.isEmpty()) return
+    val pad = 10f
+    val colW = min((widthDp - 2f * pad) / shown.size, 150f)
+    val startX = (widthDp - colW * shown.size) / 2f
+    val textH = 38f
+    val r = min((colW - 14f) / 2f, (heightDp - 2f * pad - textH) / 2f).coerceAtLeast(12f)
+    val blockH = 2f * r + textH
+    val top = (heightDp - blockH) / 2f
+    shown.forEachIndexed { i, friend ->
+      val cx = startX + colW * (i + 0.5f)
+      val cy = top + r
+      val presence = WidgetPresence.of(friend.position, nowMs)
+      statusShape(presence, cx, cy, r, friendColor(friend))
+      val inner = r * 0.6f
+      sigil(friend.sigil, RectF(cx - inner, cy - inner * 0.8f, cx + inner, cy + inner * 0.8f), NAVY)
+      textCentered(
+        friend.name.ifBlank { "Friend" },
+        cx,
+        cy + r + 17f,
+        display(13.5f, palette.onSurface),
+        colW - 6f,
+      )
+      textCentered(
+        friend.place ?: presence.label,
+        cx,
+        cy + r + 32f,
+        body(11.5f, palette.secondary),
+        colW - 6f,
+      )
+    }
+  }
+
+  fun friendMap(palette: WidgetPalette, map: WidgetMap?, friend: WidgetFriend?, friends: Map<String, WidgetFriend>) {
+    background(palette.surface)
+    val panel = FRIEND_PANEL_DP
+    val mapH = heightDp - panel
+    if (map != null) {
+      map(map, 0f, 0f)
+      val bounds = RectF(0f, 0f, widthDp, mapH)
+      map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
+      for (pin in map.pins) pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds)
+    }
+    val pad = 14f
+    text(
+      friend?.name?.ifBlank { "Friend" } ?: "Friend",
+      pad,
+      mapH + 23f,
+      display(15.5f, friendColor(friend)),
+      widthDp - 2f * pad,
+    )
+    text(
+      friend?.place ?: map?.place ?: "",
+      pad,
+      mapH + 40f,
+      body(12f, palette.secondary),
+      widthDp - 2f * pad,
+    )
+  }
+
+  /** One stop of the friends map: [index] of [count]. */
+  fun stop(
+    palette: WidgetPalette,
+    map: WidgetMap,
+    index: Int,
+    count: Int,
+    friends: Map<String, WidgetFriend>,
+  ) {
+    background(palette.surface)
+    val mapH = heightDp - stopListDp(heightDp)
+    map(map, 0f, 0f)
+    val bounds = RectF(0f, 0f, widthDp, mapH)
+    map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
+    // The chip's corner belongs to the chip: a card is kept below it.
+    val pinBounds = RectF(0f, 38f, widthDp, mapH)
+    for (pin in map.pins) {
+      val y = pin.y / scale
+      pin(pin.x / scale, y, friends[pin.endpoint], if (y > 38f + 70f) pinBounds else bounds)
+    }
+
+    val here = map.pins.size
+    val chipPaint = body(12f, NAVY, bold = true)
+    val label = fit(
+      listOfNotNull(map.place, here.toString()).joinToString(", "),
+      chipPaint,
+      widthDp - 2f * 10f - 22f,
+    )
+    val chipW = chipPaint.measureText(label) + 22f
+    val chip = RectF(10f, 10f, 10f + chipW, 10f + 26f)
+    fill.color = Color.WHITE
+    canvas.drawRoundRect(chip, 13f, 13f, fill)
+    canvas.drawText(label, chip.left + 11f, chip.top + 17.5f, chipPaint)
+
+    if (count > 1) {
+      val dot = 6f
+      val gap = 5f
+      val w = count * dot + (count - 1) * gap + 14f
+      val pill = RectF(widthDp - 10f - w, mapH - 10f - 16f, widthDp - 10f, mapH - 10f)
+      fill.color = withAlpha(NAVY, 0.72f)
+      canvas.drawRoundRect(pill, 8f, 8f, fill)
+      for (i in 0 until count) {
+        fill.color = if (i == index) Color.WHITE else withAlpha(Color.WHITE, 0.38f)
+        canvas.drawCircle(pill.left + 7f + dot / 2f + i * (dot + gap), pill.centerY(), dot / 2f, fill)
+      }
+    }
+
+    val list = heightDp - mapH
+    if (list <= 0f) return
+    val rowH = 28f
+    val rows = ((list - 10f) / rowH).toInt()
+    val here2 = map.pins.mapNotNull { friends[it.endpoint] }
+    here2.take(rows).forEachIndexed { i, friend ->
+      val y = mapH + 8f + i * rowH
+      fill.color = friendColor(friend)
+      canvas.drawCircle(20f, y + rowH / 2f, 5f, fill)
+      val name = display(13.5f, palette.onSurface)
+      val fitted = fit(friend.name.ifBlank { "Friend" }, name, widthDp * 0.5f)
+      canvas.drawText(fitted, 34f, y + rowH / 2f + 5f, name)
+      val place = body(12f, palette.secondary)
+      val placeText = fit(friend.place ?: map.place ?: "", place, widthDp - 34f - name.measureText(fitted) - 26f)
+      canvas.drawText(placeText, widthDp - 14f - place.measureText(placeText), y + rowH / 2f + 4.5f, place)
+    }
+  }
+
+  private fun friendColor(friend: WidgetFriend?): Int =
+    friend?.color?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: FALLBACK_FRIEND
+
+  companion object {
+    const val RADIUS = 28f
+    const val FRIEND_PANEL_DP = 52f
+    private val FERN = 0xFF4CFFAB.toInt()
+    /** Fern on a light surface: the same hue, dark enough to read against lavender. */
+    private val FERN_DEEP = 0xFF12B877.toInt()
+    private val INK = 0xFF0B1220.toInt()
+    private val NAVY = 0xFF07131F.toInt()
+    private val FALLBACK_FRIEND = 0xFFDDD0FF.toInt()
+
+    private val DISPLAY: Typeface =
+      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.P) {
+        Typeface.create(Typeface.create("sans-serif", Typeface.NORMAL), 800, false)
+      } else {
+        Typeface.create("sans-serif", Typeface.BOLD)
+      }
+    private val BODY: Typeface = Typeface.create("sans-serif", Typeface.NORMAL)
+    private val BODY_BOLD: Typeface = Typeface.create("sans-serif-medium", Typeface.BOLD)
+    private val MONO: Typeface = Typeface.create(Typeface.MONOSPACE, Typeface.BOLD)
+
+    /** The ground widget's text panel under its map. */
+    fun groundPanelDp(heightDp: Float): Float = 52f
+
+    /** The friends map's list under its map: only on a tall widget. */
+    fun stopListDp(heightDp: Float): Float = if (heightDp >= 250f) min(heightDp * 0.34f, 122f) else 0f
+
+    fun withAlpha(color: Int, alpha: Float): Int =
+      Color.argb((alpha * 255).roundToInt(), Color.red(color), Color.green(color), Color.blue(color))
+  }
+}
+
+/** A pin's friend, by endpoint. */
+internal fun List<WidgetFriend>.byEndpoint(): Map<String, WidgetFriend> = associateBy { it.endpoint }

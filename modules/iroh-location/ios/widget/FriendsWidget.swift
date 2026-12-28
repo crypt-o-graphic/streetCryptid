@@ -1,143 +1,803 @@
+import AppIntents
 import SwiftUI
 import WidgetKit
 
-/// The widget extension: the third process of the app (`docs/social/ONE-PATH.md`).
+/// The app's widgets: the third process of the app, and the second that receives.
 ///
-/// A refresh runs the app's own receive in the Rust core (`widgetReceive`,
-/// `widget_receive.rs`) over the state the app keeps in the App Group: it pulls friends' newest
-/// envelopes from the stash and the repeaters, opens them against the real sessions, and gets
-/// back each friend's newest position. What it opens is kept where the app keeps it, so the app
-/// is handed it later and nothing is opened twice.
+/// Every widget here is one call into the Rust core (`widgetScene`, `widget_scene.rs`): pull
+/// friends' newest envelopes, open them against the sessions in the App Group with the app's
+/// own receive, name where each friend is, and draw the maps. This file lays those pictures
+/// out and draws text and markers over them. The Android widgets make the same call and get
+/// the same pictures.
 ///
-/// ## What this file must never do
+/// The widgets need iOS 17 (the target says so; the app itself still runs on 16.4, where
+/// they are simply not offered).
 ///
-/// A friend's position is the current one and nothing else (one per friend, replaced by the
-/// next, removed with the friend). So nothing here writes a position anywhere: not to the
-/// defaults, not to a file, not into a log line. A timeline holds ONE entry, built from this
-/// refresh, and no region is ever monitored for anyone.
-///
-/// ## What is not here yet
-///
-/// The design: a map, place names and the stops the friends map cycles through all need the
-/// app's map tiles, which this process cannot read yet. This draws the data path only (who, and
-/// how long ago), which is why the target is off unless `SC_WIDGET_EXTENSION=1` at prebuild
-/// (`plugins/withFriendsWidgetExtension.js`).
-///
-/// Like the Location Push extension, this target is not part of the pod: this file,
-/// `WakeShared.swift` and the generated bindings, linked against the same Rust library.
+/// It writes no position anywhere. What a widget shows is what the session store holds (one
+/// position per friend, replaced by the next), and the map tiles the core keeps are only the
+/// ones those positions need. Nothing here may monitor a region for a friend, keep where
+/// they have been, or send a coordinate to a geocoder: place names come out of the map tiles.
 
-struct FriendRow: Identifiable {
+// MARK: - What a widget shows
+
+struct Friend: Identifiable {
   let id: String
   let name: String
   let sigil: String
-  /// When their phone last sealed an envelope: the last proof it was alive.
+  let color: Color
+  let place: String?
   let sealed: Date
+  let parked: Bool
+  let distanceM: Double?
+
+  /// Not heard from for two hours (`MOVING_SILENCE_WINDOW_MS`): drawn dimmed.
+  func quiet(at now: Date) -> Bool { now.timeIntervalSince(sealed) > 2 * 60 * 60 }
 }
 
-struct FriendsEntry: TimelineEntry {
+struct MapPicture {
+  let image: UIImage
+  /// In points.
+  let size: CGSize
+  let place: String?
+  let pins: [(id: String, at: CGPoint)]
+  let you: CGPoint?
+  let exploredPct: Int
+}
+
+struct Scene {
+  var friends: [Friend] = []
+  var ownPlace: String?
+  var maps: [MapPicture] = []
+  var week: [Int] = []
+  /// Shown in place of content: the app has not run yet, or there is nobody to show.
+  var note: String?
+
+  func friend(_ id: String) -> Friend? { friends.first { $0.id == id } }
+}
+
+struct Entry: TimelineEntry {
   let date: Date
-  let rows: [FriendRow]
-  /// Shown in place of the rows when there are none to show.
-  let note: String?
+  let scene: Scene
+  /// Which of the scene's maps this entry shows (the friends map cycles).
+  var stop = 0
 }
 
-struct FriendsProvider: TimelineProvider {
-  /// What one refresh may spend pulling. A widget's time is not documented; its memory is the
-  /// tighter limit, and the pull was measured against that (`friend_peek.rs`).
+enum Palette {
+  static let fern = Color(hex: "#4CFFAB")
+  static let navy = Color(hex: "#07131F")
+  static let ink = Color(hex: "#152633")
+  static let steel = Color(hex: "#4D6675")
+  static let panel = Color.white
+  static let ground = Color(hex: "#ECF0F4")
+  static let seg = Color(hex: "#D3DDE3")
+  static let darkInk = Color(hex: "#DCEBF0")
+  static let darkSteel = Color(hex: "#8AA6B2")
+  static let darkPanel = Color(hex: "#0B1826")
+  static let darkGround = Color(hex: "#09121E")
+}
+
+extension Color {
+  init(hex: String) {
+    var value: UInt64 = 0
+    Scanner(string: hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
+      .scanHexInt64(&value)
+    self.init(
+      red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255,
+      blue: Double(value & 0xff) / 255)
+  }
+}
+
+// MARK: - Loading
+
+enum Loader {
   private static let pullBudgetMs: UInt64 = 12_000
+  /// Pixels per point for a map. Two, whatever the screen: a widget has about 30 MB.
+  static let mapScale: CGFloat = 2
+
+  static func ask(
+    _ kind: String, _ size: CGSize, dark: Bool, friend: String? = nil, stops: UInt32 = 1
+  ) -> WidgetAsk {
+    WidgetAsk(
+      kind: kind, friend: friend, width: UInt32(size.width * mapScale),
+      height: UInt32(size.height * mapScale), scale: Float(mapScale), dark: dark,
+      maxStops: stops)
+  }
+
+  static func load(_ asks: [WidgetAsk], pull: Bool) async -> Scene {
+    let (seed, status) = WakeShared.identity()
+    guard let seed, let root = WakeShared.movedStateRoot, let data = WidgetRoster.file,
+      let cache = WidgetRoster.tileCache
+    else {
+      // Before the first unlock, or before the app has run since the state moved to the group.
+      NSLog("[sc-widget] not_ready keychain=\(status) state=\(WakeShared.movedStateRoot != nil)")
+      return Scene(note: "Open streetCryptid")
+    }
+    let scene = await widgetScene(
+      stateRoot: root.path, identitySeed: seed, dataPath: data.path, cacheDir: cache.path,
+      pull: pull, budgetMs: pullBudgetMs, asks: asks)
+    let read = scene.read
+    NSLog(
+      "[sc-widget] \(read.outcome) friends=\(scene.friends.count) opened=\(read.opened) "
+        + "answered=\(read.answered)/\(read.namespaces) maps=\(scene.maps.count) "
+        + "streets=\(scene.maps.filter(\.streets).count) ms=\(read.totalMs)+\(scene.totalMs)")
+    guard read.outcome != "not_ready" else { return Scene(note: "Open streetCryptid") }
+    return Scene(
+      friends: scene.friends.map { friend in
+        Friend(
+          id: friend.endpoint,
+          name: friend.name.isEmpty ? String(friend.endpoint.prefix(6)) : friend.name,
+          sigil: friend.sigil,
+          color: friend.color.isEmpty ? Palette.fern : Color(hex: friend.color),
+          place: friend.place,
+          sealed: Date(timeIntervalSince1970: Double(friend.position.sealedMs) / 1000),
+          parked: friend.position.state == 2,
+          distanceM: friend.distanceM)
+      },
+      ownPlace: scene.ownPlace,
+      maps: scene.maps.compactMap(picture),
+      week: scene.week.map(Int.init),
+      note: nil)
+  }
+
+  private static func picture(_ map: WidgetMap) -> MapPicture? {
+    let (width, height) = (Int(map.width), Int(map.height))
+    guard map.rgba.count == width * height * 4,
+      let provider = CGDataProvider(data: map.rgba as CFData),
+      let image = CGImage(
+        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else { return nil }
+    let point = { (x: Float, y: Float) in
+      CGPoint(x: CGFloat(x) / mapScale, y: CGFloat(y) / mapScale)
+    }
+    return MapPicture(
+      image: UIImage(cgImage: image, scale: mapScale, orientation: .up),
+      size: CGSize(width: CGFloat(width) / mapScale, height: CGFloat(height) / mapScale),
+      place: map.place,
+      pins: map.pins.map { (id: $0.endpoint, at: point($0.x, $0.y)) },
+      you: map.you.flatMap { $0.count == 2 ? point($0[0], $0[1]) : nil },
+      exploredPct: Int(map.exploredPct))
+  }
+}
+
+/// One provider for every widget: what differs is what each asks the core to draw.
+struct Provider: TimelineProvider {
+  /// The asks for a family and its size.
+  let asks: (WidgetFamily, CGSize) -> [WidgetAsk]
+  /// How long each of several maps stays up before the next (the friends map).
+  var dwell: TimeInterval = 0
   private static let refreshEvery: TimeInterval = 15 * 60
 
-  func placeholder(in context: Context) -> FriendsEntry {
-    FriendsEntry(date: Date(), rows: [], note: nil)
-  }
+  func placeholder(in context: Context) -> Entry { Entry(date: Date(), scene: Scene()) }
 
-  func getSnapshot(in context: Context, completion: @escaping (FriendsEntry) -> Void) {
+  func getSnapshot(in context: Context, completion: @escaping (Entry) -> Void) {
     // The gallery and transitions: what is already held, never a dial.
-    Task { completion(await Self.entry(pull: false)) }
-  }
-
-  func getTimeline(in context: Context, completion: @escaping (Timeline<FriendsEntry>) -> Void) {
     Task {
-      let entry = await Self.entry(pull: !context.isPreview)
       completion(
-        Timeline(entries: [entry], policy: .after(Date().addingTimeInterval(Self.refreshEvery))))
+        Entry(
+          date: Date(),
+          scene: await Loader.load(asks(context.family, context.displaySize), pull: false)))
     }
   }
 
-  private static func entry(pull: Bool) async -> FriendsEntry {
+  func getTimeline(in context: Context, completion: @escaping (Timeline<Entry>) -> Void) {
+    Task {
+      let scene = await Loader.load(
+        asks(context.family, context.displaySize), pull: !context.isPreview)
+      completion(Self.timeline(scene, dwell: dwell))
+    }
+  }
+
+  static func timeline(_ scene: Scene, dwell: TimeInterval) -> Timeline<Entry> {
     let now = Date()
-    let (seed, status) = WakeShared.identity()
-    guard let seed, let root = WakeShared.movedStateRoot else {
-      // Before the first unlock, or before the app has run since the state moved to the group.
-      NSLog(
-        "[sc-widget] not_ready keychain=\(status) state=\(WakeShared.movedStateRoot != nil)")
-      return FriendsEntry(date: now, rows: [], note: "Open streetCryptid")
-    }
-    let read = await widgetReceive(
-      stateRoot: root.path, identitySeed: seed, pull: pull, budgetMs: pullBudgetMs)
-    NSLog(
-      "[sc-widget] \(read.outcome) friends=\(read.friends.count) opened=\(read.opened) "
-        + "answered=\(read.answered)/\(read.namespaces) ms=\(read.totalMs)")
-    guard read.outcome != "not_ready" else {
-      return FriendsEntry(date: now, rows: [], note: "Open streetCryptid")
-    }
-    let names = WidgetRoster.load()
-    let rows = read.friends
-      .sorted { $0.sealedMs > $1.sealedMs }
-      .map { friend -> FriendRow in
-        let known = names[friend.endpoint]
-        return FriendRow(
-          id: friend.endpoint,
-          name: known?.name ?? String(friend.endpoint.prefix(6)),
-          sigil: known?.sigil ?? "",
-          sealed: Date(timeIntervalSince1970: Double(friend.sealedMs) / 1000))
+    var entries = [Entry(date: now, scene: scene)]
+    if dwell > 0, scene.maps.count > 1 {
+      // The stops take turns until the next refresh.
+      let turns = Int(refreshEvery / dwell)
+      entries = (0..<turns).map { turn in
+        Entry(
+          date: now.addingTimeInterval(Double(turn) * dwell), scene: scene,
+          stop: turn % scene.maps.count)
       }
-    return FriendsEntry(date: now, rows: rows, note: rows.isEmpty ? "No friends yet" : nil)
+    }
+    return Timeline(entries: entries, policy: .after(now.addingTimeInterval(refreshEvery)))
   }
 }
 
-struct FriendsWidgetView: View {
-  @Environment(\.widgetFamily) private var family
-  let entry: FriendsEntry
+// MARK: - Pieces
+
+/// A friend's cryptid, as large as fits.
+struct Sigil: View {
+  let art: String
+  let size: CGSize
+  var color = Palette.navy
 
   var body: some View {
-    let shown = entry.rows.prefix(family == .systemSmall ? 3 : 4)
-    VStack(alignment: .leading, spacing: 6) {
-      if let note = entry.note {
-        Text(note).font(.caption).foregroundStyle(.secondary)
+    let lines = art.split(separator: "\n", omittingEmptySubsequences: false)
+    let columns = max(1, lines.map(\.count).max() ?? 1)
+    let font = min(
+      size.width / (CGFloat(columns) * 0.62), size.height / (CGFloat(max(1, lines.count)) * 1.18))
+    Text(art)
+      .font(.system(size: max(4, font), weight: .semibold, design: .monospaced))
+      .lineSpacing(0)
+      .foregroundColor(color)
+      .fixedSize()
+      .frame(width: size.width, height: size.height)
+  }
+}
+
+/// Large type: names, places, numbers.
+struct Display: View {
+  let text: String
+  let size: CGFloat
+  var color = Palette.ink
+
+  var body: some View {
+    Text(text)
+      .font(.system(size: size, weight: .bold).width(.condensed))
+      .foregroundColor(color)
+      .lineLimit(1)
+      .minimumScaleFactor(0.6)
+  }
+}
+
+/// Small type: the line under a name.
+struct Mono: View {
+  let text: String
+  var size: CGFloat = 11
+  var color = Palette.steel
+
+  var body: some View {
+    Text(text)
+      .font(.system(size: size, weight: .medium, design: .monospaced))
+      .foregroundColor(color)
+      .lineLimit(1)
+      .minimumScaleFactor(0.7)
+  }
+}
+
+/// The ring a position is drawn as, the app's marker.
+struct Ring: View {
+  let color: Color
+
+  var body: some View {
+    ZStack {
+      Circle().fill(color.opacity(0.22))
+      Circle().stroke(Palette.navy, lineWidth: 1)
+      Circle().fill(color).frame(width: 14, height: 14)
+      Circle().stroke(Palette.navy, lineWidth: 1.6).frame(width: 14, height: 14)
+    }
+    .frame(width: 30, height: 30)
+  }
+}
+
+/// A map with its markers. `names` adds each friend's name beside their ring.
+struct MapView: View {
+  let map: MapPicture
+  let scene: Scene
+  var names = false
+  var cards = true
+  let now: Date
+
+  var body: some View {
+    ZStack(alignment: .topLeading) {
+      Image(uiImage: map.image).resizable().frame(width: map.size.width, height: map.size.height)
+      if let you = map.you {
+        Ring(color: Palette.fern).position(you)
       }
-      ForEach(shown) { row in
-        HStack(spacing: 6) {
-          Text(row.name).font(.system(.caption, design: .monospaced)).lineLimit(1)
-          Spacer(minLength: 4)
-          Text(row.sealed, style: .relative)
-            .font(.system(.caption2, design: .monospaced))
-            .foregroundStyle(.secondary)
-            .multilineTextAlignment(.trailing)
+      ForEach(map.pins, id: \.id) { pin in
+        if let friend = scene.friend(pin.id) {
+          let quiet = friend.quiet(at: now)
+          let fill = quiet ? friend.color.opacity(0.45) : friend.color
+          Ring(color: fill).position(pin.at)
+          if cards {
+            Sigil(art: friend.sigil, size: CGSize(width: 54, height: 34))
+              .frame(width: 62, height: 42)
+              .background(RoundedRectangle(cornerRadius: 9).fill(fill))
+              .overlay(
+                RoundedRectangle(cornerRadius: 9).stroke(
+                  Palette.navy, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+                ).opacity(friend.parked ? 1 : 0)
+              )
+              .position(
+                x: min(max(pin.at.x + 16, 33), map.size.width - 33),
+                y: max(pin.at.y - 40, 23))
+          }
+          if names {
+            Display(text: friend.name, size: 14, color: Palette.navy)
+              .padding(.horizontal, 7)
+              .frame(height: 22)
+              .background(RoundedRectangle(cornerRadius: 6).fill(fill))
+              .fixedSize()
+              .position(x: min(pin.at.x + 52, map.size.width - 40), y: pin.at.y)
+          }
         }
       }
-      Spacer(minLength: 0)
     }
-    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+    .frame(width: map.size.width, height: map.size.height)
+    .clipped()
+  }
+}
+
+struct Note: View {
+  let text: String
+  var dark = false
+
+  var body: some View {
+    Mono(text: text, size: 12, color: dark ? Palette.darkSteel : Palette.steel)
+      .frame(maxWidth: .infinity, maxHeight: .infinity)
+  }
+}
+
+extension View {
+  /// A widget's own background, edge to edge.
+  func widgetBackground(_ color: Color) -> some View {
+    containerBackground(color, for: .widget)
+  }
+}
+
+private func distance(_ metres: Double) -> String {
+  metres < 950
+    ? "\(Int((metres / 10).rounded()) * 10) m away"
+    : String(format: metres < 20_000 ? "%.1f km away" : "%.0f km away", metres / 1000)
+}
+
+// MARK: - Ground: where we are, and how much of it we have walked
+
+struct GroundView: View {
+  @Environment(\.widgetFamily) private var family
+  @Environment(\.colorScheme) private var scheme
+  let entry: Entry
+
+  static func asks(_ family: WidgetFamily, _ size: CGSize, dark: Bool) -> [WidgetAsk] {
+    switch family {
+    case .systemSmall:
+      return [Loader.ask("ground", CGSize(width: size.width, height: size.height * 0.67), dark: dark)]
+    case .systemMedium:
+      return [Loader.ask("ground", CGSize(width: size.height, height: size.height), dark: dark)]
+    default:
+      // The Lock Screen draws no map; the smallest picture still counts the hexes.
+      return [Loader.ask("ground", CGSize(width: 158, height: 106), dark: true)]
+    }
+  }
+
+  var body: some View {
+    let dark = scheme == .dark
+    let ink = dark ? Palette.darkInk : Palette.ink
+    let map = entry.scene.maps.first
+    Group {
+      switch family {
+      case .accessoryCircular:
+        Gauge(value: Double(map?.exploredPct ?? 0), in: 0...100) {
+          Image(systemName: "hexagon")
+        } currentValueLabel: {
+          Text("\(map?.exploredPct ?? 0)")
+        }
+        .gaugeStyle(.accessoryCircularCapacity)
+      case .accessoryInline:
+        let near = entry.scene.friends.filter { ($0.distanceM ?? .infinity) < 1500 }.count
+        Text(near == 0 ? (entry.scene.ownPlace ?? "streetCryptid") : "\(near) nearby")
+      case .systemMedium:
+        if let map {
+          HStack(spacing: 0) {
+            MapView(map: map, scene: entry.scene, cards: false, now: entry.date)
+            VStack(alignment: .leading, spacing: 0) {
+              Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
+              Mono(text: "\(map.exploredPct)% walked", color: dark ? Palette.darkSteel : Palette.steel)
+              Spacer(minLength: 6)
+              WeekBars(week: entry.scene.week, dark: dark)
+              Spacer(minLength: 6)
+              Display(
+                text: "\(entry.scene.week.reduce(0, +)) new this week", size: 16, color: ink)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 13)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          }
+        } else {
+          Note(text: entry.scene.note ?? "Waiting for a position", dark: dark)
+        }
+      default:
+        if let map {
+          VStack(spacing: 0) {
+            MapView(map: map, scene: entry.scene, cards: false, now: entry.date)
+            VStack(spacing: 7) {
+              HStack {
+                Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
+                Spacer(minLength: 4)
+                Display(text: "\(map.exploredPct)%", size: 18, color: ink).fixedSize()
+              }
+              Segments(percent: map.exploredPct, off: dark ? Color(hex: "#1F3A4F") : Palette.seg)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
+            .background(dark ? Palette.darkPanel : Palette.panel)
+          }
+        } else {
+          Note(text: entry.scene.note ?? "Waiting for a position", dark: dark)
+        }
+      }
+    }
+    .widgetBackground(dark ? Palette.darkGround : Palette.ground)
+  }
+}
+
+struct Segments: View {
+  let percent: Int
+  let off: Color
+
+  var body: some View {
+    HStack(spacing: 2) {
+      ForEach(0..<16, id: \.self) { index in
+        RoundedRectangle(cornerRadius: 1.5)
+          .fill(index < Int((Double(percent) * 16 / 100).rounded()) ? Palette.fern : off)
+          .frame(height: 6)
+      }
+    }
+  }
+}
+
+struct WeekBars: View {
+  let week: [Int]
+  let dark: Bool
+
+  var body: some View {
+    let days = Array("MTWTFSS")
+    let most = max(1, week.max() ?? 1)
+    HStack(alignment: .bottom, spacing: 5) {
+      ForEach(0..<7, id: \.self) { day in
+        let count = day < week.count ? week[day] : 0
+        VStack(spacing: 2) {
+          RoundedRectangle(cornerRadius: 1.5)
+            .fill(count > 0 ? Palette.fern : (dark ? Color(hex: "#1F3A4F") : Palette.seg))
+            .frame(width: 11, height: max(3, 44 * CGFloat(count) / CGFloat(most)))
+          Mono(text: String(days[day]), size: 10, color: dark ? Palette.darkSteel : Palette.steel)
+        }
+      }
+    }
+    .frame(height: 60, alignment: .bottom)
+  }
+}
+
+struct GroundWidget: Widget {
+  var body: some WidgetConfiguration {
+    StaticConfiguration(
+      kind: "sc.ground",
+      provider: Provider(asks: { GroundView.asks($0, $1, dark: Appearance.isDark) })
+    ) { GroundView(entry: $0) }
+    .configurationDisplayName("Ground")
+    .description("Where you are, and how much of it you have walked.")
+    .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryInline])
+    .contentMarginsDisabled()
+  }
+}
+
+/// A picture is drawn once, for the appearance the phone has when it is asked for.
+enum Appearance {
+  static var isDark: Bool { UITraitCollection.current.userInterfaceStyle == .dark }
+}
+
+// MARK: - Friends: who, and where by name
+
+struct FriendsView: View {
+  @Environment(\.widgetFamily) private var family
+  @Environment(\.colorScheme) private var scheme
+  let entry: Entry
+
+  var body: some View {
+    let dark = scheme == .dark
+    let friends = entry.scene.friends
+    Group {
+      if let first = friends.first {
+        switch family {
+        case .accessoryRectangular:
+          HStack(spacing: 8) {
+            Sigil(art: first.sigil, size: CGSize(width: 52, height: 44), color: .primary)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(first.name).font(.system(size: 15, weight: .bold).width(.condensed))
+              Text(first.place ?? "Somewhere")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+        case .accessoryCircular:
+          ZStack {
+            AccessoryWidgetBackground()
+            Sigil(art: first.sigil, size: CGSize(width: 42, height: 36), color: .primary)
+          }
+        case .systemSmall:
+          VStack(alignment: .leading, spacing: 0) {
+            Sigil(art: first.sigil, size: CGSize(width: 126, height: 74))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Display(text: first.name, size: 20, color: Palette.navy)
+            Mono(text: first.place ?? "Somewhere", color: Palette.navy)
+          }
+          .padding(14)
+        default:
+          HStack(alignment: .top, spacing: 11) {
+            ForEach(friends.prefix(3)) { friend in
+              let quiet = friend.quiet(at: entry.date)
+              VStack(alignment: .leading, spacing: 6) {
+                Sigil(art: friend.sigil, size: CGSize(width: 78, height: 54))
+                  .frame(maxWidth: .infinity)
+                  .frame(height: 72)
+                  .background(
+                    RoundedRectangle(cornerRadius: 14)
+                      .fill(quiet ? friend.color.opacity(0.4) : friend.color)
+                  )
+                  .overlay(
+                    RoundedRectangle(cornerRadius: 14).stroke(
+                      dark ? Palette.darkInk : Palette.navy,
+                      style: StrokeStyle(lineWidth: 2, dash: [5, 4])
+                    ).opacity(friend.parked ? 1 : 0))
+                VStack(alignment: .leading, spacing: 1) {
+                  Display(text: friend.name, size: 16, color: dark ? Palette.darkInk : Palette.ink)
+                  Mono(
+                    text: friend.place ?? "Somewhere",
+                    color: dark ? Palette.darkSteel : Palette.steel)
+                }
+              }
+              .frame(maxWidth: .infinity)
+            }
+            // Three places, whoever fills them: one friend is not stretched across the widget.
+            ForEach(0..<max(0, 3 - friends.count), id: \.self) { _ in
+              Color.clear.frame(maxWidth: .infinity)
+            }
+          }
+          .padding(14)
+        }
+      } else {
+        Note(text: entry.scene.note ?? "No friends yet", dark: dark)
+      }
+    }
+    .widgetBackground(
+      family == .systemSmall
+        ? (friends.first?.color ?? Palette.panel) : (dark ? Palette.darkPanel : Palette.panel))
   }
 }
 
 struct FriendsWidget: Widget {
   var body: some WidgetConfiguration {
-    StaticConfiguration(kind: "sc.friends", provider: FriendsProvider()) { entry in
-      if #available(iOS 17.0, *) {
-        FriendsWidgetView(entry: entry).containerBackground(.background, for: .widget)
-      } else {
-        FriendsWidgetView(entry: entry).padding()
-      }
+    // No map: one small frame per friend is enough for the core to name where they are.
+    StaticConfiguration(kind: "sc.friends", provider: Provider(asks: { _, _ in [] })) {
+      FriendsView(entry: $0)
     }
     .configurationDisplayName("Friends")
-    .description("Who was last heard from, and when.")
-    .supportedFamilies([.systemSmall, .systemMedium])
+    .description("Your friends, and the name of where each one is.")
+    .supportedFamilies([
+      .systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular,
+    ])
+    .contentMarginsDisabled()
+  }
+}
+
+// MARK: - Friends map: the places your friends are, one stop at a time
+
+struct FriendsMapView: View {
+  @Environment(\.widgetFamily) private var family
+  let entry: Entry
+  let dark: Bool
+
+  static func asks(_ family: WidgetFamily, _ size: CGSize, dark: Bool) -> [WidgetAsk] {
+    let height = family == .systemLarge ? size.height * 0.7 : size.height
+    return [
+      Loader.ask("stops", CGSize(width: size.width, height: height), dark: dark, stops: 3)
+    ]
+  }
+
+  var body: some View {
+    let maps = entry.scene.maps
+    Group {
+      if maps.isEmpty {
+        Note(text: entry.scene.note ?? "No friends yet", dark: dark)
+      } else {
+        let map = maps[min(entry.stop, maps.count - 1)]
+        VStack(spacing: 0) {
+          ZStack(alignment: .topLeading) {
+            MapView(
+              map: map, scene: entry.scene, names: family != .systemSmall, now: entry.date)
+            Mono(
+              text: "\(map.place ?? "Somewhere"), \(map.pins.count)", size: 11,
+              color: Palette.ink
+            )
+            .padding(.horizontal, 8)
+            .frame(height: 22)
+            .background(Capsule().fill(Color.white))
+            .padding(8)
+            if maps.count > 1 {
+              HStack(spacing: 5) {
+                ForEach(0..<maps.count, id: \.self) { index in
+                  Circle()
+                    .fill(index == entry.stop ? Palette.ink : Color(hex: "#B9C6CF"))
+                    .frame(width: 7, height: 7)
+                }
+              }
+              .padding(.horizontal, 9)
+              .frame(height: 22)
+              .background(Capsule().fill(Color.white))
+              .padding(8)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+            }
+          }
+          .frame(width: map.size.width, height: map.size.height)
+          if family == .systemLarge {
+            VStack(spacing: 9) {
+              ForEach(map.pins.prefix(3), id: \.id) { pin in
+                if let friend = entry.scene.friend(pin.id) {
+                  HStack(spacing: 9) {
+                    Circle().fill(friend.color).frame(width: 12, height: 12)
+                    Display(
+                      text: friend.name, size: 18, color: dark ? Palette.darkInk : Palette.ink)
+                    Spacer(minLength: 4)
+                    Mono(
+                      text: friend.place ?? "Somewhere", size: 11.5,
+                      color: dark ? Palette.darkSteel : Palette.steel)
+                  }
+                }
+              }
+            }
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+          }
+        }
+      }
+    }
+    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
+  }
+}
+
+struct FriendsMapWidget: Widget {
+  var body: some WidgetConfiguration {
+    StaticConfiguration(
+      kind: "sc.friends-map",
+      provider: Provider(
+        asks: { FriendsMapView.asks($0, $1, dark: Appearance.isDark) }, dwell: 2 * 60)
+    ) { FriendsMapView(entry: $0, dark: Appearance.isDark) }
+    .configurationDisplayName("Friends map")
+    .description("The places your friends are, one at a time.")
+    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    .contentMarginsDisabled()
+  }
+}
+
+// MARK: - One friend, on a dark map
+
+struct FriendMapView: View {
+  @Environment(\.widgetFamily) private var family
+  let entry: Entry
+
+  static func asks(_ family: WidgetFamily, _ size: CGSize, friend: String?) -> [WidgetAsk] {
+    let map: CGSize
+    switch family {
+    case .systemSmall: map = CGSize(width: size.width, height: size.height * 0.645)
+    case .systemMedium: map = CGSize(width: size.width * 0.56, height: size.height)
+    default: map = CGSize(width: size.width, height: size.height * 0.74)
+    }
+    return [Loader.ask("friend", map, dark: true, friend: friend)]
+  }
+
+  var body: some View {
+    let map = entry.scene.maps.first
+    let friend = map?.pins.first.flatMap { entry.scene.friend($0.id) }
+    Group {
+      if let map, let friend {
+        let picture = MapView(map: map, scene: entry.scene, now: entry.date)
+        let away = friend.distanceM.map(distance) ?? ""
+        switch family {
+        case .systemMedium:
+          HStack(spacing: 0) {
+            picture
+            VStack(alignment: .leading, spacing: 5) {
+              Display(text: friend.name, size: 22, color: friend.color)
+              Display(text: friend.place ?? "Somewhere", size: 17, color: Palette.darkInk)
+              Spacer(minLength: 0)
+              Mono(text: away, color: Palette.darkSteel)
+            }
+            .padding(.horizontal, 14).padding(.vertical, 15)
+            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+          }
+        case .systemLarge:
+          VStack(spacing: 0) {
+            picture
+            HStack(alignment: .bottom) {
+              VStack(alignment: .leading, spacing: 6) {
+                Display(text: friend.name, size: 26, color: friend.color)
+                Display(text: friend.place ?? "Somewhere", size: 19, color: Palette.darkInk)
+              }
+              Spacer(minLength: 4)
+              Mono(text: away, size: 12, color: Palette.darkSteel)
+            }
+            .padding(.horizontal, 16)
+            .frame(maxHeight: .infinity)
+          }
+        default:
+          VStack(alignment: .leading, spacing: 0) {
+            picture
+            VStack(alignment: .leading, spacing: 2) {
+              Display(text: friend.name, size: 18, color: Palette.darkInk)
+              Mono(text: friend.place ?? "Somewhere", color: Palette.darkSteel)
+            }
+            .padding(.horizontal, 14)
+            .frame(maxHeight: .infinity)
+          }
+        }
+      } else {
+        Note(text: entry.scene.note ?? "No friends yet", dark: true)
+      }
+    }
+    .widgetBackground(Palette.darkPanel)
+  }
+}
+
+/// A friend to choose for the one-friend widget: a name from the roster, never a position.
+struct FriendChoice: AppEntity {
+  static var typeDisplayRepresentation: TypeDisplayRepresentation = "Friend"
+  static var defaultQuery = FriendChoices()
+  let id: String
+  let name: String
+  var displayRepresentation: DisplayRepresentation { DisplayRepresentation(title: "\(name)") }
+}
+
+struct FriendChoices: EntityQuery {
+  private func all() -> [FriendChoice] {
+    WidgetRoster.load()
+      .map { FriendChoice(id: $0.key, name: $0.value.name) }
+      .sorted { $0.name.localizedCaseInsensitiveCompare($1.name) == .orderedAscending }
+  }
+
+  func entities(for identifiers: [String]) async throws -> [FriendChoice] {
+    all().filter { identifiers.contains($0.id) }
+  }
+
+  func suggestedEntities() async throws -> [FriendChoice] { all() }
+}
+
+struct ChooseFriend: WidgetConfigurationIntent {
+  static var title: LocalizedStringResource = "Friend"
+  static var description = IntentDescription("Whose map this widget shows.")
+
+  /// Nobody chosen is whoever was heard from last.
+  @Parameter(title: "Friend") var friend: FriendChoice?
+}
+
+struct ChosenFriendProvider: AppIntentTimelineProvider {
+  func placeholder(in context: Context) -> Entry { Entry(date: Date(), scene: Scene()) }
+
+  func snapshot(for intent: ChooseFriend, in context: Context) async -> Entry {
+    Entry(date: Date(), scene: await scene(intent, context, pull: false))
+  }
+
+  func timeline(for intent: ChooseFriend, in context: Context) async -> Timeline<Entry> {
+    Provider.timeline(await scene(intent, context, pull: !context.isPreview), dwell: 0)
+  }
+
+  private func scene(_ intent: ChooseFriend, _ context: Context, pull: Bool) async -> Scene {
+    await Loader.load(
+      FriendMapView.asks(context.family, context.displaySize, friend: intent.friend?.id),
+      pull: pull)
+  }
+}
+
+struct FriendMapWidget: Widget {
+  var body: some WidgetConfiguration {
+    AppIntentConfiguration(
+      kind: "sc.friend-map", intent: ChooseFriend.self, provider: ChosenFriendProvider()
+    ) { FriendMapView(entry: $0) }
+    .configurationDisplayName("One friend")
+    .description("One friend's map, wherever they are.")
+    .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    .contentMarginsDisabled()
   }
 }
 
 @main
 struct StreetCryptidWidgets: WidgetBundle {
-  var body: some Widget { FriendsWidget() }
+  var body: some Widget {
+    GroundWidget()
+    FriendsWidget()
+    FriendsMapWidget()
+    FriendMapWidget()
+  }
 }

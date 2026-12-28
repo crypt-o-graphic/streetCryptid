@@ -828,6 +828,11 @@ uint64_t uniffi_iroh_location_fn_method_locationnode_want_repeater(uint64_t ptr,
 void uniffi_iroh_location_fn_method_locationnode_watch_replica(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WIDGET_SCENE
+uint64_t uniffi_iroh_location_fn_method_locationnode_widget_scene(uint64_t ptr, RustBuffer data_path, RustBuffer cache_dir, RustBuffer asks
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_CLONE_MESHCAPSULESTORE
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_CLONE_MESHCAPSULESTORE
 uint64_t uniffi_iroh_location_fn_clone_meshcapsulestore(uint64_t handle, RustCallStatus *_Nonnull out_status
@@ -1133,6 +1138,11 @@ uint64_t uniffi_iroh_location_fn_func_wake_publish(RustBuffer kit_dir, RustBuffe
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
 uint64_t uniffi_iroh_location_fn_func_widget_receive(RustBuffer state_root, RustBuffer identity_seed, int8_t pull, uint64_t budget_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_SCENE
+uint64_t uniffi_iroh_location_fn_func_widget_scene(RustBuffer state_root, RustBuffer identity_seed, RustBuffer data_path, RustBuffer cache_dir, int8_t pull, uint64_t budget_ms, RustBuffer asks
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_IROH_LOCATION_RUSTBUFFER_ALLOC
@@ -1584,6 +1594,12 @@ uint16_t uniffi_iroh_location_checksum_func_wake_publish(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
 uint16_t uniffi_iroh_location_checksum_func_widget_receive(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_SCENE
+uint16_t uniffi_iroh_location_checksum_func_widget_scene(void
     
 );
 #endif
@@ -2190,6 +2206,12 @@ uint16_t uniffi_iroh_location_checksum_method_locationnode_want_repeater(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WATCH_REPLICA
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WATCH_REPLICA
 uint16_t uniffi_iroh_location_checksum_method_locationnode_watch_replica(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WIDGET_SCENE
+uint16_t uniffi_iroh_location_checksum_method_locationnode_widget_scene(void
     
 );
 #endif

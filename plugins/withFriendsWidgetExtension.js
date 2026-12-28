@@ -21,6 +21,8 @@ module.exports = function withFriendsWidgetExtension(config) {
     extensionPoint: 'com.apple.widgetkit-extension',
     sources: [['widget', 'FriendsWidget.swift']],
     frameworks: ['WidgetKit', 'SwiftUI'],
+    // Interactive configuration and edge-to-edge content are iOS 17.
+    deploymentTarget: '17.0',
   });
 };
 

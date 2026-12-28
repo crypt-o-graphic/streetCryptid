@@ -509,6 +509,10 @@ class IrohLocationModule : Module() {
       // Off screen the app has nothing to draw, and each event woke the JS thread to decrypt and
       // re-render a map nobody was looking at. Coming back to the foreground re-reads the whole
       // replica (`syncTrail`), so a dropped notification costs nothing.
+      // The home screen widgets draw from the sessions, not from JS, so they hear it either way.
+      appContext.reactContext?.applicationContext?.let {
+        com.unrealjune.irohlocation.widget.WidgetRefresher.refresh(it, "replica")
+      }
       if (!NativeBackgroundRuntime.appInForeground()) return
       sendEvent("onReplicaChanged", mapOf("authors" to authors.map { it.toHex() }))
     }
@@ -732,6 +736,34 @@ class IrohLocationModule : Module() {
      * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
      * approximate). Stamped onto every envelope from now on and remembered for every later start.
      */
+    /**
+     * What the home screen widgets need besides the sessions (`widget_scene.rs`): the tile
+     * server, friends' names, sigils and colours, and the hexes we have walked. Holds nothing
+     * about where a friend is. Needs no node. Draws the widgets again when it changed.
+     */
+    AsyncFunction("setWidgetRoster") { json: String ->
+      val context =
+        appContext.reactContext?.applicationContext
+          ?: appContext.currentActivity?.applicationContext
+          ?: return@AsyncFunction false
+      val file = com.unrealjune.irohlocation.widget.WidgetRefresher.dataFile(context)
+      val same = runCatching { file.exists() && file.readText() == json }.getOrDefault(false)
+      if (same) return@AsyncFunction true
+      val written =
+        runCatching {
+            // Whole or not at all: the widget may read it at any moment.
+            val temp = java.io.File(file.parentFile, file.name + ".tmp")
+            temp.writeText(json)
+            if (!temp.renameTo(file)) {
+              temp.delete()
+              error("rename failed")
+            }
+          }
+          .isSuccess
+      if (written) com.unrealjune.irohlocation.widget.WidgetRefresher.refresh(context, "roster")
+      written
+    }
+
     AsyncFunction("setSharingLimits") Coroutine { bits: Int ->
       requireNode().setSharingLimits(bits.coerceIn(0, 255).toUByte())
       Unit

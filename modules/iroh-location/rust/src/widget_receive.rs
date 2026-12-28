@@ -171,15 +171,15 @@ async fn run(state_dir: &Path, identity_seed: &[u8], pull: bool, budget: Duratio
     if !state_dir.join("sessions").is_dir() {
         return not_ready("no shared state".to_owned());
     }
-    let manager = match session_store::SessionStore::open(state_dir, &identity_seed) {
-        Ok(store) => sessions::SessionManager::new(store, author),
-        Err(error) => return not_ready(short(error)),
-    };
     let mut read = WidgetRead {
         outcome: "read".to_owned(),
         ..WidgetRead::default()
     };
 
+    // Pull before the sessions are opened. A session store has one holder per process, and
+    // where a widget shares a process with the app (Android) a node starting while this one
+    // was held would be refused; so it is held for the receive alone, not for the dial.
+    let mut sealed = Vec::new();
     if pull {
         let namespaces: Vec<[u8; 32]> =
             match ns_book::NamespaceBook::open(state_dir, ns_book::TRAIL_BOOK_FILE) {
@@ -202,17 +202,30 @@ async fn run(state_dir: &Path, identity_seed: &[u8], pull: bool, budget: Duratio
                 relay_enabled: transport.relay_enabled,
                 batch: 0,
             };
-            let (sealed, report) = friend_peek::pull_sealed(&plan, budget).await;
+            let (pulled, report) = friend_peek::pull_sealed(&plan, budget).await;
+            sealed = pulled;
             read.outcome = "pulled".to_owned();
             read.answered = report.ns_content_ready;
             read.error = report.error;
-            read.opened = crate::receive_into(&manager, &author, sealed, None)
-                .await
-                .len() as u32;
         }
     }
 
-    read.friends = manager
+    let manager = match session_store::SessionStore::open(state_dir, &identity_seed) {
+        Ok(store) => sessions::SessionManager::new(store, author),
+        Err(error) => return not_ready(short(error)),
+    };
+    if !sealed.is_empty() {
+        read.opened = crate::receive_into(&manager, &author, sealed, None)
+            .await
+            .len() as u32;
+    }
+    read.friends = positions_of(&manager);
+    read
+}
+
+/// The newest position the sessions hold for each friend: one each, which is all there is.
+pub(crate) fn positions_of(manager: &sessions::SessionManager) -> Vec<FriendPosition> {
+    manager
         .latest_positions()
         .into_iter()
         .filter_map(|(peer, latest)| {
@@ -232,6 +245,5 @@ async fn run(state_dir: &Path, identity_seed: &[u8], pull: bool, budget: Duratio
                 received_ms: latest.received_ms,
             })
         })
-        .collect();
-    read
+        .collect()
 }

@@ -1,0 +1,337 @@
+package com.unrealjune.irohlocation.widget
+
+import android.app.PendingIntent
+import android.appwidget.AppWidgetManager
+import android.content.ComponentName
+import android.content.Context
+import android.os.Bundle
+import android.os.SystemClock
+import android.util.Log
+import android.widget.RemoteViews
+import com.unrealjune.irohlocation.IrohAndroidBootstrap
+import com.unrealjune.irohlocation.KeystoreDeviceSecrets
+import com.unrealjune.irohlocation.NodeStorage
+import com.unrealjune.irohlocation.R
+import java.io.File
+import kotlin.math.min
+import kotlin.math.roundToInt
+import kotlin.math.sqrt
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.Job
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withTimeoutOrNull
+import uniffi.iroh_location.WidgetAsk
+import uniffi.iroh_location.WidgetMap
+import uniffi.iroh_location.WidgetScene
+import uniffi.iroh_location.widgetScene
+
+/** The four widgets. Each draws from the same scene (`widget_scene.rs`). */
+internal enum class WidgetKind(
+  val provider: Class<*>,
+  val defaultWidthDp: Float,
+  val defaultHeightDp: Float,
+) {
+  GROUND(GroundWidget::class.java, 170f, 180f),
+  FRIENDS(FriendsWidget::class.java, 350f, 180f),
+  FRIEND_MAP(FriendMapWidget::class.java, 170f, 180f),
+  FRIENDS_MAP(FriendsMapWidget::class.java, 350f, 180f),
+}
+
+/**
+ * Draws every widget on the home screen, from one call into the core.
+ *
+ * A widget runs in the app's process, so there is nothing to share and no second copy of
+ * anything: the core receives (`widget_receive.rs`) and draws the maps, and this puts markers and
+ * words over them and hands the bitmaps to the launcher.
+ *
+ * It keeps NOTHING. No position is written to a file, a preference or the log, no bitmap is
+ * cached, and no region is watched for anyone. Between refreshes the only thing that exists is
+ * what the core itself keeps (the sessions, and the tile cache it prunes). The one thing stored
+ * here is which friend a one-friend widget was pointed at: an endpoint id, which is not a place.
+ */
+internal object WidgetRefresher {
+  private const val TAG = "sc-widget"
+  private const val DEBOUNCE_MS = 2_000L
+  private const val FIRST_DELAY_MS = 250L
+  private const val PULL_BUDGET_MS = 8_000L
+  private const val PULL_EVERY_MS = 60_000L
+  /** A whole refresh, tiles included. A run past this is abandoned and the next one starts over. */
+  private const val RUN_LIMIT_MS = 40_000L
+  private const val PREFS = "sc_widget"
+
+  private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+  private val running = Mutex()
+  private val lock = Any()
+  private var queued: Job? = null
+  @Volatile private var lastFinishedAt = 0L
+  @Volatile private var lastPullAt = -PULL_EVERY_MS
+
+  fun dataFile(context: Context): File = File(context.applicationContext.filesDir, "widget-roster.json")
+
+  private fun tileDir(context: Context): File = File(context.applicationContext.cacheDir, "widget-tiles")
+
+  /**
+   * Ask for a redraw. Calls close together become one; the job returned ends when that one has
+   * drawn. Never blocks.
+   */
+  fun refresh(context: Context, reason: String): Job {
+    val app = context.applicationContext
+    synchronized(lock) {
+      queued?.let { return it }
+      val job =
+        scope.launch {
+          val since = SystemClock.elapsedRealtime() - lastFinishedAt
+          delay(if (lastFinishedAt == 0L) FIRST_DELAY_MS else (DEBOUNCE_MS - since).coerceIn(FIRST_DELAY_MS, DEBOUNCE_MS))
+          synchronized(lock) { queued = null }
+          running.withLock {
+            try {
+              withTimeoutOrNull(RUN_LIMIT_MS) { run(app, reason) }
+                ?: Log.w(TAG, "refresh outcome=timeout reason=$reason")
+            } catch (e: Exception) {
+              Log.w(TAG, "refresh outcome=failed reason=$reason error=${e.javaClass.simpleName}")
+            } finally {
+              lastFinishedAt = SystemClock.elapsedRealtime()
+            }
+          }
+        }
+      queued = job
+      return job
+    }
+  }
+
+  /** From a broadcast receiver: keep it alive for the redraw, for at most [limitMs]. */
+  fun refreshFrom(pending: android.content.BroadcastReceiver.PendingResult?, context: Context, reason: String, limitMs: Long = 9_000L) {
+    val job = refresh(context, reason)
+    if (pending == null) return
+    scope.launch {
+      withTimeoutOrNull(limitMs) { job.join() }
+      runCatching { pending.finish() }
+    }
+  }
+
+  /** Which friend a one-friend widget shows; `null` is whoever was heard from last. */
+  fun chosenFriend(context: Context, appWidgetId: Int): String? =
+    context.applicationContext
+      .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString("friend_$appWidgetId", null)
+
+  fun chooseFriend(context: Context, appWidgetId: Int, endpoint: String?) {
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+      if (endpoint == null) remove("friend_$appWidgetId") else putString("friend_$appWidgetId", endpoint)
+    }.apply()
+  }
+
+  private class Instance(
+    val kind: WidgetKind,
+    val id: Int,
+    val widthDp: Float,
+    val heightDp: Float,
+    var scale: Float,
+    var ask: Int = -1,
+  )
+
+  private fun sizeOf(options: Bundle?, kind: WidgetKind): Pair<Float, Float> {
+    // Portrait is the narrow width and the tall height; the launcher reports both orientations.
+    val w = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MIN_WIDTH, 0) ?: 0
+    val h = options?.getInt(AppWidgetManager.OPTION_APPWIDGET_MAX_HEIGHT, 0) ?: 0
+    return Pair(
+      if (w > 0) w.toFloat() else kind.defaultWidthDp,
+      if (h > 0) h.toFloat() else kind.defaultHeightDp,
+    )
+  }
+
+  private suspend fun run(app: Context, reason: String) {
+    val startedAt = SystemClock.elapsedRealtime()
+    val manager = AppWidgetManager.getInstance(app) ?: return
+    val metrics = app.resources.displayMetrics
+    val scale = min(metrics.density, 2f)
+    val instances =
+      WidgetKind.values().flatMap { kind ->
+        manager.getAppWidgetIds(ComponentName(app, kind.provider)).map { id ->
+          val (w, h) = sizeOf(manager.getAppWidgetOptions(id), kind)
+          Instance(kind, id, w, h, scale)
+        }
+      }
+    if (instances.isEmpty()) return
+
+    // RemoteViews refuses bitmaps past about 1.5 screens of pixels; the flipper carries up to
+    // four pictures, so it is drawn smaller when it has to be.
+    val screenBytes = metrics.widthPixels.toLong() * metrics.heightPixels * 4L
+    val budget = (screenBytes * 1.5 * 0.7).toLong()
+    for (instance in instances) {
+      val pages = if (instance.kind == WidgetKind.FRIENDS_MAP) MAX_STOPS else 1
+      val bytes = (instance.widthDp * scale * instance.heightDp * scale * 4f * pages).toLong()
+      if (bytes > budget) instance.scale = scale * sqrt(budget.toFloat() / bytes.toFloat())
+    }
+
+    val night = WidgetPalette.isNight(app)
+    val light = WidgetPalette.of(app, night)
+    val dark = WidgetPalette.of(app, true)
+
+    val seed = runCatching { KeystoreDeviceSecrets(app).identitySecret() }.getOrNull()
+    if (seed == null) {
+      for (instance in instances) {
+        val palette = if (instance.kind == WidgetKind.FRIEND_MAP) dark else light
+        show(app, manager, instance, painter(app, instance).apply { message(palette, OPEN_APP) })
+      }
+      Log.i(TAG, "refresh outcome=no_identity friends=0 maps=0 widgets=${instances.size} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason")
+      return
+    }
+
+    val asks = ArrayList<WidgetAsk>()
+    for (instance in instances) {
+      val s = instance.scale
+      val width = (instance.widthDp * s).roundToInt().coerceAtLeast(16).toUInt()
+      fun height(panelDp: Float) = ((instance.heightDp - panelDp) * s).roundToInt().coerceAtLeast(16).toUInt()
+      val ask =
+        when (instance.kind) {
+          WidgetKind.GROUND ->
+            WidgetAsk("ground", null, width, height(WidgetPainter.groundPanelDp(instance.heightDp)), s, night, 1u)
+          WidgetKind.FRIEND_MAP ->
+            WidgetAsk("friend", chosenFriend(app, instance.id), width, height(WidgetPainter.FRIEND_PANEL_DP), s, true, 1u)
+          WidgetKind.FRIENDS_MAP ->
+            WidgetAsk("stops", null, width, height(WidgetPainter.stopListDp(instance.heightDp)), s, night, MAX_STOPS.toUInt())
+          WidgetKind.FRIENDS -> null
+        } ?: continue
+      instance.ask = asks.size
+      asks.add(ask)
+    }
+
+    IrohAndroidBootstrap.install(app)
+    // With a node alive in this process, ask it: it holds the session store (nothing else in
+    // the process may open it) and already pulls and receives, so this dials nobody. Without
+    // one, the core opens the sessions itself and this is the pull.
+    val node = runCatching { NodeStorage.host.current() }.getOrNull()
+    // At most one dial a minute: every placed widget asks for its own update, seconds apart.
+    val pull = node == null && SystemClock.elapsedRealtime() - lastPullAt > PULL_EVERY_MS
+    if (pull) lastPullAt = SystemClock.elapsedRealtime()
+    val fromNode =
+      node?.let {
+        runCatching {
+          it.widgetScene(dataFile(app).absolutePath, tileDir(app).absolutePath, asks)
+        }.getOrNull()
+      }
+    val scene: WidgetScene =
+      fromNode
+        ?: widgetScene(
+          NodeStorage.stateRoot(app),
+          seed,
+          dataFile(app).absolutePath,
+          tileDir(app).absolutePath,
+          pull,
+          PULL_BUDGET_MS.toULong(),
+          asks,
+        )
+    seed.fill(0)
+
+    val friends = scene.friends
+    val byEndpoint = friends.byEndpoint()
+    val now = System.currentTimeMillis()
+    val notReady = scene.read.outcome == "not_ready"
+    val mapsByAsk: Map<Int, List<WidgetMap>> = scene.maps.groupBy { it.ask.toInt() }
+
+    // The sessions could not be read although a node is alive here: this is not "open the app",
+    // and saying so would replace a picture that was right. What is on screen stays.
+    val keep = notReady && node != null
+    for (instance in instances) {
+      val maps = mapsByAsk[instance.ask].orEmpty()
+      if (keep && instance.kind != WidgetKind.GROUND) continue
+      when (instance.kind) {
+        WidgetKind.GROUND -> {
+          val p = painter(app, instance)
+          val map = maps.firstOrNull()
+          if (map == null) p.message(light, OPEN_APP) else p.ground(light, map, scene.ownPlace, byEndpoint)
+          show(app, manager, instance, p)
+        }
+        WidgetKind.FRIENDS -> {
+          val p = painter(app, instance)
+          when {
+            notReady -> p.message(light, OPEN_APP)
+            friends.isEmpty() -> p.message(light, NO_FRIENDS)
+            else -> p.friends(light, friends, now)
+          }
+          show(app, manager, instance, p)
+        }
+        WidgetKind.FRIEND_MAP -> {
+          val p = painter(app, instance)
+          val map = maps.firstOrNull()
+          val chosen = chosenFriend(app, instance.id)
+          val friend = (chosen ?: map?.pins?.firstOrNull()?.endpoint)?.let { byEndpoint[it] } ?: friends.firstOrNull().takeIf { chosen == null }
+          when {
+            notReady -> p.message(dark, OPEN_APP)
+            friends.isEmpty() -> p.message(dark, NO_FRIENDS)
+            map == null -> p.message(dark, NO_POSITION)
+            else -> p.friendMap(dark, map, friend, byEndpoint)
+          }
+          show(app, manager, instance, p)
+        }
+        WidgetKind.FRIENDS_MAP -> {
+          if (maps.isEmpty()) {
+            val p = painter(app, instance)
+            p.message(light, if (notReady) OPEN_APP else NO_FRIENDS)
+            show(app, manager, instance, p)
+          } else {
+            val pages =
+              maps.mapIndexed { index, map ->
+                painter(app, instance).apply { stop(light, map, index, maps.size, byEndpoint) }
+              }
+            showPages(app, manager, instance, pages)
+          }
+        }
+      }
+    }
+    // Counts and timings only: where anyone is never reaches the log.
+    Log.i(
+      TAG,
+      "refresh outcome=${scene.read.outcome} pull=$pull friends=${friends.size} maps=${scene.maps.size} " +
+        "streets=${scene.maps.count { it.streets }} opened=${scene.read.opened} widgets=${instances.size} " +
+        "scene_ms=${scene.totalMs} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason" +
+        (scene.read.error?.let { " error=$it" } ?: ""),
+    )
+  }
+
+  private fun painter(app: Context, instance: Instance) =
+    WidgetPainter(app, instance.widthDp, instance.heightDp, instance.scale)
+
+  private fun openApp(app: Context): PendingIntent? {
+    val intent = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return null
+    return PendingIntent.getActivity(
+      app,
+      0,
+      intent,
+      PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
+    )
+  }
+
+  private fun show(app: Context, manager: AppWidgetManager, instance: Instance, painter: WidgetPainter) {
+    val views = RemoteViews(app.packageName, R.layout.sc_widget_image)
+    views.setImageViewBitmap(R.id.sc_widget_picture, painter.finish())
+    openApp(app)?.let { views.setOnClickPendingIntent(android.R.id.background, it) }
+    manager.updateAppWidget(instance.id, views)
+  }
+
+  private fun showPages(app: Context, manager: AppWidgetManager, instance: Instance, pages: List<WidgetPainter>) {
+    if (pages.size == 1) return show(app, manager, instance, pages[0])
+    val views = RemoteViews(app.packageName, R.layout.sc_widget_flipper)
+    // The launcher applies an update over the views it already has: without this each refresh
+    // would add its pages after the last one's.
+    views.removeAllViews(R.id.sc_widget_flipper)
+    for (page in pages) {
+      val child = RemoteViews(app.packageName, R.layout.sc_widget_page)
+      child.setImageViewBitmap(R.id.sc_widget_picture, page.finish())
+      views.addView(R.id.sc_widget_flipper, child)
+    }
+    openApp(app)?.let { views.setOnClickPendingIntent(android.R.id.background, it) }
+    manager.updateAppWidget(instance.id, views)
+  }
+
+  private const val MAX_STOPS = 4
+  private const val OPEN_APP = "Open streetCryptid"
+  private const val NO_FRIENDS = "No friends yet"
+  private const val NO_POSITION = "Nothing from them yet"
+}

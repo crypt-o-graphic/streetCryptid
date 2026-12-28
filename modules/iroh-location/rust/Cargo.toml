@@ -26,7 +26,6 @@ cli = [
     "dep:clap",
     "dep:dotenvy",
     "dep:irpc",
-    "dep:serde_json",
     "tokio/signal",
 ]
 # OTLP export of `tracing` spans + events (traces AND logs) to a developer-configured collector
@@ -114,7 +113,7 @@ reqwest = { version = "0.12", default-features = false, features = [
     "json",
     "rustls-tls",
 ] }
-serde_json = { version = "1", optional = true }
+serde_json = "1"
 
 # --- developer telemetry (the `otel` feature; see src/telemetry.rs) ---
 # tracing-subscriber moves to a normal dependency (it was already in the tree via iroh, and the
@@ -207,3 +206,10 @@ required-features = ["cli"]
 
 # Profiles and the noq patch live in the workspace root (/Cargo.toml): Cargo ignores both in a
 # member manifest.
+
+# Draws the widgets' maps to PNG files from positions given on the command line, with real
+# tiles: what a widget will show, without a phone (src/widget_scene.rs).
+[[bin]]
+name = "widget-shot"
+path = "src/bin/widget-shot.rs"
+required-features = ["cli"]
