@@ -215,6 +215,8 @@ enum WakeExtensionLedger {
     "published", "unsent", "stale_kit", "no_kit", "kit_expired", "kit_used_up", "all_lapsed",
     "kit_unreadable", "no_position", "seal_failed", "disabled", "locked", "no_identity",
     "no_container", "low_battery", "deadline", "terminated",
+    // The drain's own (`wake_drain.rs`).
+    "nothing_due", "not_ready", "suspended", "failed",
   ]
   private static let counters =
     ["begun", "ended", "died", "other", "fix_fresh", "iroh_finished", "iroh_fetched"]

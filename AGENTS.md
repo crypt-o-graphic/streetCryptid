@@ -276,13 +276,20 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   89 h. The service sends whole groups one identical empty push every two hours. Never send one
   because an entry arrived or a friend asked: that tells Apple who talks to whom. Never give the
   stash a push token or the wake service an endpoint id (ARCHITECTURE §10). Rules on the phone:
-  - **The extension opens none of the app's stores and builds no node on the app's identity.**
-    The suspended app still holds them. The app sets keys aside instead: a wake kit of 12 tickets
-    (reserved `seq` + one ratchet wrap per friend, already stepped past), valid 24 h. Only the app
-    writes `kit.bin`, only the extension writes `spent.bin`. Every publish DELETES the kit before
-    deriving its own wraps, and `WakeKitMinter` mints again 1.5 s after the last publish of a
-    burst. Do not mint per publish without the debounce: each mint steps every friend's chain 12
-    positions.
+  - **The extension runs the app's own drain over the shared state, and builds no node on the
+    app's identity** (`wake_drain.rs`, `docs/social/ONE-PATH.md`). It opens the stores in the
+    App Group per wake (counter, gate, outbox, recipients, sessions, trail log), runs
+    `DrainEngine`, and seals with `seal_ratcheted`, the function the app's node seals with. It
+    cannot open the app's replica, so the iroh-docs author key is kept beside the namespace
+    book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
+    stores per wake and never keep one across wakes: iOS reuses the process, and only the app
+    writes the recipients, the carriers and the relay settings.
+  - **The wake kit is the fallback until the drain has run on a physical iPhone**, and is
+    then deleted. A kit is 12 tickets (reserved `seq` + one ratchet wrap per friend, already
+    stepped past), valid 24 h. Only the app writes `kit.bin`, only the extension writes
+    `spent.bin`. Every publish DELETES the kit before deriving its own wraps, and
+    `WakeKitMinter` mints again 1.5 s after the last publish of a burst. Do not mint per
+    publish without the debounce: each mint steps every friend's chain 12 positions.
   - **One wake is one fix, one seal and one iroh push**, to the stash and the repeaters carrying
     the trail: a throwaway endpoint identity, an in-memory replica of our own namespace, and the
     app's own `TrailDocs::push`. There is no HTTP road (the stash's batch endpoint is being shut

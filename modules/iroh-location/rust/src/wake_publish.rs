@@ -45,9 +45,9 @@ use crate::{
 
 /// An iroh push is not started with less than this left: binding an endpoint, reaching a relay
 /// and one reconciliation do not fit in less, and a push cut off mid-way tells nobody anything.
-const IROH_MIN_BUDGET: Duration = Duration::from_secs(6);
+pub(crate) const IROH_MIN_BUDGET: Duration = Duration::from_secs(6);
 /// Kept back from the budget for closing the endpoint and for the caller to record the outcome.
-const WIND_DOWN: Duration = Duration::from_secs(2);
+pub(crate) const WIND_DOWN: Duration = Duration::from_secs(2);
 const ENDPOINT_BIND_TIMEOUT: Duration = Duration::from_secs(8);
 const ROUTER_SHUTDOWN_TIMEOUT: Duration = Duration::from_secs(1);
 /// What the wake's own runtime gets to stop its threads. Only a blocking call can use it up: tasks
@@ -230,10 +230,10 @@ pub fn record_wake_extension(event: WakeExtensionEvent) {
 /// never ends, with an endpoint inside. Fifteen wakes in one process on an iPhone SE took its peak
 /// from 8.5 to 17.5 MB, of the roughly 25 MB iOS allows an extension. Those tasks also held the
 /// `wake.push` span open, so no wake ever exported one.
-struct OwnRuntime(Option<tokio::runtime::Runtime>);
+pub(crate) struct OwnRuntime(Option<tokio::runtime::Runtime>);
 
 impl OwnRuntime {
-    fn new() -> std::io::Result<Self> {
+    pub(crate) fn new() -> std::io::Result<Self> {
         tokio::runtime::Builder::new_multi_thread()
             .worker_threads(2)
             .thread_name("sc-wake")
@@ -242,15 +242,32 @@ impl OwnRuntime {
             .map(|runtime| Self(Some(runtime)))
     }
 
-    async fn run(mut self, wake: impl Future<Output = WakeReport> + Send + 'static) -> WakeReport {
-        let Some(runtime) = &self.0 else {
-            return wake.await;
-        };
-        let report = runtime.spawn(wake).await.unwrap_or_else(|error| {
+    pub(crate) async fn run(
+        self,
+        wake: impl Future<Output = WakeReport> + Send + 'static,
+    ) -> WakeReport {
+        self.run_any(wake, |error| {
             let mut report = ended("failed");
-            report.error = Some(short(error));
+            report.error = Some(error);
             report
-        });
+        })
+        .await
+    }
+
+    /// Run `work` on this runtime and end the runtime with it. `failed` makes the answer for
+    /// work that panicked.
+    pub(crate) async fn run_any<T: Send + 'static>(
+        mut self,
+        work: impl Future<Output = T> + Send + 'static,
+        failed: impl FnOnce(String) -> T,
+    ) -> T {
+        let Some(runtime) = &self.0 else {
+            return work.await;
+        };
+        let report = match runtime.spawn(work).await {
+            Ok(report) => report,
+            Err(error) => failed(short(error)),
+        };
         if let Some(runtime) = self.0.take() {
             // It blocks, which a runtime's own threads may not.
             let _ = tokio::task::spawn_blocking(move || {
@@ -369,7 +386,7 @@ pub async fn publish_wake(
     report
 }
 
-fn ended(outcome: &str) -> WakeReport {
+pub(crate) fn ended(outcome: &str) -> WakeReport {
     WakeReport {
         outcome: outcome.to_owned(),
         iroh: "none".to_owned(),
@@ -377,7 +394,7 @@ fn ended(outcome: &str) -> WakeReport {
     }
 }
 
-fn short(error: impl std::fmt::Display) -> String {
+pub(crate) fn short(error: impl std::fmt::Display) -> String {
     let mut text = error.to_string();
     text.truncate(160);
     text
@@ -511,7 +528,18 @@ async fn run(
             report.iroh = "skipped".to_owned();
         } else {
             let at = Instant::now();
-            match iroh_push(plan, &ticket.author, envelope, peers, budget).await {
+            let carry = Carry {
+                namespace_secret: plan.namespace_secret,
+                docs_author: plan.docs_author,
+                relay_urls: plan.relay_urls.clone(),
+                relay_auth_token: plan.relay_auth_token.clone(),
+                relay_enabled: plan.relay_enabled,
+            };
+            let entries = vec![Entry {
+                null: false,
+                envelope,
+            }];
+            match iroh_push(&carry, &ticket.author, entries, peers, budget).await {
                 Ok((finished, fetched)) => {
                     report.iroh = "pushed".to_owned();
                     report.iroh_finished = finished;
@@ -551,13 +579,39 @@ fn finished_peers(report: &PushReport) -> HashSet<[u8; 32]> {
         .collect()
 }
 
-/// Bring up an endpoint and a one-namespace replica in memory, write the envelope, and run the
+/// What a short-lived publisher needs to write our trail and reach its carriers.
+pub(crate) struct Carry {
+    /// Our trail namespace's secret: what makes an entry in it ours to write.
+    pub namespace_secret: [u8; 32],
+    /// The iroh-docs author the app signs entries with, so that an entry written here replaces
+    /// the app's in the one slot instead of sitting beside it.
+    pub docs_author: [u8; 32],
+    pub relay_urls: Vec<String>,
+    pub relay_auth_token: String,
+    pub relay_enabled: bool,
+}
+
+impl Drop for Carry {
+    fn drop(&mut self) {
+        use zeroize::Zeroize;
+        self.namespace_secret.zeroize();
+        self.docs_author.zeroize();
+    }
+}
+
+/// One sealed envelope for our trail: the fix lane's slot, or the null lane's.
+pub(crate) struct Entry {
+    pub null: bool,
+    pub envelope: Vec<u8>,
+}
+
+/// Bring up an endpoint and a one-namespace replica in memory, write `entries`, and run the
 /// app's own push against `peers`. Returns how many of them finished a reconciliation, and how many
-/// of those collected the entry's bytes.
-async fn iroh_push(
-    plan: &WakePlan,
+/// of those collected the entries' bytes.
+pub(crate) async fn iroh_push(
+    plan: &Carry,
     author: &[u8],
-    envelope: Vec<u8>,
+    entries: Vec<Entry>,
     peers: Vec<EndpointAddr>,
     budget: Duration,
 ) -> Result<(u32, u32), (&'static str, String)> {
@@ -656,7 +710,14 @@ async fn iroh_push(
         .await
         .map_err(short)?;
         let ns = trail.own_namespace();
-        trail.write(ns, author, envelope).await.map_err(short)?;
+        for entry in entries {
+            let written = if entry.null {
+                trail.write_nul(ns, author, entry.envelope).await
+            } else {
+                trail.write(ns, author, entry.envelope).await
+            };
+            written.map_err(short)?;
+        }
         let settle_on: Vec<[u8; 32]> = peers.iter().map(|addr| *addr.id.as_bytes()).collect();
         let report = trail
             .push_with_grace(

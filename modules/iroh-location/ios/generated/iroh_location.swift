@@ -12814,6 +12814,28 @@ public func setTelemetrySpoolDir(dir: String) -> Bool  {
 })
 }
 /**
+ * [`drain_wake`] for the platform: the state ROOT (the directory the app's node keeps
+ * per-identity state under), the clock read here.
+ *
+ * `fix` is a position measured on this wake, or `None` when there was none: the drain then
+ * repeats the last one under whatever the app last declared, as a heartbeat does.
+ */
+public func wakeDrain(stateRoot: String, identitySeed: Data, fix: LocationFix?, battery: BatteryState, budgetMs: UInt64)async  -> WakeReport  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_wake_drain(FfiConverterString.lower(stateRoot),FfiConverterData.lower(identitySeed),FfiConverterOptionTypeLocationFix.lower(fix),FfiConverterTypeBatteryState_lower(battery),FfiConverterUInt64.lower(budgetMs)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWakeReport_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
  * Record one wake as the extension saw it. See [`WakeExtensionEvent`].
  */
 public func recordWakeExtension(event: WakeExtensionEvent)  {try! rustCall() {
@@ -12938,6 +12960,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_set_telemetry_spool_dir() != 28941) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_wake_drain() != 24443) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_record_wake_extension() != 47605) {

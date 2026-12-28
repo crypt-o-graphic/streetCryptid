@@ -386,8 +386,15 @@ process, and are recorded three ways because that process can be ended at any li
   `available_bytes`, and the peak against `wakes_in_process`: iOS reuses the process, so what a
   wake leaves behind adds up), `wake.low_power`, `wake.wakes_in_process`, `wake.since_last_wake_s`,
   `wake.unfinished_before`, `wake.build`.
-- `wake.push`, from the core (`wake_publish.rs`), with `sc.author` / `sc.seq` /
-  `sc.entry_hash` so it joins the stash's `stash.entry.received` and a friend's read:
+- `wake.push`, from the core, with `sc.author` / `sc.seq` so it joins the stash's
+  `stash.entry.received` and a friend's read. `wake.path = drain` is the app's own drain run by
+  the extension over the shared state (`wake_drain.rs`): its `wake.outcome` is `published` /
+  `unsent` / `nothing_due` (the slot was already covered) / `all_lapsed` / `no_position` /
+  `suspended` (critical battery) / `not_ready` (`wake.error` names what the state directory
+  lacks; the wake then spends a kit ticket if there is one) / `failed`, and under it are the
+  app's own `engine.ingest` or `engine.heartbeat` and one `publish.fix` per envelope, which
+  carries `sc.entry_hash`. Without `wake.path` it is a kit ticket (`wake_publish.rs`), with
+  `sc.entry_hash` on the span itself:
   `wake.outcome` (`published` / `unsent` / `stale_kit` / `no_kit` / `kit_expired` /
   `kit_used_up` / `all_lapsed` / `kit_unreadable` / `no_position` / `seal_failed`),
   `wake.tickets_left`, `wake.kit_age_ms` (how long the app has been silent),

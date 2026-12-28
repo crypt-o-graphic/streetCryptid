@@ -72,6 +72,8 @@ pub mod session_store;
 pub mod sessions;
 mod stash;
 pub mod transport;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod wake_drain;
 pub mod wake_kit;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod wake_publish;
@@ -1635,10 +1637,7 @@ impl LocationNode {
 
     /// The stored app limits, 0 when none were set or the file is unreadable.
     fn stored_sharing_limits(&self) -> u8 {
-        std::fs::read_to_string(self.state_dir.join(SHARING_LIMITS_FILE))
-            .ok()
-            .and_then(|raw| raw.trim().parse::<u8>().ok())
-            .map_or(0, |bits| bits & APP_LIMITS)
+        sharing_limits_in(&self.state_dir)
     }
 
     /// The stored [`dial_gate::DataMode`], `Balanced` when none was ever set or the file is
@@ -2668,20 +2667,7 @@ impl LocationNode {
         let Ok(store) = self.recipient_store().await else {
             return;
         };
-        let mut report = recipients::SealReport {
-            at: now_ms(),
-            recipients: total as u32,
-            dropped: dropped.len() as u32,
-            dropped_peers: dropped.to_vec(),
-            ..Default::default()
-        };
-        for entry in dropped {
-            match entry.rsplit_once(':').map(|(_, reason)| reason) {
-                Some("lapsed") => report.lapsed += 1,
-                Some("no_session") => report.no_session += 1,
-                _ => report.other += 1,
-            }
-        }
+        let report = seal_report(total, dropped);
         store.record_seal(report);
     }
 
@@ -2810,70 +2796,7 @@ impl LocationNode {
         trail: Option<&docs::TrailDocs>,
     ) -> Result<Vec<RatchetEvent>, LocationError> {
         let manager = self.session_manager().await?;
-        let now = now_ms();
-
-        let mut verified = sealed
-            .into_iter()
-            .filter_map(|bytes| crypto::verify_v3(&bytes).ok())
-            .filter(|envelope| envelope.author != self.author)
-            .collect::<Vec<_>>();
-        // The fix and null lanes occupy separate LWW slots. If both current slots address us
-        // (for example just after a sharing-direction change), open them in seq order so the
-        // newer one does not advance the ratchet past the older activity record first.
-        verified.sort_unstable_by_key(|envelope| (envelope.author, envelope.seq));
-
-        let mut out = Vec::new();
-        for verified in verified {
-            let author = verified.author.to_vec();
-            // Who served this author's slot in the reconciliation that just ran. Absent for an
-            // entry that was already in the replica — this reports delivery, never mere presence.
-            // Asked before the open, so the open and the keep are one step under one lock.
-            let via = match trail {
-                Some(trail) => trail.serving_peer(&author).await,
-                None => None,
-            };
-            let payload = match manager.open_keeping(&author, &verified, now, via) {
-                Ok(payload) => payload,
-                Err(err) => {
-                    tracing::debug!(
-                        sc.author = %telemetry::short_hex(&author),
-                        sc.seq = verified.seq,
-                        sc.drop_reason = %err,
-                        "ratcheted envelope not opened"
-                    );
-                    continue;
-                }
-            };
-            let fix = match decode_fix_payload(&payload) {
-                Ok(fix) => fix,
-                Err(err) => {
-                    tracing::debug!(
-                        sc.author = %telemetry::short_hex(&author),
-                        sc.seq = verified.seq,
-                        error = %err,
-                        "ratchet response payload could not be decoded"
-                    );
-                    continue;
-                }
-            };
-            let kind = if fix.is_some() { "fix" } else { "null" };
-            tracing::debug!(
-                sc.author = %telemetry::short_hex(&author),
-                sc.seq = verified.seq,
-                sc.lane = kind,
-                source = "durable",
-                "ratchet response received"
-            );
-            out.push(RatchetEvent {
-                author,
-                seq: verified.seq,
-                ts: verified.ts,
-                kind: kind.to_string(),
-                fix,
-                via_peer: via.map(|id| encode_hex(&id)),
-            });
-        }
-        Ok(out)
+        Ok(receive_into(&manager, &self.author, sealed, trail).await)
     }
 
     /// [`Self::receive_from_replica`] for a caller with nobody to hand the result to (a pull):
@@ -3429,6 +3352,8 @@ impl LocationNode {
             .await
             .map_err(|e| LocationError::Network(e.to_string()))?,
         );
+        // For a process that publishes without this replica (`wake_drain.rs`).
+        keep_trail_author(&self.state_dir, &trail).await;
         let profile = Arc::new(
             ProfileDocs::init(
                 docs,
@@ -6388,21 +6313,8 @@ impl LocationNode {
         let docs_author = trail.own_author_secret().await.map_err(net)?;
         let config = self.delivery_config().await?;
         let stash_id = self.peer_roles().await.stash().copied();
-        // The stash, then every repeater carrying our trail. Friends' phones are left out: a wake has no evidence any of them is awake.
-        let mut peers: Vec<EndpointAddr> = config
-            .push_tickets()
-            .iter()
-            .filter_map(|ticket| ticket.parse::<EndpointTicket>().ok())
-            .map(|ticket| relay::scrub_addr(ticket.endpoint_addr().clone()))
-            .filter(|addr| stash_id.as_ref() == Some(addr.id.as_bytes()))
-            .collect();
-        if let Ok(book) = self.roster_book().await {
-            peers.extend(repeater::push_carriers(
-                &book.states(),
-                &self.author,
-                &peers,
-            ));
-        }
+        let rosters = self.roster_book().await.ok();
+        let peers = carrier_peers(&config, stash_id.as_ref(), rosters.as_deref(), &self.author);
         let transport = self
             .transport_store()
             .await?
@@ -6503,53 +6415,30 @@ impl LocationNode {
             dropped_peers = tracing::field::Empty,
         );
         async move {
-            let peers = recipient_endpoints
-                .iter()
-                .map(|hex| decode_endpoint(hex).map(|e| e.to_vec()))
-                .collect::<Result<Vec<_>, _>>()?;
             let manager = self.session_manager().await?;
-
-            let payload = encode_fix_payload(fix.as_ref())?;
             // Persist-before-publish: every counter these wraps represent is on disk before the
-            // seal below, let alone the write (§4.2).
-            let set = {
+            // seal, let alone the write (§4.2).
+            let sealed = {
                 // Any wrap derived here overtakes every ticket in the wake kit, so the kit goes
                 // first, under the gate a mint holds.
                 let _kit = self.wake_kit_gate.lock().unwrap_or_else(|e| e.into_inner());
                 self.clear_wake_kit("publish");
-                manager
-                    .next_wraps(&peers, now_ms())
-                    .map_err(|e| LocationError::Network(e.to_string()))?
+                seal_ratcheted(
+                    &manager,
+                    &self.identity_seed,
+                    &self.author,
+                    seq,
+                    fix.as_ref(),
+                    ts,
+                    &recipient_endpoints,
+                )?
             };
-            let dropped: Vec<String> = set
-                .dropped
-                .iter()
-                .map(|(peer, reason)| format!("{}:{}", encode_hex(peer), reason.as_str()))
-                .collect();
-            record_wrap_drops(&set.dropped);
-
+            let dropped = sealed.dropped;
             // Every recipient dropped means this envelope reaches nobody. Writing it anyway would
             // burn a `seq` and leave a wrap-less envelope in the replica for the stash to hold.
-            if set.wraps.is_empty() {
+            let Some(envelope) = sealed.envelope else {
                 return Ok(dropped);
-            }
-
-            let envelope = crypto::seal_v3(
-                &self.identity_seed,
-                &self.author,
-                seq,
-                ts,
-                DOCS_MESH_EPOCH,
-                &payload,
-                set.wraps,
-            )?;
-            if let Some(v) = crypto::envelope_version(&envelope) {
-                tracing::Span::current().record("sc.envelope", v);
-            }
-            tracing::Span::current().record(
-                "sc.entry_hash",
-                tracing::field::display(telemetry::envelope_hash(&envelope)),
-            );
+            };
 
             let started = self.live().await?;
             let ns = started.trail.own_namespace();
@@ -6564,6 +6453,224 @@ impl LocationNode {
         .instrument(span)
         .await
     }
+}
+
+/// Where the node keeps its iroh-docs author key in `state_dir`, beside the namespace book.
+///
+/// The key lives in the replica store, which a second process cannot open while the app holds
+/// it. A wake signs with the same author so that its entry replaces the app's in the one slot
+/// instead of sitting beside it (`wake_drain.rs`). Protected like the namespace secret next to
+/// it: by the directory's file protection, and never backed up.
+pub(crate) const TRAIL_AUTHOR_FILE: &str = "trail-author.key";
+
+/// Keep [`TRAIL_AUTHOR_FILE`] in step with the replica. Best-effort: without it a wake cannot
+/// publish and says so (`not_ready`), and the app is unaffected.
+async fn keep_trail_author(state_dir: &std::path::Path, trail: &TrailDocs) {
+    let secret = match trail.own_author_secret().await {
+        Ok(secret) => secret,
+        Err(error) => {
+            tracing::warn!(%error, "trail author: could not be read from the replica");
+            return;
+        }
+    };
+    let path = state_dir.join(TRAIL_AUTHOR_FILE);
+    if std::fs::read(&path).is_ok_and(|held| held == secret) {
+        return;
+    }
+    if let Err(error) = durable::write_atomic(state_dir, &path, &secret) {
+        tracing::warn!(%error, "trail author: could not be kept in the state directory");
+    }
+}
+
+/// The stash, then every repeater carrying our trail: who a publish with no evidence that any
+/// friend is awake reconciles with. Friends' phones are left out.
+pub(crate) fn carrier_peers(
+    config: &delivery::DeliveryConfig,
+    stash_id: Option<&[u8; 32]>,
+    rosters: Option<&repeater::RosterBook>,
+    author: &[u8; 32],
+) -> Vec<EndpointAddr> {
+    let mut peers: Vec<EndpointAddr> = config
+        .push_tickets()
+        .iter()
+        .filter_map(|ticket| ticket.parse::<EndpointTicket>().ok())
+        .map(|ticket| relay::scrub_addr(ticket.endpoint_addr().clone()))
+        .filter(|addr| stash_id == Some(addr.id.as_bytes()))
+        .collect();
+    if let Some(book) = rosters {
+        peers.extend(repeater::push_carriers(&book.states(), author, &peers));
+    }
+    peers
+}
+
+/// The app's stored `LIMIT_*` bits in `state_dir`, 0 when none were ever set.
+pub(crate) fn sharing_limits_in(state_dir: &std::path::Path) -> u8 {
+    std::fs::read_to_string(state_dir.join(SHARING_LIMITS_FILE))
+        .ok()
+        .and_then(|raw| raw.trim().parse::<u8>().ok())
+        .map_or(0, |bits| bits & APP_LIMITS)
+}
+
+/// What one seal left out, as the health record reads it.
+pub(crate) fn seal_report(total: usize, dropped: &[String]) -> recipients::SealReport {
+    let mut report = recipients::SealReport {
+        at: now_ms(),
+        recipients: total as u32,
+        dropped: dropped.len() as u32,
+        dropped_peers: dropped.to_vec(),
+        ..Default::default()
+    };
+    for entry in dropped {
+        match entry.rsplit_once(':').map(|(_, reason)| reason) {
+            Some("lapsed") => report.lapsed += 1,
+            Some("no_session") => report.no_session += 1,
+            _ => report.other += 1,
+        }
+    }
+    report
+}
+
+/// Open `sealed` friend envelopes against `manager`, keeping each friend's newest position
+/// (`SessionManager::open_keeping`), and return what opened.
+///
+/// The one receive, for every process: a node (`LocationNode::receive_sealed_from`) and a
+/// process with no node at all (`widget_receive.rs`). `trail` names who served each entry, when
+/// the caller has a replica to ask.
+pub(crate) async fn receive_into(
+    manager: &sessions::SessionManager,
+    own_author: &[u8; 32],
+    sealed: Vec<Vec<u8>>,
+    trail: Option<&docs::TrailDocs>,
+) -> Vec<RatchetEvent> {
+    let now = now_ms();
+
+    let mut verified = sealed
+        .into_iter()
+        .filter_map(|bytes| crypto::verify_v3(&bytes).ok())
+        .filter(|envelope| envelope.author != *own_author)
+        .collect::<Vec<_>>();
+    // The fix and null lanes occupy separate LWW slots. If both current slots address us
+    // (for example just after a sharing-direction change), open them in seq order so the
+    // newer one does not advance the ratchet past the older activity record first.
+    verified.sort_unstable_by_key(|envelope| (envelope.author, envelope.seq));
+
+    let mut out = Vec::new();
+    for verified in verified {
+        let author = verified.author.to_vec();
+        // Who served this author's slot in the reconciliation that just ran. Absent for an
+        // entry that was already in the replica — this reports delivery, never mere presence.
+        // Asked before the open, so the open and the keep are one step under one lock.
+        let via = match trail {
+            Some(trail) => trail.serving_peer(&author).await,
+            None => None,
+        };
+        let payload = match manager.open_keeping(&author, &verified, now, via) {
+            Ok(payload) => payload,
+            Err(err) => {
+                tracing::debug!(
+                    sc.author = %telemetry::short_hex(&author),
+                    sc.seq = verified.seq,
+                    sc.drop_reason = %err,
+                    "ratcheted envelope not opened"
+                );
+                continue;
+            }
+        };
+        let fix = match decode_fix_payload(&payload) {
+            Ok(fix) => fix,
+            Err(err) => {
+                tracing::debug!(
+                    sc.author = %telemetry::short_hex(&author),
+                    sc.seq = verified.seq,
+                    error = %err,
+                    "ratchet response payload could not be decoded"
+                );
+                continue;
+            }
+        };
+        let kind = if fix.is_some() { "fix" } else { "null" };
+        tracing::debug!(
+            sc.author = %telemetry::short_hex(&author),
+            sc.seq = verified.seq,
+            sc.lane = kind,
+            source = "durable",
+            "ratchet response received"
+        );
+        out.push(RatchetEvent {
+            author,
+            seq: verified.seq,
+            ts: verified.ts,
+            kind: kind.to_string(),
+            fix,
+            via_peer: via.map(|id| encode_hex(&id)),
+        });
+    }
+    out
+}
+
+/// One sealed envelope, and who it had to leave out.
+pub(crate) struct SealedEnvelope {
+    /// `None` when every recipient was dropped: there is nothing worth writing.
+    pub envelope: Option<Vec<u8>>,
+    /// Who was left out, as `<endpoint hex>:<reason>`.
+    pub dropped: Vec<String>,
+}
+
+/// Seal one envelope for `recipient_endpoints`: step each friend's sending chain, then seal.
+///
+/// The one place an envelope of ours is sealed, whichever process is awake: the app's node
+/// (`LocationNode::write_ratcheted`) and a wake's drain (`wake_drain.rs`) both come here, against
+/// the one session store. `fix: None` is the null lane. Must be called on the current span of
+/// the write: it records the envelope version, the entry hash and the drops there.
+pub(crate) fn seal_ratcheted(
+    manager: &sessions::SessionManager,
+    identity_seed: &[u8; 32],
+    author: &[u8; 32],
+    seq: u64,
+    fix: Option<&LocationFix>,
+    ts: u64,
+    recipient_endpoints: &[String],
+) -> Result<SealedEnvelope, LocationError> {
+    let peers = recipient_endpoints
+        .iter()
+        .map(|hex| decode_endpoint(hex).map(|e| e.to_vec()))
+        .collect::<Result<Vec<_>, _>>()?;
+    let payload = encode_fix_payload(fix)?;
+    let set = manager
+        .next_wraps(&peers, now_ms())
+        .map_err(|e| LocationError::Network(e.to_string()))?;
+    let dropped: Vec<String> = set
+        .dropped
+        .iter()
+        .map(|(peer, reason)| format!("{}:{}", encode_hex(peer), reason.as_str()))
+        .collect();
+    record_wrap_drops(&set.dropped);
+    if set.wraps.is_empty() {
+        return Ok(SealedEnvelope {
+            envelope: None,
+            dropped,
+        });
+    }
+    let envelope = crypto::seal_v3(
+        identity_seed,
+        author,
+        seq,
+        ts,
+        DOCS_MESH_EPOCH,
+        &payload,
+        set.wraps,
+    )?;
+    if let Some(v) = crypto::envelope_version(&envelope) {
+        tracing::Span::current().record("sc.envelope", v);
+    }
+    tracing::Span::current().record(
+        "sc.entry_hash",
+        tracing::field::display(telemetry::envelope_hash(&envelope)),
+    );
+    Ok(SealedEnvelope {
+        envelope: Some(envelope),
+        dropped,
+    })
 }
 
 /// Turn a ratcheted write's dropped list into what the drain needs to know about it.

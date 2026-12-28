@@ -1,9 +1,10 @@
 # One group, one send, one receive
 
-> Status: **steps 1 to 3 are built on `feat/one-path` (2026-12-27); steps 4 and 5 are not.** The
-> wake kit (`wake_kit.rs`, [`LOCATION-PUSH-PLAN.md`](./LOCATION-PUSH-PLAN.md)) is untouched and
-> still what the push extension publishes with. See "Order of work" for what each step turned
-> out to be. The amendment to [`FORWARD-SECRECY.md`](./FORWARD-SECRECY.md) for step 2 is in
+> Status: **steps 1 to 3 are built on `feat/one-path` (2026-12-27), and the first half of step 4
+> (2026-12-28): the push extension runs the app's drain (`wake_drain.rs`).** The wake kit
+> (`wake_kit.rs`, [`LOCATION-PUSH-PLAN.md`](./LOCATION-PUSH-PLAN.md)) is still minted and is
+> what a wake falls back to; it is deleted once the drain has run on a physical iPhone. See
+> "Order of work" for what each step turned out to be. The amendment to [`FORWARD-SECRECY.md`](./FORWARD-SECRECY.md) for step 2 is in
 > that document (§4.4); the one for steps 4 and 5 is still the draft at the end of this one.
 
 ## The idea
@@ -137,13 +138,23 @@ Each step ships alone and leaves the app working.
    a cleanup, not a dependency.
 3. **Built for iOS.** The state root moves into the group in one rename
    (`WakeShared.resolveStateRoot`). Android needs no move: its widgets run in the app's process.
-4. **Not built.** The push extension runs the real drain; delete the wake kit. What it needs,
-   found while building 1 to 3: a node that seals as the app's identity while dialling as a
-   throwaway endpoint, over an in-memory replica (today `LocationNode` uses one key for both);
-   the docs author key and the delivery peers readable from the state directory (they live in
-   the replica store and in memory); and the recipients store reading under the lock. It must
-   be tried on a physical iPhone before the kit is deleted: a location push cannot be delivered
-   to a simulator's extension, and this is the path that keeps a parked phone on the map.
+4. **Half built.** The push extension runs the real drain (`wake_drain.rs`): `DrainEngine` over
+   the stores in the group, sealed by the function the app's node seals with
+   (`seal_ratcheted`), and carried out through the in-memory replica the kit's publish already
+   used. It turned out to need no node at all, only the stores, and one thing that was not on
+   disk: the iroh-docs author key, which the node now keeps beside the namespace book
+   (`trail-author.key`). The carriers, the relay settings and the recipients were already
+   files; only the app writes them, and a wake opens them fresh, so they needed no change (the
+   seal report, which a wake does write, is read from its file). `tests/wake_drain.rs` runs it
+   as a second process while the app's node holds every store, and the app then carries on
+   from the counter, the ratchet and the trail log the wake left. Two differences from the
+   app's drain remain, both shared with the kit: an envelope no carrier collected is gone with
+   the wake's replica, and session recovery does not run (a wake holds no friend namespace).
+   **Not done: deleting the kit.** A location push cannot be delivered to a simulator's
+   extension, and this is the path that keeps a parked phone on the map, so the kit stays as
+   the fallback (`not_ready`) until `wake.push{wake.path=drain}` has been seen from a
+   physical iPhone. Then: delete `wake_kit.rs`, `WakeKitMinter`, the kit half of
+   `wake_publish.rs` and the fallback in `LocationPushService.swift`.
 5. **Not built.** The widget extension: join the group, pull (`friend_peek::pull_sealed`),
    `receive_sealed`, draw.
 

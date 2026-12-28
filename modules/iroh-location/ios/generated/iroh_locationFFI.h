@@ -1115,6 +1115,11 @@ uint64_t uniffi_iroh_location_fn_func_push_telemetry_now(void
 int8_t uniffi_iroh_location_fn_func_set_telemetry_spool_dir(RustBuffer dir, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_DRAIN
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_DRAIN
+uint64_t uniffi_iroh_location_fn_func_wake_drain(RustBuffer state_root, RustBuffer identity_seed, RustBuffer fix, RustBuffer battery, uint64_t budget_ms
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_WAKE_EXTENSION
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_WAKE_EXTENSION
 void uniffi_iroh_location_fn_func_record_wake_extension(RustBuffer event, RustCallStatus *_Nonnull out_status
@@ -1550,6 +1555,12 @@ uint16_t uniffi_iroh_location_checksum_func_push_telemetry_now(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_TELEMETRY_SPOOL_DIR
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_TELEMETRY_SPOOL_DIR
 uint16_t uniffi_iroh_location_checksum_func_set_telemetry_spool_dir(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_DRAIN
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_DRAIN
+uint16_t uniffi_iroh_location_checksum_func_wake_drain(void
     
 );
 #endif

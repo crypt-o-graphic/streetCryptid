@@ -7,10 +7,11 @@ import UIKit
 ///
 /// ## What one wake does
 ///
-/// Takes ONE fresh position, then hands it to `wakePublish` in the Rust core, which spends a
-/// ticket from the wake kit the app left behind and pushes the envelope over iroh to the stash
-/// and to the repeaters carrying this phone's trail. That is all. It opens none of the app's stores, starts
-/// no node of the app's identity, pulls nothing and wakes nothing else.
+/// Takes ONE fresh position, then hands it to `wakeDrain` in the Rust core, which runs the app's
+/// own drain over the state the app keeps in the App Group (`docs/social/ONE-PATH.md`) and pushes
+/// what it seals over iroh to the stash and to the repeaters carrying this phone's trail. Until
+/// the app has moved its state there, `wakePublish` spends a ticket from the wake kit instead.
+/// That is all. It starts no node of the app's identity, pulls nothing and wakes nothing else.
 ///
 /// This target is NOT part of the pod. It is three source files (this one, `WakeShared.swift`
 /// and the generated bindings) linked against the same Rust library the app uses, so there is
@@ -108,25 +109,42 @@ final class LocationPushService: NSObject, CLLocationPushServiceExtension,
     }
     let lowBattery = battery.level.map { $0 < 0.15 && !battery.charging } ?? false
 
+    let lowPower = ProcessInfo.processInfo.isLowPowerModeEnabled
+    // The app's own drain over the state the app keeps in the group, when it is there: the
+    // real counter, gate and ratchet, nothing set aside (`wake_drain.rs`). Before the app has
+    // moved its state there (or kept what a drain needs beside it) the drain answers
+    // `not_ready`, and the wake spends a ticket from the kit instead.
+    let stateRoot = WakeShared.movedStateRoot
+    let hasKit = WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
+
     let publish: (CLLocation?) -> Void = { [weak self] location in
       guard let self else { return }
-      let spent = Date().timeIntervalSince(self.started)
-      let budget = max(0, Self.allowanceSeconds - spent - Self.reserveSeconds)
-      self.budgetMs = UInt64(budget * 1000)
       let fix = location.map(Self.locationFix)
-      let budgetMs = self.budgetMs
+      let remainingMs: () -> UInt64 = {
+        let spent = Date().timeIntervalSince(self.started)
+        return UInt64(max(0, Self.allowanceSeconds - spent - Self.reserveSeconds) * 1000)
+      }
+      self.budgetMs = remainingMs()
       Task {
+        if let stateRoot {
+          let report = await wakeDrain(
+            stateRoot: stateRoot.path, identitySeed: seed, fix: fix,
+            battery: BatteryState(
+              level: battery.level ?? 1.0, charging: battery.charging, lowPower: lowPower),
+            budgetMs: self.budgetMs)
+          if report.outcome != "not_ready" || !hasKit {
+            return self.finish(report.outcome, report: report)
+          }
+        }
         let report = await wakePublish(
           kitDir: kitDir.path, identitySeed: seed, fix: fix, lowBattery: lowBattery,
-          budgetMs: budgetMs)
+          budgetMs: remainingMs())
         self.finish(report.outcome, report: report)
       }
     }
 
-    // No kit, no publish: do not turn the GPS on to learn that.
-    guard let kit = WakeShared.kitFile, FileManager.default.fileExists(atPath: kit.path) else {
-      return publish(nil)
-    }
+    // Nothing to publish with: do not turn the GPS on to learn that.
+    guard stateRoot != nil || hasKit else { return publish(nil) }
     requestFix { [weak self] location, outcome in
       guard let self else { return }
       self.fix = location
@@ -157,8 +175,10 @@ final class LocationPushService: NSObject, CLLocationPushServiceExtension,
     ending.irohFinished = report?.irohFinished ?? 0
     ending.iroh = report?.iroh ?? "none"
     ending.irohFetched = report?.irohFetched ?? 0
-    ending.ticketsLeft = report.flatMap { $0.seq == nil ? nil : $0.ticketsLeft }
-    ending.kitAgeMs = report.flatMap { $0.seq == nil ? nil : $0.kitAgeMs }
+    // Only a wake that spent a ticket has these: a drain's report leaves both at zero.
+    let fromKit = report.map { $0.seq != nil && $0.kitAgeMs > 0 } ?? false
+    ending.ticketsLeft = fromKit ? report?.ticketsLeft : nil
+    ending.kitAgeMs = fromKit ? report?.kitAgeMs : nil
     ending.wallMs = wallMs
     ending.footprintPeak = memory.peak
     ending.error = error ?? report?.error
