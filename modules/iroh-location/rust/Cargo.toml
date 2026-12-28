@@ -199,5 +199,11 @@ name = "pair-bench"
 path = "src/bin/pair-bench.rs"
 required-features = ["cli"]
 
+# One widget-style peek in its own process, for its peak memory (`src/friend_peek.rs`).
+[[bin]]
+name = "peek-probe"
+path = "src/bin/peek-probe.rs"
+required-features = ["cli"]
+
 # Profiles and the noq patch live in the workspace root (/Cargo.toml): Cargo ignores both in a
 # member manifest.

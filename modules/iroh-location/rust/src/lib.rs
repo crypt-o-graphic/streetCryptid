@@ -31,6 +31,8 @@ pub mod delivery;
 pub mod dial_gate;
 mod docs;
 mod durable;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod friend_peek;
 /// `friend.pull` spans: a native runtime's receive-side pull, with what it cost against the OS's
 /// background allowance (see the module docs).
 pub mod friend_pull;

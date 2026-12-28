@@ -1065,6 +1065,42 @@ impl TrailDocs {
         })
     }
 
+    /// A replica that holds only friends' trail namespaces, each by its public id (a read
+    /// capability), for a process that reads without the app's stores (`friend_peek.rs`).
+    ///
+    /// `docs` is expected to be in memory and empty. There is no namespace of our own here and
+    /// nothing is written; the author is one nobody else will see.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub async fn for_reader(
+        docs: Docs,
+        blobs: BlobsStore,
+        namespaces: &[[u8; 32]],
+    ) -> Result<Self> {
+        let author = docs.author_create().await?;
+        let mut handles = HashMap::new();
+        for id in namespaces {
+            let doc = docs
+                .import_namespace(iroh_docs::Capability::Read(NamespaceId::from(*id)))
+                .await?;
+            handles.insert(*id, doc);
+        }
+        Ok(Self {
+            docs,
+            blobs,
+            downloader: std::sync::OnceLock::new(),
+            author,
+            // Never in `handles`, so no pass reconciles it.
+            own_ns: iroh_docs::NamespaceSecret::from_bytes(&rand::random::<[u8; 32]>()).id(),
+            handles: Mutex::new(handles),
+            book: None,
+            serving_peers: Arc::new(Mutex::new(HashMap::new())),
+            observer: None,
+            watchers: std::sync::Mutex::new(HashMap::new()),
+            stranded_backoff: StrandedBackoff::default(),
+            uploaded: Default::default(),
+        })
+    }
+
     /// The secret of the iroh-docs author this replica signs entries with, for the wake kit.
     pub async fn own_author_secret(&self) -> Result<[u8; 32]> {
         let author = self
@@ -1420,26 +1456,32 @@ impl TrailDocs {
         let mut out = Vec::new();
         for ns in self.namespaces().await {
             let doc = self.doc_for(ns).await?;
-            let query = Query::single_latest_per_key().build();
-            let stream = doc.get_many(query).await?;
-            tokio::pin!(stream);
-            while let Some(entry) = stream.next().await {
-                let entry = entry?;
-                let is_fix = decode_key(entry.key()).is_some();
-                let is_null = decode_nul_key(entry.key()).is_some();
-                if !is_fix && !is_null {
-                    continue; // resync record, or a key an older build left behind
-                }
-                match self.blobs.blobs().get_bytes(entry.content_hash()).await {
-                    Ok(bytes) => out.push(bytes.to_vec()),
-                    // Content not local. Not counted here — this runs on every read, and a read
-                    // never dials — but it is not left to chance either: every pull settles
-                    // these (`settle_stranded`) and reports them on `trail.sync`.
-                    Err(_) => continue,
-                }
-            }
+            self.read_sealed_into(&doc, &mut out).await?;
         }
         Ok(out)
+    }
+
+    /// One namespace's share of [`Self::read_latest_sealed`].
+    async fn read_sealed_into(&self, doc: &Doc, out: &mut Vec<Vec<u8>>) -> Result<()> {
+        let query = Query::single_latest_per_key().build();
+        let stream = doc.get_many(query).await?;
+        tokio::pin!(stream);
+        while let Some(entry) = stream.next().await {
+            let entry = entry?;
+            let is_fix = decode_key(entry.key()).is_some();
+            let is_null = decode_nul_key(entry.key()).is_some();
+            if !is_fix && !is_null {
+                continue; // resync record, or a key an older build left behind
+            }
+            match self.blobs.blobs().get_bytes(entry.content_hash()).await {
+                Ok(bytes) => out.push(bytes.to_vec()),
+                // Content not local. Not counted here — this runs on every read, and a read
+                // never dials — but it is not left to chance either: every pull settles
+                // these (`settle_stranded`) and reports them on `trail.sync`.
+                Err(_) => continue,
+            }
+        }
+        Ok(())
     }
 
     /// Every friend slot (`fix`, `nul`, `rsy`) whose newest entry is here without its bytes.
@@ -2322,6 +2364,58 @@ impl TrailDocs {
             ));
         }
         Ok(pass)
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl TrailDocs {
+    /// A pull for a process short of memory (`friend_peek.rs`): reconcile every namespace with
+    /// `peers`, at most `batch` at a time, and return the newest sealed slots.
+    ///
+    /// Each namespace is read and then **closed** as soon as its reconciliation ends, and that
+    /// is the point. A namespace in the live engine holds two event queues (about 106 KB), a
+    /// gossip topic and its share of a connection for as long as it is open; measured
+    /// 2026-12-27, a pass that kept all of them cost about 0.6 MB a friend. Nothing can be read
+    /// from this replica afterwards.
+    pub async fn pull_sealed_batched(
+        &self,
+        peers: Vec<EndpointAddr>,
+        deadline: Option<Instant>,
+        batch: usize,
+    ) -> Result<(SyncPass, Vec<Vec<u8>>)> {
+        let namespaces = self.namespaces().await;
+        let mut pass = SyncPass {
+            namespaces: namespaces.len(),
+            ..SyncPass::default()
+        };
+        let mut sealed = Vec::new();
+        for chunk in namespaces.chunks(batch.max(1)) {
+            let results = join_all(chunk.iter().map(|ns| {
+                let peers = peers.clone();
+                async move {
+                    let result = self.sync_ns(*ns, peers, deadline).await;
+                    let mut read = Vec::new();
+                    if let Some(doc) = self.handles.lock().await.remove(&ns.to_bytes()) {
+                        let _ = self.read_sealed_into(&doc, &mut read).await;
+                        let _ = doc.leave().await;
+                        let _ = doc.close().await;
+                    }
+                    (result, read)
+                }
+            }))
+            .await;
+            for (result, read) in results {
+                sealed.extend(read);
+                match result {
+                    Ok((delivered, end)) => {
+                        pass.delivered.extend_from_slice(&delivered);
+                        pass.ends.tally(end);
+                    }
+                    Err(_) => pass.failed += 1,
+                }
+            }
+        }
+        Ok((pass, sealed))
     }
 }
 
