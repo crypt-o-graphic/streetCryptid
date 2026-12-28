@@ -118,8 +118,9 @@ configure that environment before enabling the workflow:
    and `TS_TAILNET` for the ephemeral Tailscale node that reaches it,
    and `DISCORD_WEBHOOK_URL` for the thread the install links are posted to.
    The server behind `DISTRIBUTOR_BASE_URL` is the builds storefront: tailnet-only and
-   sign-in-gated, it hosts every PR's builds and installs them through short-lived links. After
-   the uploads, the notify job tells it which PR and commit each one belongs to
+   sign-in-gated, it hosts the builds of every PR and of main, and installs them through
+   short-lived links. After the uploads, the notify job tells it which PR and commit each one
+   belongs to
    (`scripts/register-storefront-build.sh`), and reports failed builds, so they are listed there.
 4. Approve each pending workflow run separately, including every run created after new commits.
    Do not substitute a persistent PR label for this per-run approval: a label persists when
@@ -184,3 +185,15 @@ must appear in the transcript only inside an `::add-mask::` directive, and nowhe
 Google token endpoint records the assertion it was actually sent and the test asserts that exact
 value was masked, rather than recomputing the signature and reimplementing the code under test.
 Both fakes reject the call outright if a credential arrives on argv.
+
+### Builds of main
+
+The same workflow (`pr-development-builds.yml`) runs on every push to `main` that changes the app,
+with the same profiles and the same upload, so there is always an installable build of `main` that
+is not a store release. They are listed under `main` in streetCryptid on the builds storefront and
+nowhere else: no Discord post, no pull request comment. Only the newest commit is built (a push
+cancels the build before it), and the lanes are chosen against the last commit this workflow
+finished on, so a cancelled or failed build's changes are picked up by the next one. The release
+bump commit is pushed with `GITHUB_TOKEN`, which starts no workflow, so a release does not build
+`main` a second time and a build of `main` carries the previous release's version number. These
+runs also save the caches pull requests read, and prune main's compiler caches to two generations.

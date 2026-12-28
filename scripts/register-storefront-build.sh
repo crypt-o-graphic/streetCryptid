@@ -1,16 +1,17 @@
 #!/usr/bin/env bash
 
-# Tell the builds storefront which PR, commit and platform a build belongs to, so
+# Tell the builds storefront which PR (or branch), commit and platform a build belongs to, so
 # it is listed there and subscribers are told. The storefront is the server the
-# build was uploaded to (scripts/upload-build.sh); an upload alone belongs to no PR.
+# build was uploaded to (scripts/upload-build.sh); an upload alone belongs to nothing.
 #
 # Usage: register-storefront-build.sh <ios|android> <success|failure> [install_path]
 #   install_path is the /get/<id> path upload-build.sh handed forward; required
 #   for a successful build. A failed build has none.
 # Required env: DISTRIBUTOR_BASE_URL, DISTRIBUTOR_TOKEN, APP_SLUG, APP_NAME,
-#   PR_NUMBER, PR_TITLE, COMMIT_SHA
+#   COMMIT_SHA, and either BRANCH (a build of main, listed in that branch's lane)
+#   or PR_NUMBER and PR_TITLE
 # Optional env: APP_REPO (owner/name, lets the storefront archive closed PRs),
-#   PR_URL
+#   BRANCH_URL, PR_URL
 #
 # Public-repo hygiene: the server's URL and host are registered as log masks and
 # nothing here prints them, the install path or the token.
@@ -33,7 +34,11 @@ if [[ "$status" == "success" && ! "$install_path" =~ ^/get/[A-Za-z0-9_-]{1,128}$
   exit 2
 fi
 
-for var in DISTRIBUTOR_BASE_URL DISTRIBUTOR_TOKEN APP_SLUG APP_NAME PR_NUMBER PR_TITLE COMMIT_SHA; do
+required=(DISTRIBUTOR_BASE_URL DISTRIBUTOR_TOKEN APP_SLUG APP_NAME COMMIT_SHA)
+if [[ -z "${BRANCH:-}" ]]; then
+  required+=(PR_NUMBER PR_TITLE)
+fi
+for var in "${required[@]}"; do
   if [[ -z "${!var:-}" ]]; then
     echo "Missing $var." >&2
     exit 1
@@ -48,17 +53,30 @@ if [[ -n "${GITHUB_ACTIONS:-}" ]]; then
   echo "::add-mask::$host"
 fi
 
+# The storefront takes a branch or a pull request, never both.
+if [[ -n "${BRANCH:-}" ]]; then
+  lane="$(
+    jq --null-input --compact-output --arg branch "$BRANCH" --arg url "${BRANCH_URL:-}" \
+      '{branch: $branch} + (if $url == "" then {} else {branch_url: $url} end)'
+  )"
+else
+  lane="$(
+    jq --null-input --compact-output \
+      --argjson number "$PR_NUMBER" --arg title "$PR_TITLE" --arg url "${PR_URL:-}" \
+      '{pr: ({number: $number, title: $title[0:200]} + (if $url == "" then {} else {url: $url} end))}'
+  )"
+fi
+
 payload="$(
   jq --null-input --compact-output \
     --arg slug "$APP_SLUG" --arg name "$APP_NAME" --arg repo "${APP_REPO:-}" \
-    --argjson number "$PR_NUMBER" --arg title "$PR_TITLE" --arg url "${PR_URL:-}" \
+    --argjson lane "$lane" \
     --arg commit "$COMMIT_SHA" --arg platform "$platform" --arg status "$status" \
     --arg path "$install_path" \
     '{
       app: ({slug: $slug, name: $name} + (if $repo == "" then {} else {repo: $repo} end)),
-      pr: ({number: $number, title: $title[0:200]} + (if $url == "" then {} else {url: $url} end)),
       commit: $commit, platform: $platform, status: $status
-    } + (if $path == "" then {} else {install_path: $path} end)'
+    } + $lane + (if $path == "" then {} else {install_path: $path} end)'
 )"
 
 # The token goes in on stdin so it never appears in argv.

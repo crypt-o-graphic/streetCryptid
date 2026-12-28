@@ -15,7 +15,9 @@
 # untested commit in range until some run passes with it.
 #
 # Usage:
-#   scripts/ci-last-green.sh <owner/repo>       ask the GitHub API (needs GH_TOKEN, actions: read)
+#   scripts/ci-last-green.sh <owner/repo> [<workflow.yml>]
+#                                               ask the GitHub API (needs GH_TOKEN, actions: read);
+#                                               ci.yml unless another workflow is named
 #   scripts/ci-last-green.sh --candidates       read candidate SHAs, newest first, from stdin (tests)
 
 set -euo pipefail
@@ -23,7 +25,7 @@ set -euo pipefail
 candidates() {
   # Newest first. `head_sha` of a push run is the commit main pointed at when it was pushed.
   gh api \
-    "repos/$1/actions/workflows/ci.yml/runs?branch=main&event=push&status=success&per_page=30" \
+    "repos/$1/actions/workflows/$2/runs?branch=main&event=push&status=success&per_page=30" \
     --jq '.workflow_runs[].head_sha'
 }
 
@@ -47,14 +49,14 @@ case "${1:-}" in
   */*)
     # An API failure picks nothing, and nothing means every lane: not knowing what changed must
     # never skip a check.
-    if list="$(candidates "$1" 2> /dev/null)"; then
+    if list="$(candidates "$1" "${2:-ci.yml}" 2> /dev/null)"; then
       pick <<< "$list"
     else
-      echo "Could not list CI runs on main; running every lane." >&2
+      echo "Could not list ${2:-ci.yml} runs on main; running every lane." >&2
     fi
     ;;
   *)
-    echo "Usage: ci-last-green.sh <owner/repo> | --candidates" >&2
+    echo "Usage: ci-last-green.sh <owner/repo> [<workflow.yml>] | --candidates" >&2
     exit 2
     ;;
 esac
