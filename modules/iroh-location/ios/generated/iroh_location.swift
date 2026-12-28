@@ -4686,9 +4686,9 @@ public func FfiConverterTypeRepeaterSetupSession_lower(_ value: RepeaterSetupSes
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 public protocol ReplicaListener: AnyObject, Sendable {
     
@@ -4704,9 +4704,9 @@ public protocol ReplicaListener: AnyObject, Sendable {
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 open class ReplicaListenerImpl: ReplicaListener, @unchecked Sendable {
     fileprivate let handle: UInt64

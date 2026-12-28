@@ -995,46 +995,6 @@ impl SessionManager {
         Err(SessionError::NotForUs)
     }
 
-    /// Open `verified` on a copy of the stored session and **write nothing**: the stored ratchet
-    /// does not move, no miss is counted, and the envelope stays openable by the next real
-    /// [`open`](Self::open).
-    ///
-    /// For a process that shows a friend's newest position and is not the reader of record (a
-    /// widget refresh). It only tries sessions already installed, in use or archived. A restart
-    /// header is not followed: adopting one is a write, and that is the app's to make.
-    ///
-    /// What this costs in forward secrecy is nothing the store did not already hold: the key
-    /// that opens the envelope is derivable from the record until a real open steps past it,
-    /// and a peek neither extends that nor copies the key anywhere.
-    pub fn peek(
-        &self,
-        author: &[u8],
-        verified: &VerifiedEnvelope,
-        now_ms: u64,
-    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
-        let _guard = self.lock()?;
-        let Some(mut record) = self.store.load_record(author)? else {
-            return Err(SessionError::NoSession);
-        };
-        let window = self.window();
-        let mut keys = OsRatchetKeys;
-        for (index, loc) in verified.locators().iter().enumerate() {
-            let entry = record
-                .current
-                .iter_mut()
-                .chain(record.previous.iter_mut())
-                .find(|entry| entry.state.matches(&loc.header, &loc.kid, window));
-            let Some(entry) = entry else { continue };
-            // On the loaded copy only; it is dropped, and scrubbed, when this returns.
-            let key = entry.state.accept(&loc.header, now_ms, window, &mut keys)?;
-            let opened = verified
-                .open_wrap(index, &entry.state.session_id(), key)
-                .map_err(|_| SessionError::NotForUs)?;
-            return Ok(opened.payload);
-        }
-        Err(SessionError::NotForUs)
-    }
-
     /// Follower only: adopt a restart header in `verified` **without consuming** the fix it
     /// carries, so a process that cannot hand fixes to anyone (the native background runtime)
     /// can still join the leader's session and start sending on it. The envelope stays openable

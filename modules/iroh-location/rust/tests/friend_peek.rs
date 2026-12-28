@@ -1,6 +1,7 @@
-//! A widget-style peek (`src/friend_peek.rs`) end to end on real nodes: friends publish, a carrier
-//! holds their trails, a process with no stores pulls the sealed slots, and the phone's sessions
-//! open them **without moving**.
+//! A widget-style receive (`src/friend_peek.rs`) end to end on real nodes: friends publish, a
+//! carrier holds their trails, a process with no replica pulls the sealed slots, and they are
+//! opened and kept by the one receive the app uses (`LocationNode::receive_sealed`), so the app
+//! is handed them afterwards.
 //!
 //! The pull runs in the `peek-probe` binary, a process of its own, for the reason a widget is
 //! one: it has none of the phone's stores. It also makes the peak memory it prints mean
@@ -172,21 +173,33 @@ async fn peek_n_friends(n: usize, rounds: u32) {
         println!("friends={n} {line}");
     }
 
-    // The widget's read: every friend's position, and the stored ratchet has not moved.
-    let peeked = phone.peek_sealed(out.sealed.clone()).await.expect("peek");
-    assert_eq!(peeked.len(), n, "one position per friend: {:?}", out.rounds);
+    // The widget's receive: the same open-and-keep the app runs, on envelopes it pulled itself.
+    // (The phone's node stands in for the widget's sessions: one state directory, one lock.)
+    let received = phone
+        .receive_sealed(out.sealed.clone())
+        .await
+        .expect("receive");
+    assert_eq!(
+        received.len(),
+        n,
+        "one position per friend: {:?}",
+        out.rounds
+    );
     for (i, friend) in friends.iter().enumerate() {
-        let got = peeked
+        let got = received
             .iter()
-            .find(|fix| fix.author == friend.endpoint_id())
+            .find(|event| event.author == friend.endpoint_id())
             .expect("this friend's position");
-        assert_eq!(got.fix.lat, 35.0 + i as f64);
+        assert_eq!(got.fix.as_ref().expect("a position").lat, 35.0 + i as f64);
     }
-    // A second peek of the same bytes opens them again: nothing was consumed.
-    let again = phone.peek_sealed(out.sealed).await.expect("peek again");
-    assert_eq!(again.len(), n);
+    // The key is spent: the same bytes open nothing a second time.
+    let again = phone
+        .receive_sealed(out.sealed)
+        .await
+        .expect("receive again");
+    assert!(again.is_empty());
 
-    // And the app's own read, later, still opens every one of them.
+    // And the app, later, is handed every one of them though it opened none itself.
     for friend in &friends {
         pull(friend, &carrier, &phone).await;
     }
@@ -195,23 +208,15 @@ async fn peek_n_friends(n: usize, rounds: u32) {
         assert!(
             read.iter()
                 .any(|fix| fix.author == friend.endpoint_id() && fix.fix.ts == now - 1000),
-            "the app must still open what the widget peeked"
+            "the app must be handed what the widget opened"
         );
     }
-    // After the real read the ratchet has passed them, and a peek says so by opening nothing.
-    let after = phone.peek_sealed(
-        tokio::task::spawn_blocking({
-            let ticket = carrier.ticket().await.unwrap();
-            move || probe(&ticket, 1, &namespaces).sealed
-        })
-        .await
-        .unwrap(),
-    );
-    assert_eq!(after.await.expect("peek after read").len(), 0);
+    assert!(phone.read_latest_ratcheted().await.unwrap().is_empty());
+    drop(namespaces);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
-async fn a_peek_reads_two_friends_and_moves_nothing() {
+async fn a_widget_style_receive_reads_two_friends_and_the_app_is_handed_them() {
     peek_n_friends(2, 1).await;
 }
 

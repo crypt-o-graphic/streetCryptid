@@ -1,20 +1,19 @@
-//! A read of friends' newest envelopes from a process that holds none of the app's stores and
-//! must change nothing: an iOS widget refresh.
+//! A pull of friends' newest envelopes by a process that has no replica of its own: an iOS widget
+//! refresh, which cannot open the app's (the suspended app holds it).
 //!
-//! **A feasibility spike (2026-12-27), not a shipped path.** It exists to measure whether such a
-//! read fits a widget extension's limits (30 MB of memory by crash-log evidence, and a run time
-//! Apple does not state). Nothing calls it from Swift yet, and where its session snapshot would
-//! come from (the "read kit") is not designed: see [`LocationNode::peek_sealed`].
+//! **Measured (2026-12-27), not yet called from Swift.** It exists because such a pull has to fit
+//! a widget extension's limits (30 MB of memory by crash-log evidence, and a run time Apple does
+//! not state); `tests/friend_peek.rs` and the `peek-probe` binary report what it costs.
 //!
 //! It is `wake_publish.rs` turned around. That brings up a throwaway endpoint and a one-namespace
 //! replica in memory, and pushes. This brings up the same and pulls: each friend's namespace by
 //! its public id, from the stash and the repeaters, then hands back the sealed bytes of every
-//! newest slot. Opening them is [`SessionManager::peek`](crate::sessions::SessionManager::peek),
-//! which writes nothing.
+//! newest slot. Opening them is not done here: the caller gives them to
+//! [`LocationNode::receive_sealed`](crate::LocationNode::receive_sealed), the receive every
+//! process shares (`docs/social/ONE-PATH.md`).
 //!
-//! No coordinates leave this module except in the return value, and nothing is written to disk.
+//! Nothing here touches a key or a coordinate, and nothing is written to disk.
 
-use std::collections::HashMap;
 use std::time::{Duration, Instant};
 
 use iroh::{protocol::Router, Endpoint, EndpointAddr, SecretKey};
@@ -23,7 +22,7 @@ use iroh_gossip::net::Gossip;
 use tracing::Instrument;
 
 use crate::docs::TrailDocs;
-use crate::{crypto, decode_fix_payload, relay, IncomingFix, LocationError, LocationNode};
+use crate::relay;
 
 const ENDPOINT_BIND_TIMEOUT: Duration = Duration::from_secs(4);
 /// Namespaces in the live engine at once. One at a time is no smaller and three times slower
@@ -176,49 +175,4 @@ async fn run(
     .await;
     let _ = tokio::time::timeout(ROUTER_SHUTDOWN_TIMEOUT, router.shutdown()).await;
     pulled
-}
-
-impl LocationNode {
-    /// Open `sealed` on this node's sessions without moving them
-    /// ([`SessionManager::peek`](crate::sessions::SessionManager::peek)): the newest fix per
-    /// author, ours left out.
-    ///
-    /// In the spike the node stands in for the read kit. A widget has no node: it would be
-    /// handed a copy of each friend's session by the app, rewritten every time the app's own
-    /// ratchet moves, and that copy is the part that still needs a design and an amendment to
-    /// FORWARD-SECRECY.md.
-    pub async fn peek_sealed(
-        &self,
-        sealed: Vec<Vec<u8>>,
-    ) -> Result<Vec<IncomingFix>, LocationError> {
-        let manager = self.session_manager().await?;
-        let now = crate::now_ms();
-        let mut newest: HashMap<[u8; 32], IncomingFix> = HashMap::new();
-        for bytes in sealed {
-            let Ok(verified) = crypto::verify_v3(&bytes) else {
-                continue;
-            };
-            if verified.author == self.author {
-                continue;
-            }
-            let Ok(payload) = manager.peek(&verified.author, &verified, now) else {
-                continue;
-            };
-            let Ok(Some(fix)) = decode_fix_payload(&payload) else {
-                continue;
-            };
-            let entry = IncomingFix {
-                author: verified.author.to_vec(),
-                seq: verified.seq,
-                fix,
-            };
-            match newest.get(&verified.author) {
-                Some(held) if held.seq >= entry.seq => {}
-                _ => {
-                    newest.insert(verified.author, entry);
-                }
-            }
-        }
-        Ok(newest.into_values().collect())
-    }
 }

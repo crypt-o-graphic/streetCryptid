@@ -2791,6 +2791,24 @@ impl LocationNode {
                 .map_err(|e| LocationError::Network(e.to_string()))?;
             (started.trail.clone(), sealed)
         };
+        self.receive_sealed_from(sealed, Some(&trail)).await
+    }
+
+    /// Receive envelopes a caller fetched itself: a process with no replica of its own, which
+    /// pulled the sealed slots from a carrier (`friend_peek::pull_sealed`). The same open and
+    /// keep as [`Self::receive_from_replica`]; needs the sessions, not a started node.
+    pub async fn receive_sealed(
+        &self,
+        sealed: Vec<Vec<u8>>,
+    ) -> Result<Vec<RatchetEvent>, LocationError> {
+        self.receive_sealed_from(sealed, None).await
+    }
+
+    async fn receive_sealed_from(
+        &self,
+        sealed: Vec<Vec<u8>>,
+        trail: Option<&docs::TrailDocs>,
+    ) -> Result<Vec<RatchetEvent>, LocationError> {
         let manager = self.session_manager().await?;
         let now = now_ms();
 
@@ -2810,7 +2828,10 @@ impl LocationNode {
             // Who served this author's slot in the reconciliation that just ran. Absent for an
             // entry that was already in the replica — this reports delivery, never mere presence.
             // Asked before the open, so the open and the keep are one step under one lock.
-            let via = trail.serving_peer(&author).await;
+            let via = match trail {
+                Some(trail) => trail.serving_peer(&author).await,
+                None => None,
+            };
             let payload = match manager.open_keeping(&author, &verified, now, via) {
                 Ok(payload) => payload,
                 Err(err) => {
