@@ -220,6 +220,7 @@ pub struct ControlState {
 pub struct SessionStore {
     dir: PathBuf,
     key: [u8; KEY_LEN],
+    state_lock: std::sync::Arc<crate::durable::StateLock>,
     _claim: WriterClaim,
 }
 
@@ -256,6 +257,7 @@ impl SessionStore {
         Ok(Self {
             dir,
             key,
+            state_lock: crate::durable::state_lock(data_dir),
             _claim: claim,
         })
     }
@@ -400,6 +402,12 @@ impl SessionStore {
                 pending_boot: None,
             }),
         )
+    }
+
+    /// The cross-process lock on the state directory this store lives in. Every record is
+    /// loaded and saved under it (`SessionManager::lock`).
+    pub(crate) fn state_lock(&self) -> &crate::durable::StateLock {
+        &self.state_lock
     }
 
     /// Forget a peer's sessions — revocation, or removal.

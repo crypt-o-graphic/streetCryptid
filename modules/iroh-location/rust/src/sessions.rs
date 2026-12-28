@@ -311,6 +311,13 @@ impl std::fmt::Debug for WrapSet {
     }
 }
 
+/// What [`SessionManager::lock`] holds. Fields drop in declaration order: the in-process guard
+/// goes first, then the cross-process one.
+struct Critical<'a> {
+    _critical: std::sync::MutexGuard<'a, ()>,
+    _state: crate::durable::StateGuard<'a>,
+}
+
 /// Every friend's ratchet sessions, and the critical section around them.
 pub struct SessionManager {
     store: SessionStore,
@@ -458,8 +465,16 @@ impl SessionManager {
         Role::for_pair(&self.self_id, peer)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ()>, SessionError> {
-        self.critical.lock().map_err(|_| SessionError::Poisoned)
+    /// The whole load → derive → persist sequence, against other threads (`critical`) and
+    /// other processes (the state directory's lock, `durable::StateLock`). The state lock is
+    /// taken first, always, so the two cannot be acquired in opposite orders.
+    fn lock(&self) -> Result<Critical<'_>, SessionError> {
+        let state = self.store.state_lock().hold();
+        let critical = self.critical.lock().map_err(|_| SessionError::Poisoned)?;
+        Ok(Critical {
+            _critical: critical,
+            _state: state,
+        })
     }
 
     pub fn has_session(&self, peer: &[u8]) -> bool {

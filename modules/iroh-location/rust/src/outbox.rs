@@ -26,7 +26,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::durable::{claim_dir, write_atomic, WriterClaim};
+use crate::durable::{claim_dir, state_lock, write_atomic, StateGuard, StateLock, WriterClaim};
 use crate::publish::EnqueueOutcome;
 use crate::{LocationFix, StoredFix};
 
@@ -64,6 +64,9 @@ pub struct Outbox {
     dir: PathBuf,
     path: PathBuf,
     items: Mutex<Vec<StoredFix>>,
+    /// What [`Self::peek`] last handed out, so [`Self::commit`] removes that fix and no other.
+    peeked: Mutex<Option<StoredFix>>,
+    lock: std::sync::Arc<StateLock>,
     _claim: WriterClaim,
 }
 
@@ -91,18 +94,40 @@ impl Outbox {
             dir,
             path,
             items: Mutex::new(items),
+            peeked: Mutex::new(None),
+            lock: state_lock(state_dir),
             _claim: claim,
         })
     }
 
+    /// The state lock, and the queue as the file has it now.
+    ///
+    /// Another process sharing this state directory may have queued or sent since this one last
+    /// looked (`durable::StateLock`), so every use reads the file again. The copy in memory is
+    /// kept only when the file cannot be read.
+    fn fresh(&self) -> (StateGuard<'_>, std::sync::MutexGuard<'_, Vec<StoredFix>>) {
+        let state = self.lock.hold();
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        match std::fs::read(&self.path) {
+            Ok(raw) => {
+                if let Ok(on_disk) = postcard::from_bytes::<Vec<StoredFix>>(&raw) {
+                    *items = on_disk;
+                }
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(_) => {}
+        }
+        (state, items)
+    }
+
     /// How many fixes are waiting.
     pub fn pending(&self) -> u32 {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).len() as u32
+        self.fresh().1.len() as u32
     }
 
     /// Append a captured fix, enforcing the bound. Durable before it returns.
     pub fn enqueue(&self, fix: LocationFix) -> Result<EnqueueOutcome, OutboxError> {
-        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut items) = self.fresh();
         items.push(StoredFix::from(&fix));
         let overflow_dropped = items.len().saturating_sub(MAX_ITEMS);
         if overflow_dropped > 0 {
@@ -124,21 +149,29 @@ impl Outbox {
     /// rather than a loss — and a duplicate is invisible, because the durable slot is
     /// last-write-wins on `(author, seq)`.
     pub fn peek(&self) -> Option<LocationFix> {
-        self.items
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .first()
-            .map(LocationFix::from)
+        let head = self.fresh().1.first().cloned();
+        *self.peeked.lock().unwrap_or_else(|e| e.into_inner()) = head.clone();
+        head.as_ref().map(LocationFix::from)
     }
 
     /// Remove the oldest fix after it has been published. Durable before it returns.
     ///
-    /// Returns the remaining depth. A no-op on an empty queue, so a double-commit — which a
-    /// retried drain can produce — cannot remove a fix that was never published.
+    /// Returns the remaining depth. A no-op on an empty queue, and after a peek a no-op unless
+    /// the head is still the fix that was peeked, so a double-commit — which a retried drain or a
+    /// second process can produce — cannot remove a fix that was never published.
     pub fn commit(&self) -> Result<u32, OutboxError> {
-        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut items) = self.fresh();
         if items.is_empty() {
             return Ok(0);
+        }
+        // Only the fix this store peeked. With the state directory shared, another process may
+        // have sent and removed that fix already, and the head is then one nobody has published.
+        let peeked = self.peeked.lock().unwrap_or_else(|e| e.into_inner()).take();
+        match peeked {
+            Some(fix) if items.first() == Some(&fix) => {}
+            Some(_) => return Ok(items.len() as u32),
+            // Committed without a peek: the caller knows the head, as before.
+            None => {}
         }
         items.remove(0);
         Self::persist(&self.dir, &self.path, &items)?;
@@ -147,7 +180,7 @@ impl Outbox {
 
     /// Drop everything (sign-out, or the user turning sharing off for good).
     pub fn clear(&self) -> Result<(), OutboxError> {
-        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut items) = self.fresh();
         items.clear();
         Self::persist(&self.dir, &self.path, &items)
     }

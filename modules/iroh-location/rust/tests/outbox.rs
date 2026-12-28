@@ -302,3 +302,51 @@ fn a_queue_written_before_the_envelope_stamps_still_loads() {
     assert_eq!(head.state, None);
     assert_eq!(head.published_delta_s, None);
 }
+
+/// What another process sharing this state directory leaves behind: its own queue file, put where
+/// ours is. (A second outbox on our directory is refused in one process, by design.)
+fn another_process_wrote(theirs: &Scratch, ours: &Scratch) {
+    std::fs::copy(theirs.0.join("outbox/queue"), ours.0.join("outbox/queue")).unwrap();
+}
+
+#[test]
+fn a_fix_another_process_sent_is_not_committed_twice() {
+    let ours = Scratch::new("shared-commit-ours");
+    let theirs = Scratch::new("shared-commit-theirs");
+    let outbox = Outbox::open(&ours.0).unwrap();
+    outbox.enqueue(fix(1)).unwrap();
+    outbox.enqueue(fix(2)).unwrap();
+    assert_eq!(outbox.peek().unwrap().ts, 1);
+
+    // While we were sending fix 1, the other process sent it too and removed it.
+    let other = Outbox::open(&theirs.0).unwrap();
+    other.enqueue(fix(1)).unwrap();
+    other.enqueue(fix(2)).unwrap();
+    other.commit().unwrap();
+    another_process_wrote(&theirs, &ours);
+
+    assert_eq!(outbox.commit().unwrap(), 1, "fix 2 was never published");
+    assert_eq!(outbox.peek().unwrap().ts, 2);
+    assert_eq!(outbox.commit().unwrap(), 0);
+}
+
+#[test]
+fn a_fix_another_process_queued_is_seen() {
+    let ours = Scratch::new("shared-enqueue-ours");
+    let theirs = Scratch::new("shared-enqueue-theirs");
+    let outbox = Outbox::open(&ours.0).unwrap();
+    assert_eq!(outbox.pending(), 0);
+
+    let other = Outbox::open(&theirs.0).unwrap();
+    other.enqueue(fix(7)).unwrap();
+    another_process_wrote(&theirs, &ours);
+
+    assert_eq!(outbox.pending(), 1);
+    assert_eq!(outbox.peek().unwrap().ts, 7);
+    outbox.enqueue(fix(8)).unwrap();
+    assert_eq!(
+        outbox.pending(),
+        2,
+        "appended to theirs, not written over it"
+    );
+}

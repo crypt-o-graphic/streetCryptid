@@ -516,3 +516,26 @@ fn accuracy_buckets_split_at_the_cutoffs() {
         assert_eq!(accuracy_bucket(accuracy_m), label, "{accuracy_m}");
     }
 }
+
+/// With the state directory shared, another process may have published since this one last
+/// looked. The store answers from the file, so a slot it published is not published again here.
+#[test]
+fn gate_state_another_process_wrote_is_what_get_returns() {
+    let ours = Scratch::new("shared-ours");
+    let theirs = Scratch::new("shared-theirs");
+    let store = GateStore::open(&ours.0).unwrap();
+    let mut mine = store.get();
+    mine.last_published_slot = Some(7);
+    store.set(mine);
+
+    let other = GateStore::open(&theirs.0).unwrap();
+    let mut next = other.get();
+    next.last_published_slot = Some(9);
+    next.last_state = Some(iroh_location::FIX_STATE_PARKED);
+    other.set(next);
+    std::fs::copy(theirs.0.join("gate/state"), ours.0.join("gate/state")).unwrap();
+
+    let seen = store.get();
+    assert_eq!(seen.last_published_slot, Some(9));
+    assert_eq!(seen.last_state, Some(iroh_location::FIX_STATE_PARKED));
+}
