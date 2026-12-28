@@ -163,7 +163,15 @@ function withExtensionTarget(config, spec) {
   const TARGET = spec.target;
   return withXcodeProject(config, (mod) => {
     const project = mod.modResults;
-    if (project.pbxTargetByName(TARGET)) return mod;
+    const context = {
+      projectRoot: mod.modRequest.projectRoot,
+      platformProjectRoot: mod.modRequest.platformProjectRoot,
+    };
+    if (project.pbxTargetByName(TARGET)) {
+      // Additions a spec makes on top of the target are applied to an existing project too.
+      spec.customize?.(project, context);
+      return mod;
+    }
     const objects = project.hash.project.objects;
     // `addTarget` assumes both sections exist; a project with one target has neither.
     objects.PBXTargetDependency ??= {};
@@ -265,6 +273,7 @@ function withExtensionTarget(config, spec) {
       });
       if (appSettings?.DEVELOPMENT_TEAM) settings.DEVELOPMENT_TEAM = appSettings.DEVELOPMENT_TEAM;
     }
+    spec.customize?.(project, context);
     return mod;
   });
 }

@@ -1,0 +1,34 @@
+{
+ "name": "medium-street-frame-3x (fixed Seattle spike input)",
+ "viewport": {
+  "width": 338,
+  "height": 158
+ },
+ "zoom": 15,
+ "quality": 1.5,
+ "spec": {
+  "rect": {
+   "minX": 0.1601654291152954,
+   "minY": 0.3492191433906555,
+   "maxX": 0.16020625829696655,
+   "maxY": 0.34923821687698364
+  },
+  "maskWidth": 137,
+  "maskHeight": 64,
+  "zoom": 15,
+  "nominalSize": {
+   "width": 338,
+   "height": 158
+  },
+  "tileZoom": 14,
+  "cellRes": 9
+ },
+ "tiles": [
+  {
+   "z": 14,
+   "x": 2624,
+   "y": 5721,
+   "file": "app-map-14-2624-5721.scg1"
+  }
+ ]
+}

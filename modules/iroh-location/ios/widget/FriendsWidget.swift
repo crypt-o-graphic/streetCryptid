@@ -701,6 +701,7 @@ struct FriendMapView: View {
     let steel = dark ? Palette.darkSteel : Palette.steel
     // A friend's colour is chosen to read on the dark panel, not on white.
     let title = dark ? friend?.color ?? ink : ink
+    let _ = AppMapSpike.mark("view_body", "friend-map family=\(family) dark=\(dark)")
     Group {
       if let map, let friend {
         let picture = MapView(map: map, scene: entry.scene, now: entry.date)
@@ -797,10 +798,89 @@ struct ChosenFriendProvider: AppIntentTimelineProvider {
   }
 
   private func scene(_ intent: ChooseFriend, _ context: Context, pull: Bool) async -> Scene {
-    await Loader.load(
+    let dark = Appearance.isDark
+    let tag = "friend-map family=\(context.family) pull=\(pull) dark=\(dark)"
+    AppMapSpike.mark("start", tag)
+    let scene = await Loader.load(
       FriendMapView.asks(
-        context.family, context.displaySize, friend: intent.friend?.id, dark: Appearance.isDark),
+        context.family, context.displaySize, friend: intent.friend?.id, dark: dark),
       pull: pull)
+    AppMapSpike.mark("after_load", tag)
+    guard AppMapSpike.enabled, context.family == .systemMedium else { return scene }
+    return AppMapSpike.apply(scene, dark: dark, tag: tag)
+  }
+}
+
+// MARK: - SPIKE: the app's own map raster in the widget (branch spike/widget-app-render)
+
+/// A measurement, not the product. The medium one-friend map shows a picture drawn by the
+/// app's own region raster (bare Hermes + RN Skia on CPU, `spike/AppMapRenderer.mm`) from
+/// FIXED inputs (Seattle, 338x158 pt at 3x), in place of the map the Rust core drew, and
+/// logs what the process weighs at each step.
+enum AppMapSpike {
+  /// Off is the old path: the Rust-drawn map, with the same `start` / `after_load` marks.
+  static let enabled = true
+  /// Renders per pass: more than one shows whether a later render grows the process.
+  static let rounds = 2
+  private static var passes = 0
+
+  private static func mb(_ bytes: UInt64) -> String {
+    String(format: "%.2f", Double(bytes) / 1_048_576)
+  }
+
+  static func mark(_ stage: String, _ tag: String, footprint: UInt64? = nil) {
+    NSLog(
+      "[sc-widget] spike \(stage) pid=\(getpid()) footprint_mb=\(mb(footprint ?? SCAppMapRenderer.footprint())) "
+        + "peak_mb=\(mb(SCAppMapRenderer.footprintPeak())) \(tag)")
+  }
+
+  static func apply(_ scene: Scene, dark: Bool, tag: String) -> Scene {
+    passes += 1
+    guard let dir = Bundle.main.resourcePath else { return scene }
+    var picture: SCAppMapPicture?
+    for round in 1...rounds {
+      // The renderer's result is autoreleased; without a pool each round's pixels would
+      // stay until the timeline call returns.
+      let drawn: SCAppMapPicture? = autoreleasepool {
+        SCAppMapRenderer.render(from: dir, dark: dark)
+      }
+      guard let drawn else {
+        NSLog("[sc-widget] spike render_failed \(tag)")
+        return scene
+      }
+      picture = nil
+      let which = "pass=\(passes) round=\(round) reused=\(drawn.engineReused) \(tag)"
+      mark("after_engine", which, footprint: drawn.footprintAfterInit)
+      mark("after_render", which, footprint: drawn.footprintAfterRender)
+      NSLog(
+        "[sc-widget] spike timing \(drawn.width)x\(drawn.height) "
+          + "engine_ms=\(String(format: "%.1f", drawn.engineInitMs)) "
+          + "render_ms=\(String(format: "%.1f", drawn.renderMs)) \(which)")
+      picture = drawn
+    }
+    guard let picture, let old = scene.maps.first,
+      let provider = CGDataProvider(data: picture.rgba as CFData),
+      let whole = CGImage(
+        width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: picture.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else {
+      mark("no_map_slot", tag)
+      return scene
+    }
+    // The fixed picture is the whole medium widget; the slot is 56% of it. Crop, don't squash.
+    let slot = old.size.width / old.size.height
+    let width = min(CGFloat(picture.width), CGFloat(picture.height) * slot)
+    let crop = CGRect(
+      x: (CGFloat(picture.width) - width) / 2, y: 0, width: width, height: CGFloat(picture.height))
+    let image = whole.cropping(to: crop.integral) ?? whole
+    var shown = scene
+    shown.maps[0] = MapPicture(
+      image: UIImage(cgImage: image, scale: 3, orientation: .up), size: old.size,
+      place: old.place, pins: old.pins, you: old.you, exploredPct: old.exploredPct)
+    mark("after_image", tag)
+    return shown
   }
 }
 

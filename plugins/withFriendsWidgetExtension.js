@@ -1,4 +1,5 @@
 const { withAppExtension } = require('./withLocationPushExtension');
+const { addAppMapSpike } = require('./widgetAppMapSpike');
 
 /**
  * Adds the iOS widget extension: the third process of the app, which runs the app's own
@@ -22,6 +23,8 @@ module.exports = function withFriendsWidgetExtension(config) {
     frameworks: ['WidgetKit', 'SwiftUI'],
     // Interactive configuration and edge-to-edge content are iOS 17.
     deploymentTarget: '17.0',
+    // SPIKE (spike/widget-app-render): the app's own map raster inside the widget.
+    customize: (project, context) => addAppMapSpike(project, TARGET, context),
   });
 };
 
