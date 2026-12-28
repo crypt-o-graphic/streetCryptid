@@ -62,6 +62,8 @@ struct Entry: TimelineEntry {
   var stop = 0
   /// The friend a tile was set to show; `nil` is whoever was heard from last.
   var chosen: String?
+  /// The friends a row was set to show, in the order chosen; empty is the latest three.
+  var picked: [String] = []
 }
 
 enum Palette {
@@ -499,9 +501,10 @@ struct FriendsView: View {
 
   var body: some View {
     let dark = scheme == .dark
-    let friends = entry.scene.friends
+    let friends = Chosen.row(entry.picked, among: entry.scene.friends, roster: WidgetRoster.load())
     Group {
-      if !friends.isEmpty {
+      // A widget that cannot read yet says so, whoever it was set to show.
+      if entry.scene.note == nil, !friends.isEmpty {
         VStack(spacing: 0) {
           HStack(alignment: .top, spacing: 11) {
             ForEach(friends.prefix(3)) { friend in
@@ -543,12 +546,38 @@ struct FriendsView: View {
   }
 }
 
+/// Which friends the row shows. Names from the roster, never a position.
+struct ChooseFriends: WidgetConfigurationIntent {
+  static var title: LocalizedStringResource = "Friends"
+
+  /// Up to three, in the order chosen. Nobody chosen is the three heard from last.
+  @Parameter(title: "Friends", size: 3) var friends: [FriendChoice]?
+}
+
+struct ChosenFriendsProvider: AppIntentTimelineProvider {
+  func placeholder(in context: Context) -> Entry { Entry(date: Date(), scene: Scene()) }
+
+  func snapshot(for intent: ChooseFriends, in context: Context) async -> Entry {
+    Entry(date: Date(), scene: await Loader.load([], pull: false), picked: picked(intent))
+  }
+
+  func timeline(for intent: ChooseFriends, in context: Context) async -> Timeline<Entry> {
+    let now = Date()
+    let scene = await Loader.load([], pull: !context.isPreview)
+    return Timeline(
+      entries: [Entry(date: now, scene: scene, picked: picked(intent))],
+      policy: .after(now.addingTimeInterval(15 * 60)))
+  }
+
+  private func picked(_ intent: ChooseFriends) -> [String] { (intent.friends ?? []).map(\.id) }
+}
+
 struct FriendsWidget: Widget {
   var body: some WidgetConfiguration {
-    // No map: one small frame per friend is enough for the core to name where they are.
-    StaticConfiguration(kind: "sc.friends", provider: Provider(asks: { _, _ in [] })) {
-      FriendsView(entry: $0)
-    }
+    // No map: the core names where each friend is without drawing anything.
+    AppIntentConfiguration(
+      kind: "sc.friends", intent: ChooseFriends.self, provider: ChosenFriendsProvider()
+    ) { FriendsView(entry: $0) }
     .configurationDisplayName("Friends")
     .description("See where your friends are.")
     .supportedFamilies([.systemMedium])
@@ -646,25 +675,32 @@ struct FriendsMapWidget: Widget {
   }
 }
 
-// MARK: - One friend, on a dark map
+// MARK: - One friend, on a map
 
 struct FriendMapView: View {
   @Environment(\.widgetFamily) private var family
   let entry: Entry
+  let dark: Bool
 
-  static func asks(_ family: WidgetFamily, _ size: CGSize, friend: String?) -> [WidgetAsk] {
+  static func asks(
+    _ family: WidgetFamily, _ size: CGSize, friend: String?, dark: Bool
+  ) -> [WidgetAsk] {
     let map: CGSize
     switch family {
     case .systemSmall: map = CGSize(width: size.width, height: size.height * 0.645)
     case .systemMedium: map = CGSize(width: size.width * 0.56, height: size.height)
     default: map = CGSize(width: size.width, height: size.height * 0.74)
     }
-    return [Loader.ask("friend", map, dark: true, friend: friend)]
+    return [Loader.ask("friend", map, dark: dark, friend: friend)]
   }
 
   var body: some View {
     let map = entry.scene.maps.first
     let friend = map?.pins.first.flatMap { entry.scene.friend($0.id) }
+    let ink = dark ? Palette.darkInk : Palette.ink
+    let steel = dark ? Palette.darkSteel : Palette.steel
+    // A friend's colour is chosen to read on the dark panel, not on white.
+    let title = dark ? friend?.color ?? ink : ink
     Group {
       if let map, let friend {
         let picture = MapView(map: map, scene: entry.scene, now: entry.date)
@@ -674,10 +710,10 @@ struct FriendMapView: View {
           HStack(spacing: 0) {
             picture
             VStack(alignment: .leading, spacing: 5) {
-              Display(text: friend.name, size: 22, color: friend.color)
-              Display(text: friend.place ?? "Somewhere", size: 17, color: Palette.darkInk)
+              Display(text: friend.name, size: 22, color: title)
+              Display(text: friend.place ?? "Somewhere", size: 17, color: ink)
               Spacer(minLength: 0)
-              Mono(text: away, color: Palette.darkSteel)
+              Mono(text: away, color: steel)
             }
             .padding(.horizontal, 14).padding(.vertical, 15)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -687,11 +723,11 @@ struct FriendMapView: View {
             picture
             HStack(alignment: .bottom) {
               VStack(alignment: .leading, spacing: 6) {
-                Display(text: friend.name, size: 26, color: friend.color)
-                Display(text: friend.place ?? "Somewhere", size: 19, color: Palette.darkInk)
+                Display(text: friend.name, size: 26, color: title)
+                Display(text: friend.place ?? "Somewhere", size: 19, color: ink)
               }
               Spacer(minLength: 4)
-              Mono(text: away, size: 12, color: Palette.darkSteel)
+              Mono(text: away, size: 12, color: steel)
             }
             .padding(.horizontal, 16)
             .frame(maxHeight: .infinity)
@@ -700,8 +736,8 @@ struct FriendMapView: View {
           VStack(alignment: .leading, spacing: 0) {
             picture
             VStack(alignment: .leading, spacing: 2) {
-              Display(text: friend.name, size: 18, color: Palette.darkInk)
-              Mono(text: friend.place ?? "Somewhere", color: Palette.darkSteel)
+              Display(text: friend.name, size: 18, color: ink)
+              Mono(text: friend.place ?? "Somewhere", color: steel)
             }
             .padding(.horizontal, 14)
             .frame(maxHeight: .infinity)
@@ -712,10 +748,10 @@ struct FriendMapView: View {
         Note(
           text: entry.scene.note
             ?? (entry.scene.friends.isEmpty ? "No friends to show" : "Waiting for location"),
-          dark: true)
+          dark: dark)
       }
     }
-    .widgetBackground(Palette.darkPanel)
+    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
   }
 }
 
@@ -762,7 +798,8 @@ struct ChosenFriendProvider: AppIntentTimelineProvider {
 
   private func scene(_ intent: ChooseFriend, _ context: Context, pull: Bool) async -> Scene {
     await Loader.load(
-      FriendMapView.asks(context.family, context.displaySize, friend: intent.friend?.id),
+      FriendMapView.asks(
+        context.family, context.displaySize, friend: intent.friend?.id, dark: Appearance.isDark),
       pull: pull)
   }
 }
@@ -771,11 +808,49 @@ struct FriendMapWidget: Widget {
   var body: some WidgetConfiguration {
     AppIntentConfiguration(
       kind: "sc.friend-map", intent: ChooseFriend.self, provider: ChosenFriendProvider()
-    ) { FriendMapView(entry: $0) }
+    ) { FriendMapView(entry: $0, dark: Appearance.isDark) }
     .configurationDisplayName("Friend map")
     .description("One friend on the map.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     .contentMarginsDisabled()
+  }
+}
+
+// MARK: - Chosen friends
+
+/// Who a widget set to particular friends shows. A chosen friend we hold no position for is
+/// still the one shown, by name and with no place: a widget never shows someone else in
+/// their stead. A choice that is no longer a friend at all is dropped.
+enum Chosen {
+  static func friend(
+    _ id: String, among friends: [Friend], roster: [String: WidgetRoster.Friend]
+  ) -> Friend? {
+    if let located = friends.first(where: { $0.id == id }) { return located }
+    guard let known = roster[id] else { return nil }
+    return Friend(
+      id: id,
+      name: known.name.isEmpty ? String(id.prefix(6)) : known.name,
+      sigil: known.sigil ?? "",
+      color: (known.color ?? "").isEmpty ? Palette.fern : Color(hex: known.color ?? ""),
+      place: "Waiting for location",
+      sealed: .distantPast,
+      parked: false,
+      distanceM: nil)
+  }
+
+  /// One friend: the chosen one, else whoever was heard from last.
+  static func one(
+    _ id: String?, among friends: [Friend], roster: [String: WidgetRoster.Friend]
+  ) -> Friend? {
+    id.flatMap { friend($0, among: friends, roster: roster) } ?? friends.first
+  }
+
+  /// A row of up to three: the chosen ones in order, else the three heard from last.
+  static func row(
+    _ ids: [String], among friends: [Friend], roster: [String: WidgetRoster.Friend]
+  ) -> [Friend] {
+    let chosen = ids.compactMap { friend($0, among: friends, roster: roster) }
+    return Array((chosen.isEmpty ? friends : chosen).prefix(3))
   }
 }
 
@@ -785,29 +860,9 @@ struct FriendTileView: View {
   @Environment(\.widgetFamily) private var family
   let entry: Entry
 
-  /// The friend this tile is for. A chosen friend we hold no position for is still the one
-  /// shown, by name and with no place: the tile must never show someone else in their stead.
-  /// Only a choice that is no longer a friend at all falls back to whoever was heard from last.
-  static func shown(
-    _ chosen: String?, among friends: [Friend], roster: [String: WidgetRoster.Friend]
-  ) -> Friend? {
-    guard let chosen else { return friends.first }
-    if let located = friends.first(where: { $0.id == chosen }) { return located }
-    guard let known = roster[chosen] else { return friends.first }
-    return Friend(
-      id: chosen,
-      name: known.name.isEmpty ? String(chosen.prefix(6)) : known.name,
-      sigil: known.sigil ?? "",
-      color: (known.color ?? "").isEmpty ? Palette.fern : Color(hex: known.color ?? ""),
-      place: "Waiting for location",
-      sealed: .distantPast,
-      parked: false,
-      distanceM: nil)
-  }
-
   var body: some View {
     let friends = entry.scene.friends
-    let shown = Self.shown(entry.chosen, among: friends, roster: WidgetRoster.load())
+    let shown = Chosen.one(entry.chosen, among: friends, roster: WidgetRoster.load())
     Group {
       if let first = shown {
         switch family {

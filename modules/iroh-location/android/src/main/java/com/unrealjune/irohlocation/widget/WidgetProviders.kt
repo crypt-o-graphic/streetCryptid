@@ -47,17 +47,17 @@ internal abstract class ScWidgetProvider : AppWidgetProvider() {
   }
 
   override fun onDeleted(context: Context, appWidgetIds: IntArray) {
-    for (id in appWidgetIds) WidgetRefresher.chooseFriend(context, id, null)
+    for (id in appWidgetIds) WidgetRefresher.forget(context, id)
   }
 }
 
 /** Where we are, fogged, and how much of it we have walked. */
 internal class GroundWidget : ScWidgetProvider()
 
-/** Up to three friends; each one's shape is their status. */
+/** Up to three friends, the latest or the ones chosen; each one's shape is their status. */
 internal class FriendsWidget : ScWidgetProvider()
 
-/** One friend on a dark map. */
+/** One friend on a map, light or dark with the system. */
 internal class FriendMapWidget : ScWidgetProvider()
 
 /** Every stop friends are at, one at a time, five minutes each. */

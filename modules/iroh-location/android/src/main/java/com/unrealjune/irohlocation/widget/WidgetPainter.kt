@@ -85,6 +85,20 @@ internal class WidgetPalette(
   }
 }
 
+/**
+ * Someone a friends widget shows. [position] is `null` for a chosen friend nothing has been
+ * heard from yet: they are still drawn, from the roster, and never replaced by someone else.
+ */
+internal class WidgetPerson(
+  val name: String,
+  val sigil: String,
+  val color: String,
+  val place: String?,
+  val position: FriendPosition?,
+)
+
+internal fun WidgetFriend.person() = WidgetPerson(name, sigil, color, place, position)
+
 /** What a friend's shape says about them. The app's rules: `social/core/presence.ts`. */
 internal enum class WidgetPresence(val label: String) {
   LIVE("Here now"),
@@ -491,7 +505,7 @@ internal class WidgetPainter(
    */
   fun friends(
     palette: WidgetPalette,
-    friends: List<WidgetFriend>,
+    friends: List<WidgetPerson>,
     nowMs: Long,
     clear: Boolean = false,
     most: Int = 3,
@@ -509,14 +523,15 @@ internal class WidgetPainter(
     shown.forEachIndexed { i, friend ->
       val cx = startX + colW * (i + 0.5f)
       val cy = top + r
-      val presence = WidgetPresence.of(friend.position, nowMs)
-      statusShape(presence, cx, cy, r, friendColor(friend))
+      val presence = friend.position?.let { WidgetPresence.of(it, nowMs) }
+      // Nothing heard yet: the plain shape, and the words under it say so.
+      statusShape(presence ?: WidgetPresence.UNKNOWN, cx, cy, r, colorOf(friend.color))
       val inner = r * 0.6f
       sigil(friend.sigil, RectF(cx - inner, cy - inner * 0.8f, cx + inner, cy + inner * 0.8f), NAVY)
       val name = display(13.5f, palette.onSurface)
       val place = body(11.5f, palette.secondary, bold = clear)
       val nameText = friend.name.ifBlank { "Friend" }
-      val placeText = friend.place ?: presence.label
+      val placeText = if (presence == null) WAITING else friend.place ?: presence.label
       if (clear) {
         // A faint dark plate under the words: nothing on a dark wallpaper, and what keeps white
         // readable on a pale one, where a halo alone is not enough.
@@ -554,12 +569,20 @@ internal class WidgetPainter(
       }
     }
     val pad = 14f
+    // Their colour is made for a dark ground: on a light panel it is a dot beside a dark name.
+    val nameX = if (palette.dark) pad else pad + 17f
+    if (!palette.dark) {
+      fill.color = INK
+      canvas.drawCircle(pad + 6f, mapH + 17.5f, 6f, fill)
+      fill.color = friendColor(friend)
+      canvas.drawCircle(pad + 6f, mapH + 17.5f, 4.8f, fill)
+    }
     text(
       friend?.name?.ifBlank { "Friend" } ?: "Friend",
-      pad,
+      nameX,
       mapH + 23f,
-      display(15.5f, friendColor(friend)),
-      widthDp - 2f * pad,
+      display(15.5f, if (palette.dark) friendColor(friend) else palette.onSurface),
+      widthDp - pad - nameX,
     )
     text(
       friend?.place ?: map?.place ?: "",
@@ -635,11 +658,15 @@ internal class WidgetPainter(
 
   private fun dotRect(xDp: Float, yDp: Float) = RectF(xDp - 16f, yDp - 16f, xDp + 16f, yDp + 16f)
 
-  private fun friendColor(friend: WidgetFriend?): Int =
-    friend?.color?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: FALLBACK_FRIEND
+  private fun friendColor(friend: WidgetFriend?): Int = colorOf(friend?.color)
+
+  private fun colorOf(hex: String?): Int =
+    hex?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: FALLBACK_FRIEND
 
   companion object {
     const val RADIUS = 28f
+    /** The place of a chosen friend nothing has been heard from. */
+    const val WAITING = "Waiting for location"
     const val FRIEND_PANEL_DP = 52f
     private val FERN = 0xFF4CFFAB.toInt()
     /** Fern on a light surface: the same hue, dark enough to read against lavender. */

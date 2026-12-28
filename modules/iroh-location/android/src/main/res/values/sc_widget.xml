@@ -17,4 +17,9 @@
     <string name="sc_widget_friend_clear_description">One friend, no background.</string>
     <string name="sc_widget_choose_friend">Which friend?</string>
     <string name="sc_widget_most_recent">Most recently seen</string>
+    <string name="sc_widget_choose_friends">Which friends?</string>
+    <string name="sc_widget_latest_hint">Nobody chosen: shows the latest three.</string>
+    <string name="sc_widget_chosen_hint">%1$d of %2$d chosen.</string>
+    <string name="sc_widget_show_latest">Show latest</string>
+    <string name="sc_widget_done">Done</string>
 </resources>

@@ -4,8 +4,10 @@ import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
+import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
+import android.content.res.Configuration
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -27,7 +29,9 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.sync.Mutex
 import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withTimeoutOrNull
+import org.json.JSONObject
 import uniffi.iroh_location.WidgetAsk
+import uniffi.iroh_location.WidgetFriend
 import uniffi.iroh_location.WidgetMap
 import uniffi.iroh_location.WidgetScene
 import uniffi.iroh_location.widgetScene
@@ -60,7 +64,7 @@ internal enum class WidgetKind(
  * It keeps NOTHING. No position is written to a file, a preference or the log, no bitmap is
  * cached, and no region is watched for anyone. Between refreshes the only thing that exists is
  * what the core itself keeps (the sessions, and the tile cache it prunes). The one thing stored
- * here is which friend a one-friend widget was pointed at: an endpoint id, which is not a place.
+ * here is which friends a widget was pointed at: endpoint ids, which are not places.
  */
 internal object WidgetRefresher {
   private const val TAG = "sc-widget"
@@ -89,6 +93,7 @@ internal object WidgetRefresher {
    */
   fun refresh(context: Context, reason: String): Job {
     val app = context.applicationContext
+    watchTheme(app)
     synchronized(lock) {
       queued?.let { return it }
       val job =
@@ -122,6 +127,35 @@ internal object WidgetRefresher {
     }
   }
 
+  @Volatile private var themeWatched = false
+  @Volatile private var drawnNight: Boolean? = null
+
+  /**
+   * A widget is a picture, so the launcher cannot restyle it: when the system goes dark or light
+   * it has to be drawn again. Nothing is broadcast to a manifest receiver for that, so a process
+   * that has drawn widgets listens for its own configuration changing. No polling; a process
+   * that is not running hears nothing, and its widgets follow at the launcher's next update.
+   */
+  private fun watchTheme(app: Context) {
+    if (themeWatched) return
+    synchronized(lock) {
+      if (themeWatched) return
+      themeWatched = true
+    }
+    app.registerComponentCallbacks(
+      object : ComponentCallbacks {
+        override fun onConfigurationChanged(newConfig: Configuration) {
+          val night =
+            (newConfig.uiMode and Configuration.UI_MODE_NIGHT_MASK) == Configuration.UI_MODE_NIGHT_YES
+          // Rotations and locale changes come through here too: only the theme is news.
+          if (drawnNight != null && drawnNight != night) refresh(app, "theme")
+        }
+
+        override fun onLowMemory() {}
+      },
+    )
+  }
+
   /** Which friend a one-friend widget shows; `null` is whoever was heard from last. */
   fun chosenFriend(context: Context, appWidgetId: Int): String? =
     context.applicationContext
@@ -132,6 +166,70 @@ internal object WidgetRefresher {
     context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
       if (endpoint == null) remove("friend_$appWidgetId") else putString("friend_$appWidgetId", endpoint)
     }.apply()
+  }
+
+  /** Whom a friends widget shows, in order; empty is the latest three. Endpoint ids only. */
+  fun chosenFriends(context: Context, appWidgetId: Int): List<String> =
+    context.applicationContext
+      .getSharedPreferences(PREFS, Context.MODE_PRIVATE)
+      .getString("friends_$appWidgetId", null)
+      ?.split(',')
+      ?.filter { it.isNotBlank() }
+      .orEmpty()
+
+  fun chooseFriends(context: Context, appWidgetId: Int, endpoints: List<String>) {
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit().apply {
+      if (endpoints.isEmpty()) remove("friends_$appWidgetId")
+      else putString("friends_$appWidgetId", endpoints.take(MOST_CHOSEN).joinToString(","))
+    }.apply()
+  }
+
+  /** A removed widget leaves nothing behind. */
+  fun forget(context: Context, appWidgetId: Int) {
+    context.applicationContext.getSharedPreferences(PREFS, Context.MODE_PRIVATE).edit()
+      .remove("friend_$appWidgetId")
+      .remove("friends_$appWidgetId")
+      .apply()
+  }
+
+  /** Name, sigil and colour of everyone in the file the app writes: no positions are in it. */
+  fun roster(context: Context): Map<String, WidgetPerson> {
+    val people = LinkedHashMap<String, WidgetPerson>()
+    runCatching {
+      val friends = JSONObject(dataFile(context).readText()).optJSONObject("friends")
+      friends?.keys()?.forEach { endpoint ->
+        val friend = friends.optJSONObject(endpoint) ?: return@forEach
+        people[endpoint] =
+          WidgetPerson(
+            friend.optString("name"),
+            friend.optString("sigil"),
+            friend.optString("color"),
+            null,
+            null,
+          )
+      }
+    }
+    return people
+  }
+
+  /**
+   * Whom a friends widget shows. Chosen friends, in their order, each drawn whether or not a
+   * position is held for them; one no longer in the roster is dropped, and with none left (or
+   * none chosen) it is the latest three.
+   */
+  private fun people(
+    app: Context,
+    id: Int,
+    friends: List<WidgetFriend>,
+    byEndpoint: Map<String, WidgetFriend>,
+    roster: Lazy<Map<String, WidgetPerson>>,
+  ): List<WidgetPerson> {
+    val chosen = chosenFriends(app, id)
+    if (chosen.isNotEmpty()) {
+      val kept = chosen.mapNotNull { byEndpoint[it]?.person() ?: roster.value[it] }
+      if (kept.isNotEmpty()) return kept
+    }
+    return friends.map { it.person() }
   }
 
   private class Instance(
@@ -176,15 +274,15 @@ internal object WidgetRefresher {
       if (bytes > budget) instance.scale = scale * sqrt(budget.toFloat() / bytes.toFloat())
     }
 
+    // Every widget follows the system: its panel here, and the map the core is asked for.
     val night = WidgetPalette.isNight(app)
+    drawnNight = night
     val light = WidgetPalette.of(app, night)
-    val dark = WidgetPalette.of(app, true)
 
     val seed = runCatching { KeystoreDeviceSecrets(app).identitySecret() }.getOrNull()
     if (seed == null) {
       for (instance in instances) {
-        val palette = if (instance.kind == WidgetKind.FRIEND_MAP) dark else light
-        show(app, manager, instance, painter(app, instance).apply { message(palette, OPEN_APP, instance.kind.clear) })
+        show(app, manager, instance, painter(app, instance).apply { message(light, OPEN_APP, instance.kind.clear) })
       }
       Log.i(TAG, "refresh outcome=no_identity friends=0 maps=0 widgets=${instances.size} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason")
       return
@@ -200,7 +298,7 @@ internal object WidgetRefresher {
           WidgetKind.GROUND ->
             WidgetAsk("ground", null, width, height(WidgetPainter.groundPanelDp(instance.heightDp)), s, night, 1u, 0u, 0u, 0u)
           WidgetKind.FRIEND_MAP ->
-            WidgetAsk("friend", chosenFriend(app, instance.id), width, height(WidgetPainter.FRIEND_PANEL_DP), s, true, 1u, 0u, 0u, 0u)
+            WidgetAsk("friend", chosenFriend(app, instance.id), width, height(WidgetPainter.FRIEND_PANEL_DP), s, night, 1u, 0u, 0u, 0u)
           WidgetKind.FRIENDS_MAP -> {
             // The map is the whole widget; on a tall one a card lies over its foot, and the core
             // keeps the markers out from under it.
@@ -252,6 +350,7 @@ internal object WidgetRefresher {
 
     val friends = scene.friends
     val byEndpoint = friends.byEndpoint()
+    val roster = lazy { roster(app) }
     val now = System.currentTimeMillis()
     val notReady = scene.read.outcome == "not_ready"
     val mapsByAsk: Map<Int, List<WidgetMap>> = scene.maps.groupBy { it.ask.toInt() }
@@ -272,19 +371,21 @@ internal object WidgetRefresher {
         }
         WidgetKind.FRIENDS -> {
           val p = painter(app, instance)
+          val people = people(app, instance.id, friends, byEndpoint, roster)
           when {
             notReady -> p.message(light, OPEN_APP)
-            friends.isEmpty() -> p.message(light, NO_FRIENDS)
-            else -> p.friends(light, friends, now)
+            people.isEmpty() -> p.message(light, NO_FRIENDS)
+            else -> p.friends(light, people, now)
           }
           show(app, manager, instance, p)
         }
         WidgetKind.FRIENDS_CLEAR -> {
           val p = painter(app, instance)
+          val people = people(app, instance.id, friends, byEndpoint, roster)
           when {
             notReady -> p.message(light, OPEN_APP, clear = true)
-            friends.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
-            else -> p.friends(light, friends, now, clear = true)
+            people.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
+            else -> p.friends(light, people, now, clear = true)
           }
           show(app, manager, instance, p)
         }
@@ -296,7 +397,7 @@ internal object WidgetRefresher {
             notReady -> p.message(light, OPEN_APP, clear = true)
             friends.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
             friend == null -> p.message(light, NO_POSITION, clear = true)
-            else -> p.friends(light, listOf(friend), now, clear = true, most = 1)
+            else -> p.friends(light, listOf(friend.person()), now, clear = true, most = 1)
           }
           show(app, manager, instance, p)
         }
@@ -306,10 +407,10 @@ internal object WidgetRefresher {
           val chosen = chosenFriend(app, instance.id)
           val friend = (chosen ?: map?.pins?.firstOrNull()?.endpoint)?.let { byEndpoint[it] } ?: friends.firstOrNull().takeIf { chosen == null }
           when {
-            notReady -> p.message(dark, OPEN_APP)
-            friends.isEmpty() -> p.message(dark, NO_FRIENDS)
-            map == null -> p.message(dark, NO_POSITION)
-            else -> p.friendMap(dark, map, friend, byEndpoint)
+            notReady -> p.message(light, OPEN_APP)
+            friends.isEmpty() -> p.message(light, NO_FRIENDS)
+            map == null -> p.message(light, NO_POSITION)
+            else -> p.friendMap(light, map, friend, byEndpoint)
           }
           show(app, manager, instance, p)
         }
@@ -384,10 +485,12 @@ internal object WidgetRefresher {
   }
 
   private const val MAX_STOPS = 4
+  /** How many friends a friends widget can be pointed at. */
+  const val MOST_CHOSEN = 3
   /** How long the friends map stays on one stop. */
   private const val STOP_TURN_MS = 5 * 60_000L
   const val CYCLE = "turn"
   private const val OPEN_APP = "Open streetCryptid"
   private const val NO_FRIENDS = "No friends to show"
-  private const val NO_POSITION = "Waiting for location"
+  private const val NO_POSITION = WidgetPainter.WAITING
 }

@@ -7,7 +7,6 @@ import android.os.Bundle
 import android.widget.ArrayAdapter
 import android.widget.ListView
 import com.unrealjune.irohlocation.R
-import org.json.JSONObject
 
 /**
  * Picks whose map a one-friend widget shows. Lists names from the file the app writes for the
@@ -26,12 +25,8 @@ internal class FriendMapConfigActivity : Activity() {
 
     val people = ArrayList<Pair<String?, String>>()
     people.add(null to getString(R.string.sc_widget_most_recent))
-    runCatching {
-      val friends = JSONObject(WidgetRefresher.dataFile(this).readText()).optJSONObject("friends")
-      friends?.keys()?.forEach { endpoint ->
-        val name = friends.optJSONObject(endpoint)?.optString("name").orEmpty()
-        if (name.isNotBlank()) people.add(endpoint to name)
-      }
+    for ((endpoint, person) in WidgetRefresher.roster(this)) {
+      if (person.name.isNotBlank()) people.add(endpoint to person.name)
     }
     people.subList(1, people.size).sortBy { it.second.lowercase() }
 
