@@ -513,9 +513,9 @@ pub trait DeviceSecrets: Send + Sync + 'static {
 /// The replica is the only inbound path. Every friend namespace this node replicates is in the
 /// iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
 /// broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
-/// that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
-/// app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
-/// reads. Called once per burst of deliveries, after their content is local.
+/// that one landed. It carries no fix: the callback says WHO changed and the app reads
+/// (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+/// opened. Called once per burst of deliveries, after their content is local.
 #[uniffi::export(with_foreign)]
 pub trait ReplicaListener: Send + Sync + 'static {
     /// Envelope authors (32-byte endpoint ids) whose fix or null slot is newly readable.
@@ -1993,6 +1993,11 @@ pub struct LocationNode {
     /// [`SessionStore`](session_store::SessionStore) claims the session directory for the
     /// process and that claim must be released on shutdown.
     sessions: Mutex<Option<Arc<sessions::SessionManager>>>,
+    /// Envelopes a pull opened that the app has not read yet (`receive_and_hold`).
+    unhanded: std::sync::Mutex<Vec<RatchetEvent>>,
+    /// The newest position the app has been handed per friend, by `seq`. In memory on purpose:
+    /// a new process is handed every held position once, and the app keeps the newer of the two.
+    handed: std::sync::Mutex<HashMap<[u8; 32], u64>>,
     /// Held across "delete the wake kit, then derive wraps" in a publish and across the whole of
     /// a mint, so a kit can never be written with tickets a publish has already overtaken
     /// (`wake_kit.rs`, rule 2). Never held across an await.
@@ -2769,7 +2774,14 @@ impl LocationNode {
             .ok_or(LocationError::NotStarted)
     }
 
-    async fn read_latest_ratcheted_events_inner(&self) -> Result<Vec<RatchetEvent>, LocationError> {
+    /// Receive: open every friend envelope in the replica that this device has not opened yet,
+    /// keeping each friend's newest position (`SessionManager::open_keeping`).
+    ///
+    /// This is the one place a friend's envelope is opened, whoever asks: the app's read, a pull
+    /// (the app's or a background runtime's), an extension. Opening spends the key, so what
+    /// opened is kept in the session store, where every process sharing the state directory
+    /// reads it, and nothing depends on the opener being the one that draws it.
+    async fn receive_from_replica(&self) -> Result<Vec<RatchetEvent>, LocationError> {
         let (trail, sealed) = {
             let started = self.live().await?;
             let sealed = started
@@ -2795,7 +2807,11 @@ impl LocationNode {
         let mut out = Vec::new();
         for verified in verified {
             let author = verified.author.to_vec();
-            let payload = match manager.open(&author, &verified, now) {
+            // Who served this author's slot in the reconciliation that just ran. Absent for an
+            // entry that was already in the replica — this reports delivery, never mere presence.
+            // Asked before the open, so the open and the keep are one step under one lock.
+            let via = trail.serving_peer(&author).await;
+            let payload = match manager.open_keeping(&author, &verified, now, via) {
                 Ok(payload) => payload,
                 Err(err) => {
                     tracing::debug!(
@@ -2827,21 +2843,78 @@ impl LocationNode {
                 source = "durable",
                 "ratchet response received"
             );
-            // Who served this author's slot in the reconciliation that just ran. Absent for an
-            // entry that was already in the replica — this reports delivery, never mere presence.
-            let via_peer = trail.serving_peer(&author).await.map(|id| encode_hex(&id));
             out.push(RatchetEvent {
                 author,
                 seq: verified.seq,
                 ts: verified.ts,
                 kind: kind.to_string(),
                 fix,
-                via_peer,
+                via_peer: via.map(|id| encode_hex(&id)),
+            });
+        }
+        Ok(out)
+    }
+
+    /// [`Self::receive_from_replica`] for a caller with nobody to hand the result to (a pull):
+    /// what opened waits for the app's next read. Returns how many envelopes opened.
+    async fn receive_and_hold(&self) -> usize {
+        let opened = match self.receive_from_replica().await {
+            Ok(opened) => opened,
+            Err(error) => {
+                tracing::debug!(%error, "receive: could not read the replica");
+                return 0;
+            }
+        };
+        let count = opened.len();
+        let mut held = self.unhanded.lock().unwrap_or_else(|e| e.into_inner());
+        held.extend(opened);
+        // Bounded, oldest first out. Positions are in the session store whatever happens here;
+        // only the activity record of a null envelope can be lost, and only past this many.
+        let over = held.len().saturating_sub(MAX_UNHANDED_EVENTS);
+        held.drain(..over);
+        count
+    }
+
+    /// What the app has not been handed yet: everything opened since its last read, by this
+    /// read or by a pull before it, and every held position newer than the last one it was
+    /// given for that friend — which is how a position another process opened reaches the app.
+    async fn read_latest_ratcheted_events_inner(&self) -> Result<Vec<RatchetEvent>, LocationError> {
+        let opened = self.receive_from_replica().await?;
+        let manager = self.session_manager().await?;
+        let mut out = std::mem::take(&mut *self.unhanded.lock().unwrap_or_else(|e| e.into_inner()));
+        out.extend(opened);
+
+        let mut handed = self.handed.lock().unwrap_or_else(|e| e.into_inner());
+        for event in out.iter().filter(|event| event.fix.is_some()) {
+            if let Ok(author) = <[u8; 32]>::try_from(event.author.as_slice()) {
+                let seq = handed.entry(author).or_insert(0);
+                *seq = (*seq).max(event.seq);
+            }
+        }
+        for (author, latest) in manager.latest_positions() {
+            if handed.get(&author).is_some_and(|seq| latest.seq <= *seq) {
+                continue;
+            }
+            let Ok(Some(fix)) = decode_fix_payload(&latest.payload) else {
+                continue;
+            };
+            handed.insert(author, latest.seq);
+            out.push(RatchetEvent {
+                author: author.to_vec(),
+                seq: latest.seq,
+                ts: latest.ts,
+                kind: "fix".to_string(),
+                fix: Some(fix),
+                via_peer: latest.via_peer.map(|id| encode_hex(&id)),
             });
         }
         Ok(out)
     }
 }
+
+/// How many opened envelopes a node holds for an app that is not reading. See
+/// [`LocationNode::receive_and_hold`].
+const MAX_UNHANDED_EVENTS: usize = 256;
 
 /// Session health and §4.6 restarts, as JS sees them. Recovery itself runs in the native drain
 /// ([`LocationNode::recover_sessions`]); these exist for the per-friend health badges.
@@ -2961,6 +3034,8 @@ fn new_location_node_at(
         pair: PairCore::new(identity_seed, author, recv_public),
         profile_events: ProfileEventQueue::default(),
         sessions: Mutex::new(None),
+        unhanded: std::sync::Mutex::new(Vec::new()),
+        handed: std::sync::Mutex::new(HashMap::new()),
         wake_kit_gate: std::sync::Mutex::new(()),
         seq: Mutex::new(None),
         outbox: Mutex::new(None),
@@ -5132,6 +5207,9 @@ impl LocationNode {
             // Friend slots whose newest entry had no local bytes, and how many this pass fetched
             // (`docs::TrailDocs::settle_stranded`). Anything left stranded is a friend whose dot is
             // frozen on this phone however healthy the sync looks.
+            // Friend envelopes this pass opened (`receive_from_replica`): the positions are kept
+            // for whoever draws them, in this process or another.
+            sync.opened = tracing::field::Empty,
             sync.stranded = tracing::field::Empty,
             sync.stranded_fetched = tracing::field::Empty,
             // Of `sync.stranded`, the ones left alone this pass because earlier fetches failed and
@@ -5430,6 +5508,10 @@ impl LocationNode {
                     tracing::warn!(%error, "trail sync: could not settle stranded profile entries");
                 }
             }
+
+            // Receive what the pass brought in. A pull used to leave this to the app's next read,
+            // and a phone nobody opened pulled for days without opening anything.
+            current.record("sync.opened", self.receive_and_hold().await);
 
             // Peers that delivered something. The `peer.contact` for each is NOT recorded here:
             // every entry a pull brings in also reaches the replica watch, which records one

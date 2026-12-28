@@ -907,7 +907,10 @@ same for entries in friends' profile namespaces (`ProfileDocs::settle_stranded`)
 and `profile.key`. After two failures in a row a stranded entry backs off (15 min doubling to 6 h,
 `retry_in_s` on the log line); `sync.stranded_deferred` / `sync.profile_stranded_deferred` count
 the ones a pass skipped. A pull whose `trail.sync` runs to `sync.budget_ms` with `ns_content_ready`
-equal to `namespaces` was waiting on stranded fetches, not on the sync.
+equal to `namespaces` was waiting on stranded fetches, not on the sync. `sync.opened` is how many
+friend envelopes the pass then opened (`receive_from_replica`): every pull receives, and the
+positions are kept in the session store for whichever process draws them. A phone whose pulls
+bring entries in (`sync.entries`) and open none is one whose sessions cannot read its friends.
 
 **`sync.stranded` that stays above zero is a friend whose dot is frozen on this phone**, however
 healthy the rest of the pass looks. A record and its bytes travel separately. The docs engine

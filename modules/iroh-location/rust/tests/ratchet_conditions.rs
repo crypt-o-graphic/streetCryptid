@@ -1145,11 +1145,16 @@ async fn a_stuck_follower_with_no_reader_is_restarted_and_joins_natively() {
         .expect("leader publishes with the restart header");
     replicate(&leader, &stash, &follower).await;
 
-    // No reader on the follower: only its recovery pass runs. It joins without consuming the fix.
-    let outcome = follower
+    // No reader on the follower. Its pull received the envelope (a pull opens what it brings in
+    // and keeps the position), so it has already joined; the recovery pass finds nothing left to
+    // do. `restart_protocol.rs` covers the pass priming a session nothing has opened.
+    follower
         .recover_sessions(std::slice::from_ref(&leader_id))
         .await;
-    assert_eq!(outcome.restored, 1, "joined natively");
+    assert!(
+        !follower.is_desynced(leader_id.clone()).await.unwrap(),
+        "joined natively"
+    );
     let dropped = follower
         .docs_write_ratcheted(60, fix_at(60_000), vec![leader_id.clone()])
         .await
@@ -1163,7 +1168,8 @@ async fn a_stuck_follower_with_no_reader_is_restarted_and_joins_natively() {
         reads(&leader, &follower, 60_000).await,
         "the leader reads it"
     );
-    // And the fix that carried the restart was not eaten by joining.
+    // And the fix that carried the restart was not eaten by joining: it is held for the reader
+    // that comes later.
     assert!(
         reads(&follower, &leader, 50_000).await,
         "the follower still reads it later"

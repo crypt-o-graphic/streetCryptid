@@ -102,6 +102,89 @@ impl From<std::io::Error> for StoreError {
     }
 }
 
+/// Version of a [`LatestPosition`] blob, and its file extension beside the peer's sessions.
+pub const LATEST_V: u8 = 0x70;
+const LATEST_EXT: &str = "pos";
+
+/// The newest position opened from one friend: the only one held, overwritten by the next and
+/// removed with the friend's sessions (FORWARD-SECRECY.md §4.4: no received history).
+///
+/// It is kept here, sealed like the sessions, because opening an envelope spends the key that
+/// opened it. Whichever process opens one (the app, a background runtime, an extension) has to
+/// leave the result where the others can read it, or the position is gone for them.
+#[derive(Clone, PartialEq, Eq)]
+pub struct LatestPosition {
+    pub seq: u64,
+    /// The envelope's signed timestamp (ms).
+    pub ts: u64,
+    /// When this device opened it (ms).
+    pub received_ms: u64,
+    /// Who served the entry, when the read that opened it saw one.
+    pub via_peer: Option<[u8; KEY_LEN]>,
+    /// The opened payload as it came off the wire, padding included. Stored as the wire has it
+    /// so the wire's own append-only rule covers this file too.
+    pub payload: Vec<u8>,
+}
+
+impl std::fmt::Debug for LatestPosition {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("LatestPosition")
+            .field("seq", &self.seq)
+            .field("ts", &self.ts)
+            .finish_non_exhaustive()
+    }
+}
+
+fn encode_latest(latest: &LatestPosition) -> Vec<u8> {
+    let mut out = Vec::with_capacity(26 + KEY_LEN + latest.payload.len());
+    out.push(LATEST_V);
+    out.extend_from_slice(&latest.seq.to_le_bytes());
+    out.extend_from_slice(&latest.ts.to_le_bytes());
+    out.extend_from_slice(&latest.received_ms.to_le_bytes());
+    match &latest.via_peer {
+        Some(peer) => {
+            out.push(1);
+            out.extend_from_slice(peer);
+        }
+        None => out.push(0),
+    }
+    out.extend_from_slice(&latest.payload);
+    out
+}
+
+fn decode_latest(bytes: &[u8]) -> Option<LatestPosition> {
+    let mut r = Reader { bytes, at: 0 };
+    if r.u8().ok()? != LATEST_V {
+        return None;
+    }
+    let seq = r.u64().ok()?;
+    let ts = r.u64().ok()?;
+    let received_ms = r.u64().ok()?;
+    let via_peer = match r.u8().ok()? {
+        0 => None,
+        1 => Some(r.key().ok()?),
+        _ => return None,
+    };
+    Some(LatestPosition {
+        seq,
+        ts,
+        received_ms,
+        via_peer,
+        payload: bytes[r.at..].to_vec(),
+    })
+}
+
+fn peer_from_hex(hex: &str) -> Option<[u8; KEY_LEN]> {
+    if hex.len() != KEY_LEN * 2 {
+        return None;
+    }
+    let mut out = [0u8; KEY_LEN];
+    for (i, byte) in out.iter_mut().enumerate() {
+        *byte = u8::from_str_radix(hex.get(i * 2..i * 2 + 2)?, 16).ok()?;
+    }
+    Some(out)
+}
+
 /// One session and what the restart protocol needs to know about it.
 pub struct SessionEntry {
     pub state: RatchetState,
@@ -410,13 +493,63 @@ impl SessionStore {
         &self.state_lock
     }
 
-    /// Forget a peer's sessions — revocation, or removal.
+    /// Forget a peer's sessions — revocation, or removal — and the position kept beside them.
     pub fn remove(&self, peer: &[u8]) -> Result<(), StoreError> {
-        match std::fs::remove_file(self.path_for(peer)) {
-            Ok(()) => Ok(()),
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
-            Err(e) => Err(e.into()),
+        // The position first: if only one removal lands, it must not be the one that leaves a
+        // removed friend's whereabouts on disk.
+        for path in [self.latest_path_for(peer), self.path_for(peer)] {
+            match std::fs::remove_file(path) {
+                Ok(()) => {}
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+                Err(e) => return Err(e.into()),
+            }
         }
+        Ok(())
+    }
+
+    fn latest_path_for(&self, peer: &[u8]) -> PathBuf {
+        self.path_for(peer).with_extension(LATEST_EXT)
+    }
+
+    /// Keep `latest` as the one position held for `peer`, replacing whatever was there.
+    pub fn save_latest(&self, peer: &[u8], latest: &LatestPosition) -> Result<(), StoreError> {
+        let blob = self.seal(&encode_latest(latest), &Self::aad(peer, LATEST_V))?;
+        write_atomic(&self.dir, &self.latest_path_for(peer), &blob)?;
+        Ok(())
+    }
+
+    /// The position held for `peer`. One that cannot be read is `None`: it is a copy of something
+    /// the friend will send again, and nothing is derived from it.
+    pub fn load_latest(&self, peer: &[u8]) -> Option<LatestPosition> {
+        let raw = std::fs::read(self.latest_path_for(peer)).ok()?;
+        let plain = self.unseal(&raw, &Self::aad(peer, LATEST_V)).ok()?;
+        decode_latest(&plain)
+    }
+
+    /// Every peer a position is held for.
+    pub fn all_latest(&self) -> Vec<([u8; KEY_LEN], LatestPosition)> {
+        let Ok(entries) = std::fs::read_dir(&self.dir) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        for entry in entries.flatten() {
+            let path = entry.path();
+            if path.extension().and_then(|e| e.to_str()) != Some(LATEST_EXT) {
+                continue;
+            }
+            let Some(peer) = path
+                .file_stem()
+                .and_then(|stem| stem.to_str())
+                .and_then(peer_from_hex)
+            else {
+                continue;
+            };
+            if let Some(latest) = self.load_latest(&peer) {
+                out.push((peer, latest));
+            }
+        }
+        out.sort_unstable_by_key(|(peer, _)| *peer);
+        out
     }
 
     fn control_aad() -> Vec<u8> {
@@ -621,4 +754,59 @@ fn decode_control(bytes: &[u8]) -> Result<ControlState, StoreError> {
     }
     r.done()?;
     Ok(control)
+}
+
+#[cfg(test)]
+mod latest_tests {
+    use super::*;
+
+    fn store(tag: &str) -> (PathBuf, SessionStore) {
+        let dir = std::env::temp_dir().join(format!(
+            "sc-latest-{tag}-{}-{}",
+            std::process::id(),
+            rand::random::<u64>()
+        ));
+        let store = SessionStore::open(&dir, &[7u8; 32]).unwrap();
+        (dir, store)
+    }
+
+    fn position(seq: u64) -> LatestPosition {
+        LatestPosition {
+            seq,
+            ts: 1_700_000_000_000 + seq,
+            received_ms: 1_700_000_009_000,
+            via_peer: Some([3u8; 32]),
+            payload: vec![1, 2, 3, 0, 0, 0],
+        }
+    }
+
+    #[test]
+    fn a_position_round_trips_and_is_one_per_peer() {
+        let (dir, store) = store("round-trip");
+        let (alice, bob) = ([1u8; 32], [2u8; 32]);
+        assert!(store.load_latest(&alice).is_none());
+        store.save_latest(&alice, &position(4)).unwrap();
+        store.save_latest(&alice, &position(9)).unwrap();
+        store.save_latest(&bob, &position(2)).unwrap();
+        assert_eq!(store.load_latest(&alice), Some(position(9)));
+        let all = store.all_latest();
+        assert_eq!(all, vec![(alice, position(9)), (bob, position(2))]);
+        let _ = std::fs::remove_dir_all(dir);
+    }
+
+    #[test]
+    fn it_is_sealed_to_its_peer_and_goes_with_the_sessions() {
+        let (dir, store) = store("sealed");
+        let (alice, bob) = ([1u8; 32], [2u8; 32]);
+        store.save_latest(&alice, &position(4)).unwrap();
+        let raw = std::fs::read(store.latest_path_for(&alice)).unwrap();
+        assert!(!raw.windows(3).any(|w| w == [1, 2, 3]), "not in the clear");
+        // Renamed onto another friend, it does not open.
+        std::fs::write(store.latest_path_for(&bob), &raw).unwrap();
+        assert!(store.load_latest(&bob).is_none());
+        store.remove(&alice).unwrap();
+        assert!(store.load_latest(&alice).is_none());
+        assert!(!store.latest_path_for(&alice).exists());
+        let _ = std::fs::remove_dir_all(dir);
+    }
 }

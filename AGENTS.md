@@ -460,8 +460,15 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   reconciles the newest slot from any peer holding it: the author, the stash or another friend.
   The native drain pushes after it writes (`trail.push`: the stash and every friend ticket under one
   `docs::PUSH_TIMEOUT_SECS` deadline); JS never pushes. The one inbound signal is
-  `ReplicaListener::on_friend_entries` — WHO changed, never a fix, because only the app's read may
-  advance the ratchet — after which the app reads the replica. Gossip still runs, but only inside
+  `ReplicaListener::on_friend_entries` — WHO changed, never a fix — after which the app reads the
+  replica. **One function opens a friend's envelope, `receive_from_replica`, and it keeps what it
+  opens.** Opening spends the key, so the position goes into the session store (sealed, one per
+  friend, replaced by the next, removed with the friend) before the lock is let go, and the app's
+  read is handed whatever it has not seen: what it opened, what a pull opened before it, and any
+  held position newer than the last it was given. Every pull receives (`sync.opened`), so a phone
+  nobody opens no longer pulls for days without opening anything, and a position opened by a
+  process that then died still reaches the map. Do not open an envelope anywhere else, and do not
+  keep more than the newest position (`docs/social/ONE-PATH.md`). Gossip still runs, but only inside
   iroh-docs. Until 2026-11 a parallel app gossip topic carried each fix sealed a second time, with a
   JS subscribe/topic/reachability model of its own; it was deleted, not kept as a fallback, so do
   not add a second lane to speed delivery up — fix the docs path. Web (wasm) reads the replica and

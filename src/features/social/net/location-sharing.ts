@@ -722,6 +722,12 @@ export class LocationSharingService {
    * their cached points are dropped, or a re-added friend would never be re-read.
    */
   private readonly replicaWatermarks = new Map<string, { ts: number; seq: number }>();
+  /**
+   * Whether {@link replicaWatermarks} has been filled from the trail store this run. The node
+   * hands a new process every position it holds, once (it cannot know what an earlier run of the
+   * app stored), and without this each launch would store and report every friend again.
+   */
+  private replicaWatermarksSeeded = false;
   private readonly errorListeners = new Set<ErrorListener>();
   /** The node's friend-replica announcements; see {@link scheduleReplicaRefresh}. */
   private replicaSub: Removable | null = null;
@@ -3166,6 +3172,15 @@ export class LocationSharingService {
     // no per-author range to walk and nothing to collapse. The watermark is kept only to skip
     // re-storing a fix we have already seen — it is no longer a read bound.
     const events = await this.mod.readLatest().catch(() => [] as NativeRatchetEvent[]);
+    if (!this.replicaWatermarksSeeded && events.length > 0) {
+      this.replicaWatermarksSeeded = true;
+      const stored = await this.trail.friendLatest().catch(() => []);
+      for (const point of stored) {
+        if (!this.replicaWatermarks.has(point.author)) {
+          this.replicaWatermarks.set(point.author, { ts: point.fix.ts, seq: point.seq });
+        }
+      }
+    }
 
     let recoveredFriendFixes = 0;
     const opened = new Set<string>();
