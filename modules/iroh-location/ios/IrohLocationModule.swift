@@ -1,3 +1,4 @@
+import WidgetKit
 import ExpoModulesCore
 import CoreBluetooth
 
@@ -630,6 +631,18 @@ public final class IrohLocationModule: Module {
     AsyncFunction("setSharingLimits") { (bits: Int) async throws in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
       try await node.setSharingLimits(bits: UInt8(clamping: bits))
+    }
+
+    /// Friends' names for the widget (`WidgetRoster`): an object of endpoint id to
+    /// `{name, sigil, color}`. Needs no node. Asks WidgetKit to draw again when it changed.
+    AsyncFunction("setWidgetRoster") { (json: String) -> Bool in
+      // A build without the widget keeps nothing for it.
+      guard KeychainDeviceSecrets.hasWidgetExtension else { return false }
+      // The widget opens the shared sessions with the identity, wakes on or off.
+      KeychainDeviceSecrets.shared.shareWithExtension(true)
+      let written = WidgetRoster.save(json: json)
+      if written { WidgetCenter.shared.reloadAllTimelines() }
+      return written
     }
 
     Function("dataMode") { () throws -> String in

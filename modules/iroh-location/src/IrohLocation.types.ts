@@ -685,6 +685,8 @@ export interface IrohLocationApi {
    * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
    */
   setSharingLimits?(bits: number): Promise<void>;
+  /** iOS: friends' names for the widget, as JSON of endpoint id to `{name, sigil, color}`. */
+  setWidgetRoster?(json: string): Promise<boolean>;
   /**
    * Whether this iPhone asks the wake service for location pushes, and which service (`PushWake.swift`).
    * Remembered natively, so a launch with no JS keeps the token fresh. Off also withdraws the token.

@@ -58,6 +58,8 @@ const declared = declaredMethods(source('src/IrohLocationModule.ts'));
 
 /** Exported by iOS only, on purpose. */
 const IOS_ONLY: Record<string, string> = {
+  setWidgetRoster:
+    "names for the iOS widget extension, a process with no JavaScript; Android widgets run in the app's process",
   nativeBackgroundAuthorized:
     'Core Location authorization read live from the delegate; Android reads it through expo-location',
   nativeBackgroundState:

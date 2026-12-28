@@ -155,8 +155,18 @@ Each step ships alone and leaves the app working.
    the fallback (`not_ready`) until `wake.push{wake.path=drain}` has been seen from a
    physical iPhone. Then: delete `wake_kit.rs`, `WakeKitMinter`, the kit half of
    `wake_publish.rs` and the fallback in `LocationPushService.swift`.
-5. **Not built.** The widget extension: join the group, pull (`friend_peek::pull_sealed`),
-   `receive_sealed`, draw.
+5. **The data path is built; the widget's design is not.** `widget_receive.rs` is the receive
+   for a process with no node: open the sessions in the group, pull
+   (`friend_peek::pull_sealed`), open with `receive_into` (the node's receive, now a function),
+   return each friend's newest position. `tests/widget_receive.rs` runs it as a second process
+   beside a live node. The target (`plugins/withFriendsWidgetExtension.js`,
+   `ios/widget/FriendsWidget.swift`) is the push extension's target with another extension
+   point, in the same group, and is **off unless `SC_WIDGET_EXTENSION=1` at prebuild**: it
+   draws names and ages only. The names come from a roster the app writes into the group
+   (`setWidgetRoster`: names and sigils, never a position). What the design needs and this
+   process cannot read yet is the app's map tiles: the map, and the place names, which the app
+   reads out of the tiles and not from a geocoder (sending friends' coordinates to one is not
+   on the table).
 
 Steps 1 and 2 are worth having even if the rest is dropped.
 

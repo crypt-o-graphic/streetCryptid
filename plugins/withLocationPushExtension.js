@@ -3,6 +3,7 @@ const {
   withEntitlementsPlist,
   withXcodeProject,
 } = require('@expo/config-plugins');
+const PbxFile = require('xcode/lib/pbxFile');
 const fs = require('fs');
 const path = require('path');
 
@@ -30,23 +31,28 @@ const path = require('path');
  *    bundle id needs a provisioning profile, with which entitlements.
  */
 const TARGET = 'LocationPush';
+/**
+ * What makes this extension this one. `withAppExtension` builds any target from such a spec,
+ * so a second extension (`withFriendsWidgetExtension.js`) is set up by the same code and joins
+ * the same App Group.
+ */
+const SPEC = {
+  target: TARGET,
+  extensionPoint: 'com.apple.location.push.service',
+  principalClass: 'LocationPushService',
+  sources: [['extension', 'LocationPushService.swift']],
+  frameworks: ['CoreLocation', 'UIKit'],
+};
 const MODULE_IOS = path.join('modules', 'iroh-location', 'ios');
-/** Linked by the Rust library (see `IrohLocation.podspec`), plus what the extension uses itself. */
-const FRAMEWORKS = [
-  'Network',
-  'CoreBluetooth',
-  'SystemConfiguration',
-  'Security',
-  'CoreLocation',
-  'UIKit',
-];
+/** Linked by the Rust library (see `IrohLocation.podspec`); a spec adds what it uses itself. */
+const FRAMEWORKS = ['Network', 'CoreBluetooth', 'SystemConfiguration', 'Security'];
 
 function appGroup(config) {
   return `group.${config.ios.bundleIdentifier}`;
 }
 
-function extensionBundleId(config) {
-  return `${config.ios.bundleIdentifier}.${TARGET}`;
+function extensionBundleId(config, target = TARGET) {
+  return `${config.ios.bundleIdentifier}.${target}`;
 }
 
 /**
@@ -55,7 +61,7 @@ function extensionBundleId(config) {
  * template default nobody updates. EAS rewrites both keys in every target when it assigns the
  * build number.
  */
-function infoPlist(config) {
+function infoPlist(config, spec) {
   return `<?xml version="1.0" encoding="UTF-8"?>
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
@@ -81,9 +87,13 @@ function infoPlist(config) {
   <key>NSExtension</key>
   <dict>
     <key>NSExtensionPointIdentifier</key>
-    <string>com.apple.location.push.service</string>
+    <string>${spec.extensionPoint}</string>${
+      spec.principalClass
+        ? `
     <key>NSExtensionPrincipalClass</key>
-    <string>$(PRODUCT_MODULE_NAME).LocationPushService</string>
+    <string>$(PRODUCT_MODULE_NAME).${spec.principalClass}</string>`
+        : ''
+    }
   </dict>
 </dict>
 </plist>
@@ -104,9 +114,9 @@ function entitlementsPlist(group) {
 `;
 }
 
-function withAppEntitlements(config) {
+function withAppEntitlements(config, spec) {
   return withEntitlementsPlist(config, (mod) => {
-    mod.modResults['com.apple.developer.location.push'] = true;
+    for (const key of spec.appEntitlements ?? []) mod.modResults[key] = true;
     const groups = new Set(mod.modResults['com.apple.security.application-groups'] ?? []);
     groups.add(appGroup(mod));
     mod.modResults['com.apple.security.application-groups'] = [...groups];
@@ -114,32 +124,33 @@ function withAppEntitlements(config) {
   });
 }
 
-function withEasExtension(config) {
+function withEasExtension(config, { target }) {
   const extra = (config.extra ??= {});
   const eas = (extra.eas ??= {});
   const build = (eas.build ??= {});
   const experimental = (build.experimental ??= {});
   const ios = (experimental.ios ??= {});
-  const others = (ios.appExtensions ?? []).filter((e) => e.targetName !== TARGET);
+  const others = (ios.appExtensions ?? []).filter((e) => e.targetName !== target);
   ios.appExtensions = [
     ...others,
     {
-      targetName: TARGET,
-      bundleIdentifier: extensionBundleId(config),
+      targetName: target,
+      bundleIdentifier: extensionBundleId(config, target),
       entitlements: { 'com.apple.security.application-groups': [appGroup(config)] },
     },
   ];
   return config;
 }
 
-function withExtensionFiles(config) {
+function withExtensionFiles(config, spec) {
+  const { target } = spec;
   return withDangerousMod(config, [
     'ios',
     (mod) => {
-      const dir = path.join(mod.modRequest.platformProjectRoot, TARGET);
+      const dir = path.join(mod.modRequest.platformProjectRoot, target);
       fs.mkdirSync(dir, { recursive: true });
-      fs.writeFileSync(path.join(dir, 'Info.plist'), infoPlist(mod));
-      fs.writeFileSync(path.join(dir, `${TARGET}.entitlements`), entitlementsPlist(appGroup(mod)));
+      fs.writeFileSync(path.join(dir, 'Info.plist'), infoPlist(mod, spec));
+      fs.writeFileSync(path.join(dir, `${target}.entitlements`), entitlementsPlist(appGroup(mod)));
       return mod;
     },
   ]);
@@ -148,7 +159,8 @@ function withExtensionFiles(config) {
 /** A quoted pbxproj string. */
 const q = (value) => `"${value}"`;
 
-function withExtensionTarget(config) {
+function withExtensionTarget(config, spec) {
+  const TARGET = spec.target;
   return withXcodeProject(config, (mod) => {
     const project = mod.modResults;
     if (project.pbxTargetByName(TARGET)) return mod;
@@ -163,18 +175,43 @@ function withExtensionTarget(config) {
       path.join(mod.modRequest.projectRoot, MODULE_IOS)
     );
     const sources = [
-      path.join(moduleDir, 'extension', 'LocationPushService.swift'),
+      ...spec.sources.map((parts) => path.join(moduleDir, ...parts)),
       path.join(moduleDir, 'WakeShared.swift'),
       path.join(moduleDir, 'generated', 'iroh_location.swift'),
     ];
 
-    const group = project.addPbxGroup(['Info.plist', `${TARGET}.entitlements`], TARGET, TARGET);
+    // Every reference is made here, one per target: the `xcode` package reuses a reference for
+    // a path it has seen, and a second target then shares `Info.plist` with the first ("is a
+    // member of more than one group", and Xcode will not open the project).
+    const reference = (filePath, sourceTree) => {
+      const file = new PbxFile(filePath);
+      file.uuid = project.generateUuid();
+      file.fileRef = project.generateUuid();
+      if (sourceTree) file.sourceTree = sourceTree;
+      project.addToPbxFileReferenceSection(file);
+      project.addToPbxGroup(file, group.uuid);
+      return file;
+    };
+    const group = project.addPbxGroup([], TARGET, TARGET);
+    reference('Info.plist');
+    reference(`${TARGET}.entitlements`);
     const mainGroup = project.getFirstProject().firstProject.mainGroup;
     project.addToPbxGroup(group.uuid, mainGroup);
 
     // Embeds the product in the app ("Embed App Extensions") and makes the app depend on it.
-    const target = project.addTarget(TARGET, 'app_extension', TARGET, extensionBundleId(mod));
-    project.addBuildPhase(sources, 'PBXSourcesBuildPhase', 'Sources', target.uuid);
+    const target = project.addTarget(
+      TARGET,
+      'app_extension',
+      TARGET,
+      extensionBundleId(mod, TARGET)
+    );
+    const phase = project.addBuildPhase([], 'PBXSourcesBuildPhase', 'Sources', target.uuid);
+    for (const source of sources) {
+      // From `ios/`, not from the group's own directory.
+      const file = reference(source, 'SOURCE_ROOT');
+      project.addToPbxBuildFileSection(file);
+      phase.buildPhase.files.push({ value: file.uuid, comment: `${file.basename} in Sources` });
+    }
     project.addBuildPhase([], 'PBXResourcesBuildPhase', 'Resources', target.uuid);
     project.addBuildPhase([], 'PBXFrameworksBuildPhase', 'Frameworks', target.uuid);
 
@@ -218,7 +255,7 @@ function withExtensionTarget(config) {
         OTHER_LDFLAGS: [
           q('$(inherited)'),
           q('-liroh_location'),
-          ...FRAMEWORKS.map((f) => q(`-framework ${f}`)),
+          ...[...FRAMEWORKS, ...spec.frameworks].map((f) => q(`-framework ${f}`)),
         ],
         LD_RUNPATH_SEARCH_PATHS: q(
           '$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks'
@@ -230,12 +267,22 @@ function withExtensionTarget(config) {
   });
 }
 
+/** Add one app extension target that links the Rust core and joins the App Group. */
+function withAppExtension(config, spec) {
+  config = withAppEntitlements(config, spec);
+  config = withEasExtension(config, spec);
+  config = withExtensionFiles(config, spec);
+  return withExtensionTarget(config, spec);
+}
+
 module.exports = function withLocationPushExtension(config) {
-  config = withAppEntitlements(config);
-  config = withEasExtension(config);
-  config = withExtensionFiles(config);
-  return withExtensionTarget(config);
+  return withAppExtension(config, {
+    ...SPEC,
+    appEntitlements: ['com.apple.developer.location.push'],
+  });
 };
+
+module.exports.withAppExtension = withAppExtension;
 
 module.exports.TARGET = TARGET;
 module.exports.appGroup = appGroup;

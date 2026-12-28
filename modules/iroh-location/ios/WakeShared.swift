@@ -311,3 +311,36 @@ enum WakeExtensionLedger {
     for name in counters + gauges { defaults.removeObject(forKey: prefix + name) }
   }
 }
+
+/// Friends' names for the widget, which has no other way to learn them: the app's friend list
+/// is JavaScript's. Names and sigils only, keyed by endpoint id. Never a position: those stay in
+/// the session store, one per friend (`widget_receive.rs`).
+///
+/// Only the app writes it (`setWidgetRoster`); the widget reads it on each refresh.
+enum WidgetRoster {
+  struct Friend: Codable {
+    let name: String
+    let sigil: String?
+    let color: String?
+  }
+
+  private static var file: URL? {
+    WakeShared.container?.appendingPathComponent("widget-roster.json")
+  }
+
+  /// Replace the roster with `json`: an object of endpoint id to `{name, sigil, color}`.
+  /// Returns whether it was written. Refused when it is not that shape.
+  static func save(json: String) -> Bool {
+    guard let file, let data = json.data(using: .utf8),
+      (try? JSONDecoder().decode([String: Friend].self, from: data)) != nil
+    else { return false }
+    return (try? data.write(to: file, options: .atomic)) != nil
+  }
+
+  static func load() -> [String: Friend] {
+    guard let file, let data = try? Data(contentsOf: file),
+      let roster = try? JSONDecoder().decode([String: Friend].self, from: data)
+    else { return [:] }
+    return roster
+  }
+}

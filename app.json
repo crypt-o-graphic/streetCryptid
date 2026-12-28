@@ -148,7 +148,8 @@
       "./plugins/withBackupExclusion",
       "./plugins/withDeferredReactNativeStart",
       "./plugins/withProfileable",
-      "./plugins/withLocationPushExtension"
+      "./plugins/withLocationPushExtension",
+      "./plugins/withFriendsWidgetExtension"
     ],
     "experiments": {
       "typedRoutes": true,

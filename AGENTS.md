@@ -284,6 +284,12 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
     stores per wake and never keep one across wakes: iOS reuses the process, and only the app
     writes the recipients, the carriers and the relay settings.
+  - **A widget receives the same way** (`widget_receive.rs`, `ios/widget/FriendsWidget.swift`):
+    the sessions in the group, a pull into memory, `receive_into`. The target is off unless
+    `SC_WIDGET_EXTENSION=1` at prebuild, because its design is not built. It must never write a
+    friend's position anywhere, monitor a region for anyone, or send a coordinate to a
+    geocoder: one position per friend, in the session store, is all there is. The names it
+    shows come from `WidgetRoster` (names and sigils only), which only the app writes.
   - **The wake kit is the fallback until the drain has run on a physical iPhone**, and is
     then deleted. A kit is 12 tickets (reserved `seq` + one ratchet wrap per friend, already
     stepped past), valid 24 h. Only the app writes `kit.bin`, only the extension writes

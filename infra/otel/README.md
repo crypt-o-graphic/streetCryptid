@@ -407,6 +407,11 @@ process, and are recorded three ways because that process can be ended at any li
   carriers that reconciled; it ends when each has the bytes, or 1 s after the last transfer
   once one has, and a duration at the full 5 s is nobody collecting). Every wake
   goes over iroh; there is no HTTP call to the stash.
+- `widget.receive`, from the core (`widget_receive.rs`), one per widget refresh: `widget.pull`,
+  `widget.outcome` (`read` / `pulled` / `not_ready`), `widget.friends`, `widget.namespaces`
+  and `widget.answered`, `widget.opened`, `widget.total_ms`, with `peek.pull` under it. The
+  widget extension does not configure the exporter yet, so on a phone this is only the
+  `[sc-widget]` line in the device log.
 - `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
   Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter
   per outcome, `ext_fix_fresh`, `ext_iroh_finished`, `ext_iroh_fetched`, `ext_wall_ms_total` /

@@ -5411,6 +5411,129 @@ public func FfiConverterTypeEnqueueOutcome_lower(_ value: EnqueueOutcome) -> Rus
 
 
 /**
+ * A friend's newest position, as this device last opened it.
+ */
+public struct FriendPosition: Equatable, Hashable {
+    /**
+     * The friend's endpoint id, lowercase hex.
+     */
+    public var endpoint: String
+    public var lat: Double
+    public var lon: Double
+    public var accuracyM: Double
+    /**
+     * When the position was measured (ms).
+     */
+    public var ts: UInt64
+    /**
+     * When the friend's phone sealed the envelope carrying it (ms): the last proof it was
+     * alive. Equal to `ts` from a sender that does not say.
+     */
+    public var sealedMs: UInt64
+    /**
+     * `FIX_STATE_*`, when the sender said.
+     */
+    public var state: UInt8?
+    /**
+     * `LIMIT_*` bits, when the sender said.
+     */
+    public var limits: UInt8?
+    /**
+     * When this device opened it (ms).
+     */
+    public var receivedMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The friend's endpoint id, lowercase hex.
+         */endpoint: String, lat: Double, lon: Double, accuracyM: Double, 
+        /**
+         * When the position was measured (ms).
+         */ts: UInt64, 
+        /**
+         * When the friend's phone sealed the envelope carrying it (ms): the last proof it was
+         * alive. Equal to `ts` from a sender that does not say.
+         */sealedMs: UInt64, 
+        /**
+         * `FIX_STATE_*`, when the sender said.
+         */state: UInt8?, 
+        /**
+         * `LIMIT_*` bits, when the sender said.
+         */limits: UInt8?, 
+        /**
+         * When this device opened it (ms).
+         */receivedMs: UInt64) {
+        self.endpoint = endpoint
+        self.lat = lat
+        self.lon = lon
+        self.accuracyM = accuracyM
+        self.ts = ts
+        self.sealedMs = sealedMs
+        self.state = state
+        self.limits = limits
+        self.receivedMs = receivedMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FriendPosition: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFriendPosition: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FriendPosition {
+        return
+            try FriendPosition(
+                endpoint: FfiConverterString.read(from: &buf), 
+                lat: FfiConverterDouble.read(from: &buf), 
+                lon: FfiConverterDouble.read(from: &buf), 
+                accuracyM: FfiConverterDouble.read(from: &buf), 
+                ts: FfiConverterUInt64.read(from: &buf), 
+                sealedMs: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterOptionUInt8.read(from: &buf), 
+                limits: FfiConverterOptionUInt8.read(from: &buf), 
+                receivedMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FriendPosition, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterDouble.write(value.lat, into: &buf)
+        FfiConverterDouble.write(value.lon, into: &buf)
+        FfiConverterDouble.write(value.accuracyM, into: &buf)
+        FfiConverterUInt64.write(value.ts, into: &buf)
+        FfiConverterUInt64.write(value.sealedMs, into: &buf)
+        FfiConverterOptionUInt8.write(value.state, into: &buf)
+        FfiConverterOptionUInt8.write(value.limits, into: &buf)
+        FfiConverterUInt64.write(value.receivedMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendPosition_lift(_ buf: RustBuffer) throws -> FriendPosition {
+    return try FfiConverterTypeFriendPosition.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendPosition_lower(_ value: FriendPosition) -> RustBuffer {
+    return FfiConverterTypeFriendPosition.lower(value)
+}
+
+
+/**
  * One `friend.pull` span.
  */
 public struct FriendPullEvent: Equatable, Hashable {
@@ -10065,6 +10188,103 @@ public func FfiConverterTypeWakeReport_lower(_ value: WakeReport) -> RustBuffer 
     return FfiConverterTypeWakeReport.lower(value)
 }
 
+
+/**
+ * What one widget refresh did.
+ */
+public struct WidgetRead: Equatable, Hashable {
+    /**
+     * `read` (positions returned, nothing dialled) | `pulled` (a pull ran; see `opened`) |
+     * `not_ready` (the state cannot be used from here: `error` says what is missing).
+     */
+    public var outcome: String
+    public var friends: [FriendPosition]
+    /**
+     * Friend namespaces asked for, and how many answered with content.
+     */
+    public var namespaces: UInt32
+    public var answered: UInt32
+    /**
+     * Envelopes this refresh opened.
+     */
+    public var opened: UInt32
+    public var totalMs: UInt64
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `read` (positions returned, nothing dialled) | `pulled` (a pull ran; see `opened`) |
+         * `not_ready` (the state cannot be used from here: `error` says what is missing).
+         */outcome: String, friends: [FriendPosition], 
+        /**
+         * Friend namespaces asked for, and how many answered with content.
+         */namespaces: UInt32, answered: UInt32, 
+        /**
+         * Envelopes this refresh opened.
+         */opened: UInt32, totalMs: UInt64, error: String?) {
+        self.outcome = outcome
+        self.friends = friends
+        self.namespaces = namespaces
+        self.answered = answered
+        self.opened = opened
+        self.totalMs = totalMs
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetRead: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetRead: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetRead {
+        return
+            try WidgetRead(
+                outcome: FfiConverterString.read(from: &buf), 
+                friends: FfiConverterSequenceTypeFriendPosition.read(from: &buf), 
+                namespaces: FfiConverterUInt32.read(from: &buf), 
+                answered: FfiConverterUInt32.read(from: &buf), 
+                opened: FfiConverterUInt32.read(from: &buf), 
+                totalMs: FfiConverterUInt64.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetRead, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.outcome, into: &buf)
+        FfiConverterSequenceTypeFriendPosition.write(value.friends, into: &buf)
+        FfiConverterUInt32.write(value.namespaces, into: &buf)
+        FfiConverterUInt32.write(value.answered, into: &buf)
+        FfiConverterUInt32.write(value.opened, into: &buf)
+        FfiConverterUInt64.write(value.totalMs, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetRead_lift(_ buf: RustBuffer) throws -> WidgetRead {
+    return try FfiConverterTypeWidgetRead.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetRead_lower(_ value: WidgetRead) -> RustBuffer {
+    return FfiConverterTypeWidgetRead.lower(value)
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -12017,6 +12237,31 @@ fileprivate struct FfiConverterSequenceTypeBlePeer: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterSequenceTypeFriendPosition: FfiConverterRustBuffer {
+    typealias SwiftType = [FriendPosition]
+
+    public static func write(_ value: [FriendPosition], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFriendPosition.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FriendPosition] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FriendPosition]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFriendPosition.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceTypeIncomingFix: FfiConverterRustBuffer {
     typealias SwiftType = [IncomingFix]
 
@@ -12862,6 +13107,25 @@ public func wakePublish(kitDir: String, identitySeed: Data, fix: LocationFix?, l
             
         )
 }
+/**
+ * [`receive_in`] for the platform: the state ROOT (the directory the app's node keeps
+ * per-identity state under).
+ */
+public func widgetReceive(stateRoot: String, identitySeed: Data, pull: Bool, budgetMs: UInt64)async  -> WidgetRead  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_widget_receive(FfiConverterString.lower(stateRoot),FfiConverterData.lower(identitySeed),FfiConverterBool.lower(pull),FfiConverterUInt64.lower(budgetMs)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWidgetRead_lift,
+            errorHandler: nil
+            
+        )
+}
 
 private enum InitializationResult {
     case ok
@@ -12969,6 +13233,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_widget_receive() != 30699) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_devicesecrets_identity_secret() != 9294) {

@@ -1130,6 +1130,11 @@ void uniffi_iroh_location_fn_func_record_wake_extension(RustBuffer event, RustCa
 uint64_t uniffi_iroh_location_fn_func_wake_publish(RustBuffer kit_dir, RustBuffer identity_seed, RustBuffer fix, int8_t low_battery, uint64_t budget_ms
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
+uint64_t uniffi_iroh_location_fn_func_widget_receive(RustBuffer state_root, RustBuffer identity_seed, int8_t pull, uint64_t budget_ms
+);
+#endif
 #ifndef UNIFFI_FFIDEF_FFI_IROH_LOCATION_RUSTBUFFER_ALLOC
 #define UNIFFI_FFIDEF_FFI_IROH_LOCATION_RUSTBUFFER_ALLOC
 RustBuffer ffi_iroh_location_rustbuffer_alloc(uint64_t size, RustCallStatus *_Nonnull out_status
@@ -1573,6 +1578,12 @@ uint16_t uniffi_iroh_location_checksum_func_record_wake_extension(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
 uint16_t uniffi_iroh_location_checksum_func_wake_publish(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
+uint16_t uniffi_iroh_location_checksum_func_widget_receive(void
     
 );
 #endif

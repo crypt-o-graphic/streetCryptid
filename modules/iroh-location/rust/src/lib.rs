@@ -76,9 +76,9 @@ pub mod transport;
 pub mod wake_drain;
 pub mod wake_kit;
 #[cfg(not(target_arch = "wasm32"))]
-pub mod widget_receive;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod wake_publish;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod widget_receive;
 
 /// The `mesh_epoch` every DOCS-path envelope carries.
 ///

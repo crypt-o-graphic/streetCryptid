@@ -4103,6 +4103,16 @@ export class LocationSharingService {
         });
       }),
     ];
+    // Friends' names for the iOS widget, which runs without JavaScript and holds endpoint ids
+    // only. Names and sigils, never a position.
+    if (typeof mod.setWidgetRoster === 'function') {
+      const roster = Object.fromEntries(
+        pool
+          .friendList(this.state)
+          .map((f) => [f.endpointId, { name: f.handle, sigil: f.sigil, color: f.color }])
+      );
+      writes.push(mod.setWidgetRoster(JSON.stringify(roster)).catch(() => false));
+    }
     // Every friend's receiving key, for native session recovery (§4.6). The resync record is
     // sealed to it, the ratchet session does not carry it, and a headless wake has no pool to ask —
     // so without this the only driver of recovery left would have nothing to seal for.
