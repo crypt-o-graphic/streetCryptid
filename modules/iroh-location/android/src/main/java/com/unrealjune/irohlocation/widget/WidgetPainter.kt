@@ -87,11 +87,11 @@ internal class WidgetPalette(
 
 /** What a friend's shape says about them. The app's rules: `social/core/presence.ts`. */
 internal enum class WidgetPresence(val label: String) {
-  LIVE("here now"),
-  RECENT("recently"),
-  PARKED("parked"),
-  NO_SIGNAL("no signal"),
-  OUT_OF_CONTACT("out of contact"),
+  LIVE("Here now"),
+  RECENT("Recently"),
+  PARKED("Parked"),
+  NO_SIGNAL("No GPS signal"),
+  OUT_OF_CONTACT("Out of contact"),
   UNKNOWN("");
 
   companion object {
@@ -396,7 +396,7 @@ internal class WidgetPainter(
     val titleY = mapH + 24f
     canvas.drawText(pctText, widthDp - pad - pctW, titleY, pctPaint)
     text(
-      place ?: "Somewhere new",
+      place ?: "Here",
       pad,
       titleY,
       display(15f, palette.onSurface),

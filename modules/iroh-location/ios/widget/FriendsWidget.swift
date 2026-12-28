@@ -390,7 +390,7 @@ struct GroundView: View {
             MapView(map: map, scene: entry.scene, cards: false, now: entry.date)
             VStack(alignment: .leading, spacing: 0) {
               Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
-              Mono(text: "\(map.exploredPct)% walked", color: dark ? Palette.darkSteel : Palette.steel)
+              Mono(text: "\(map.exploredPct)% explored", color: dark ? Palette.darkSteel : Palette.steel)
               Spacer(minLength: 6)
               WeekBars(week: entry.scene.week, dark: dark)
               Spacer(minLength: 6)
@@ -401,7 +401,7 @@ struct GroundView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
           }
         } else {
-          Note(text: entry.scene.note ?? "Waiting for a position", dark: dark)
+          Note(text: entry.scene.note ?? "Waiting for location", dark: dark)
         }
       default:
         if let map {
@@ -420,7 +420,7 @@ struct GroundView: View {
             .background(dark ? Palette.darkPanel : Palette.panel)
           }
         } else {
-          Note(text: entry.scene.note ?? "Waiting for a position", dark: dark)
+          Note(text: entry.scene.note ?? "Waiting for location", dark: dark)
         }
       }
     }
@@ -471,8 +471,8 @@ struct GroundWidget: Widget {
       kind: "sc.ground",
       provider: Provider(asks: { GroundView.asks($0, $1, dark: Appearance.isDark) })
     ) { GroundView(entry: $0) }
-    .configurationDisplayName("Ground")
-    .description("Where you are, and how much of it you have walked.")
+    .configurationDisplayName("Your map")
+    .description("See how much you’ve explored.")
     .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryInline])
     .contentMarginsDisabled()
   }
@@ -528,7 +528,7 @@ struct FriendsView: View {
           .padding(14)
         }
       } else {
-        Note(text: entry.scene.note ?? "No friends yet", dark: dark)
+        Note(text: entry.scene.note ?? "No friends to show", dark: dark)
       }
     }
     .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
@@ -542,7 +542,7 @@ struct FriendsWidget: Widget {
       FriendsView(entry: $0)
     }
     .configurationDisplayName("Friends")
-    .description("Your friends, and the name of where each one is.")
+    .description("See where your friends are.")
     .supportedFamilies([.systemMedium])
     .contentMarginsDisabled()
   }
@@ -570,7 +570,7 @@ struct FriendsMapView: View {
     let maps = entry.scene.maps
     Group {
       if maps.isEmpty {
-        Note(text: entry.scene.note ?? "No friends yet", dark: dark)
+        Note(text: entry.scene.note ?? "No friends to show", dark: dark)
       } else {
         let map = maps[min(entry.stop, maps.count - 1)]
         VStack(spacing: 0) {
@@ -646,7 +646,7 @@ struct FriendsMapWidget: Widget {
         asks: { FriendsMapView.asks($0, $1, dark: Appearance.isDark) }, dwell: 2 * 60)
     ) { FriendsMapView(entry: $0, dark: Appearance.isDark) }
     .configurationDisplayName("Friends map")
-    .description("The places your friends are, one at a time.")
+    .description("Cycles through everywhere your friends are.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     .contentMarginsDisabled()
   }
@@ -714,7 +714,11 @@ struct FriendMapView: View {
           }
         }
       } else {
-        Note(text: entry.scene.note ?? "No friends yet", dark: true)
+        // A friend can be chosen before anything has come from them.
+        Note(
+          text: entry.scene.note
+            ?? (entry.scene.friends.isEmpty ? "No friends to show" : "Waiting for location"),
+          dark: true)
       }
     }
     .widgetBackground(Palette.darkPanel)
@@ -746,7 +750,6 @@ struct FriendChoices: EntityQuery {
 
 struct ChooseFriend: WidgetConfigurationIntent {
   static var title: LocalizedStringResource = "Friend"
-  static var description = IntentDescription("Whose map this widget shows.")
 
   /// Nobody chosen is whoever was heard from last. Shared by the tile and the map.
   @Parameter(title: "Friend") var friend: FriendChoice?
@@ -775,8 +778,8 @@ struct FriendMapWidget: Widget {
     AppIntentConfiguration(
       kind: "sc.friend-map", intent: ChooseFriend.self, provider: ChosenFriendProvider()
     ) { FriendMapView(entry: $0) }
-    .configurationDisplayName("One friend")
-    .description("One friend's map, wherever they are.")
+    .configurationDisplayName("Friend map")
+    .description("One friend on the map.")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     .contentMarginsDisabled()
   }
@@ -820,7 +823,7 @@ struct FriendTileView: View {
           .padding(14)
         }
       } else {
-        Note(text: entry.scene.note ?? "No friends yet")
+        Note(text: entry.scene.note ?? "No friends to show")
       }
     }
     .widgetBackground(shown?.color ?? Palette.panel)
@@ -849,7 +852,7 @@ struct FriendTileWidget: Widget {
       kind: "sc.friend", intent: ChooseFriend.self, provider: ChosenTileProvider()
     ) { FriendTileView(entry: $0) }
     .configurationDisplayName("Friend")
-    .description("One friend you choose, and the name of where they are.")
+    .description("See where one friend is.")
     .supportedFamilies([.systemSmall, .accessoryRectangular, .accessoryCircular])
     .contentMarginsDisabled()
   }

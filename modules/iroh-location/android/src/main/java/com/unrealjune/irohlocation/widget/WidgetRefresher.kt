@@ -375,6 +375,6 @@ internal object WidgetRefresher {
 
   private const val MAX_STOPS = 4
   private const val OPEN_APP = "Open streetCryptid"
-  private const val NO_FRIENDS = "No friends yet"
-  private const val NO_POSITION = "Nothing from them yet"
+  private const val NO_FRIENDS = "No friends to show"
+  private const val NO_POSITION = "Waiting for location"
 }
