@@ -222,7 +222,14 @@ internal class WidgetPainter(
    * A friend on a map: ring, dot and the card with their cryptid above it. [bounds] is the map's
    * rectangle; a card that would not fit in it is drawn smaller, or left out.
    */
-  fun pin(xDp: Float, yDp: Float, friend: WidgetFriend?, bounds: RectF) {
+  fun pin(
+    xDp: Float,
+    yDp: Float,
+    friend: WidgetFriend?,
+    bounds: RectF,
+    named: Boolean = true,
+    taken: MutableList<RectF> = ArrayList(),
+  ) {
     val color = friendColor(friend)
     fill.color = withAlpha(color, 0.22f)
     canvas.drawCircle(xDp, yDp, 15f, fill)
@@ -234,30 +241,87 @@ internal class WidgetPainter(
     fill.color = color
     canvas.drawCircle(xDp, yDp, 7f, fill)
 
-    val sigil = friend?.sigil.orEmpty()
-    if (sigil.isBlank()) return
+    val card = sigilCard(xDp, yDp, friend, bounds)
+    if (card != null) {
+      val r = 9f * card.height() / 44f
+      fill.color = color
+      canvas.drawRoundRect(card, r, r, fill)
+      stroke.color = INK
+      stroke.strokeWidth = 1.5f
+      canvas.drawRoundRect(card, r, r, stroke)
+      sigil(
+        friend?.sigil.orEmpty(),
+        RectF(card.left + 4f, card.top + 3f, card.right - 4f, card.bottom - 3f),
+        NAVY,
+      )
+      taken.add(card)
+    }
+    val name = friend?.name.orEmpty()
+    if (named && name.isNotBlank()) nameTag(xDp, yDp, name, color, bounds, card, taken)
+  }
+
+  /** Where a pin's card goes: over the dot, under it when there is no room, or nowhere. */
+  private fun sigilCard(xDp: Float, yDp: Float, friend: WidgetFriend?, bounds: RectF): RectF? {
+    if (friend?.sigil.isNullOrBlank()) return null
     val room = min(bounds.height(), bounds.width())
     val size = when {
       room >= 150f -> 1f
       room >= 96f -> 0.78f
-      else -> return
+      else -> return null
     }
     val cardW = 64f * size
     val cardH = 44f * size
-    var left = xDp - cardW / 2f
+    val left =
+      (xDp - cardW / 2f)
+        .coerceIn(bounds.left + 4f, (bounds.right - 4f - cardW).coerceAtLeast(bounds.left + 4f))
     var top = yDp - 15f - 5f - cardH
-    left = left.coerceIn(bounds.left + 4f, (bounds.right - 4f - cardW).coerceAtLeast(bounds.left + 4f))
     // No room above the dot: the card goes under it.
     if (top < bounds.top + 4f) top = yDp + 15f + 5f
-    if (top + cardH > bounds.bottom - 4f) return
-    val card = RectF(left, top, left + cardW, top + cardH)
-    val r = 9f * size
+    if (top + cardH > bounds.bottom - 4f) return null
+    return RectF(left, top, left + cardW, top + cardH)
+  }
+
+  /**
+   * Who a pin is: their name on a tag in their colour, under the dot where there is room and
+   * beside it where there is not. It stays inside [bounds] and off everything in [taken] (the
+   * place label, cards, the tags drawn before it) when any of its places allows.
+   */
+  private fun nameTag(
+    xDp: Float,
+    yDp: Float,
+    name: String,
+    color: Int,
+    bounds: RectF,
+    card: RectF?,
+    taken: MutableList<RectF>,
+  ) {
+    val paint = body(10.5f, NAVY, bold = true)
+    val label = fit(name, paint, min(96f, bounds.width() - 20f))
+    val w = paint.measureText(label) + 12f
+    val h = 16f
+    fun at(left: Float, top: Float): RectF {
+      val l = left.coerceIn(bounds.left + 3f, (bounds.right - 3f - w).coerceAtLeast(bounds.left + 3f))
+      return RectF(l, top, l + w, top + h)
+    }
+    val under = if (card != null && card.top > yDp) card.bottom + 3f else yDp + 15f + 3f
+    val over = if (card != null && card.top < yDp) card.top - 3f - h else yDp - 15f - 3f - h
+    val places =
+      listOf(
+        at(xDp - w / 2f, under),
+        at(xDp + 15f + 4f, yDp - h / 2f),
+        at(xDp - 15f - 4f - w, yDp - h / 2f),
+        at(xDp - w / 2f, over),
+      )
+    fun fits(r: RectF) = r.top >= bounds.top + 3f && r.bottom <= bounds.bottom - 3f
+    fun free(r: RectF) = taken.none { RectF.intersects(it, r) }
+    val tag = places.firstOrNull { fits(it) && free(it) } ?: places.firstOrNull { fits(it) } ?: return
     fill.color = color
-    canvas.drawRoundRect(card, r, r, fill)
+    canvas.drawRoundRect(tag, 8f, 8f, fill)
     stroke.color = INK
-    stroke.strokeWidth = 1.5f
-    canvas.drawRoundRect(card, r, r, stroke)
-    sigil(sigil, RectF(card.left + 4f, card.top + 3f, card.right - 4f, card.bottom - 3f), NAVY)
+    stroke.strokeWidth = 1f
+    canvas.drawRoundRect(tag, 8f, 8f, stroke)
+    canvas.drawText(label, tag.left + 6f, tag.top + 11.8f, paint)
+    taken.add(tag)
   }
 
   /** The cryptid's lines, monospace, as large as fits [box]. */
@@ -385,7 +449,12 @@ internal class WidgetPainter(
     if (map != null) {
       map(map, 0f, 0f)
       val bounds = RectF(0f, 0f, widthDp, mapH)
-      for (pin in map.pins) pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds)
+      val taken = ArrayList<RectF>()
+      // Dots first, so no tag is laid where another friend's dot is about to be.
+      for (pin in map.pins) taken.add(dotRect(pin.x / scale, pin.y / scale))
+      for (pin in map.pins) {
+        pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds, taken = taken)
+      }
       map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
     }
     val pad = 14f
@@ -479,7 +548,10 @@ internal class WidgetPainter(
       map(map, 0f, 0f)
       val bounds = RectF(0f, 0f, widthDp, mapH)
       map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
-      for (pin in map.pins) pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds)
+      // The panel under the map already says who this is.
+      for (pin in map.pins) {
+        pin(pin.x / scale, pin.y / scale, friends[pin.endpoint], bounds, named = false)
+      }
     }
     val pad = 14f
     text(
@@ -499,17 +571,11 @@ internal class WidgetPainter(
   }
 
   /**
-   * One stop of the friends map: [index] of [count]. The map fills the widget; on a tall one,
+   * One stop of the friends map. The map fills the widget; on a tall one,
    * who is at the stop is a card over its foot, as tall as the stop has friends. The core was
    * asked to keep that much of the picture clear of markers ([stopListClearDp]).
    */
-  fun stop(
-    palette: WidgetPalette,
-    map: WidgetMap,
-    index: Int,
-    count: Int,
-    friends: Map<String, WidgetFriend>,
-  ) {
+  fun stop(palette: WidgetPalette, map: WidgetMap, friends: Map<String, WidgetFriend>) {
     background(palette.surface)
     map(map, 0f, 0f)
     val here = map.pins.mapNotNull { friends[it.endpoint] }
@@ -518,38 +584,30 @@ internal class WidgetPainter(
     val mapH = if (rows > 0) heightDp - STOP_CARD_MARGIN - cardH - 4f else heightDp
     val bounds = RectF(0f, 0f, widthDp, mapH)
     map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
-    // The chip's corner belongs to the chip: a card is kept below it.
+
+    val chipPaint = body(12f, NAVY, bold = true)
+    val label = fit(map.place ?: "Somewhere", chipPaint, widthDp - 2f * 10f - 22f)
+    val chipW = chipPaint.measureText(label) + 22f
+    val chip = RectF(10f, 10f, 10f + chipW, 10f + 26f)
+
+    // The place label's corner is its own: cards and name tags keep off it.
+    val taken = arrayListOf(RectF(chip.left - 3f, chip.top - 3f, chip.right + 3f, chip.bottom + 3f))
+    for (pin in map.pins) taken.add(dotRect(pin.x / scale, pin.y / scale))
     val pinBounds = RectF(0f, 38f, widthDp, mapH)
     for (pin in map.pins) {
       val y = pin.y / scale
-      pin(pin.x / scale, y, friends[pin.endpoint], if (y > 38f + 70f) pinBounds else bounds)
+      pin(
+        pin.x / scale,
+        y,
+        friends[pin.endpoint],
+        if (y > 38f + 70f) pinBounds else bounds,
+        taken = taken,
+      )
     }
 
-    val chipPaint = body(12f, NAVY, bold = true)
-    val label = fit(
-      map.place ?: "Somewhere",
-      chipPaint,
-      widthDp - 2f * 10f - 22f - (if (count > 1) 70f else 0f),
-    )
-    val chipW = chipPaint.measureText(label) + 22f
-    val chip = RectF(10f, 10f, 10f + chipW, 10f + 26f)
     fill.color = Color.WHITE
     canvas.drawRoundRect(chip, 13f, 13f, fill)
     canvas.drawText(label, chip.left + 11f, chip.top + 17.5f, chipPaint)
-
-    // Top right, level with the chip: the card below never covers them.
-    if (count > 1) {
-      val dot = 6f
-      val gap = 5f
-      val w = count * dot + (count - 1) * gap + 14f
-      val pill = RectF(widthDp - 12f - w, 15f, widthDp - 12f, 31f)
-      fill.color = withAlpha(NAVY, 0.72f)
-      canvas.drawRoundRect(pill, 8f, 8f, fill)
-      for (i in 0 until count) {
-        fill.color = if (i == index) Color.WHITE else withAlpha(Color.WHITE, 0.38f)
-        canvas.drawCircle(pill.left + 7f + dot / 2f + i * (dot + gap), pill.centerY(), dot / 2f, fill)
-      }
-    }
 
     if (rows == 0) return
     val card =
@@ -574,6 +632,8 @@ internal class WidgetPainter(
       canvas.drawText(placeText, card.right - 14f - place.measureText(placeText), mid + 4.5f, place)
     }
   }
+
+  private fun dotRect(xDp: Float, yDp: Float) = RectF(xDp - 16f, yDp - 16f, xDp + 16f, yDp + 16f)
 
   private fun friendColor(friend: WidgetFriend?): Int =
     friend?.color?.let { runCatching { Color.parseColor(it) }.getOrNull() } ?: FALLBACK_FRIEND

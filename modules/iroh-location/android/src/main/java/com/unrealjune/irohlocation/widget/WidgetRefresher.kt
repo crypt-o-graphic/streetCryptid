@@ -1,9 +1,11 @@
 package com.unrealjune.irohlocation.widget
 
+import android.app.AlarmManager
 import android.app.PendingIntent
 import android.appwidget.AppWidgetManager
 import android.content.ComponentName
 import android.content.Context
+import android.content.Intent
 import android.os.Bundle
 import android.os.SystemClock
 import android.util.Log
@@ -165,13 +167,12 @@ internal object WidgetRefresher {
       }
     if (instances.isEmpty()) return
 
-    // RemoteViews refuses bitmaps past about 1.5 screens of pixels; the flipper carries up to
-    // four pictures, so it is drawn smaller when it has to be.
+    // RemoteViews refuses bitmaps past about 1.5 screens of pixels, so a very large widget is
+    // drawn smaller.
     val screenBytes = metrics.widthPixels.toLong() * metrics.heightPixels * 4L
     val budget = (screenBytes * 1.5 * 0.7).toLong()
     for (instance in instances) {
-      val pages = if (instance.kind == WidgetKind.FRIENDS_MAP) MAX_STOPS else 1
-      val bytes = (instance.widthDp * scale * instance.heightDp * scale * 4f * pages).toLong()
+      val bytes = (instance.widthDp * scale * instance.heightDp * scale * 4f).toLong()
       if (bytes > budget) instance.scale = scale * sqrt(budget.toFloat() / bytes.toFloat())
     }
 
@@ -226,7 +227,9 @@ internal object WidgetRefresher {
     // one, the core opens the sessions itself and this is the pull.
     val node = runCatching { NodeStorage.host.current() }.getOrNull()
     // At most one dial a minute: every placed widget asks for its own update, seconds apart.
-    val pull = node == null && SystemClock.elapsedRealtime() - lastPullAt > PULL_EVERY_MS
+    // Nor for a change of stop: that is the clock, not news.
+    val pull =
+      node == null && reason != CYCLE && SystemClock.elapsedRealtime() - lastPullAt > PULL_EVERY_MS
     if (pull) lastPullAt = SystemClock.elapsedRealtime()
     val fromNode =
       node?.let {
@@ -252,6 +255,7 @@ internal object WidgetRefresher {
     val now = System.currentTimeMillis()
     val notReady = scene.read.outcome == "not_ready"
     val mapsByAsk: Map<Int, List<WidgetMap>> = scene.maps.groupBy { it.ask.toInt() }
+    var stops = 0
 
     // The sessions could not be read although a node is alive here: this is not "open the app",
     // and saying so would replace a picture that was right. What is on screen stays.
@@ -315,15 +319,20 @@ internal object WidgetRefresher {
             p.message(light, if (notReady) OPEN_APP else NO_FRIENDS)
             show(app, manager, instance, p)
           } else {
-            val pages =
-              maps.mapIndexed { index, map ->
-                painter(app, instance).apply { stop(light, map, index, maps.size, byEndpoint) }
-              }
-            showPages(app, manager, instance, pages)
+            // One stop at a time, and the clock says which: the same one for five minutes,
+            // whichever refresh draws it. (A ViewFlipper cannot keep that time: the launcher
+            // restarts its interval whenever the home screen comes back, and every update puts
+            // it back on its first picture.)
+            stops = maxOf(stops, maps.size)
+            val turn = ((now / STOP_TURN_MS) % maps.size).toInt()
+            val p = painter(app, instance)
+            p.stop(light, maps[turn], byEndpoint)
+            show(app, manager, instance, p)
           }
         }
       }
     }
+    turnStops(app, stops > 1)
     // Counts and timings only: where anyone is never reaches the log.
     Log.i(
       TAG,
@@ -358,22 +367,26 @@ internal object WidgetRefresher {
     manager.updateAppWidget(instance.id, views)
   }
 
-  private fun showPages(app: Context, manager: AppWidgetManager, instance: Instance, pages: List<WidgetPainter>) {
-    if (pages.size == 1) return show(app, manager, instance, pages[0])
-    val views = RemoteViews(app.packageName, R.layout.sc_widget_flipper)
-    // The launcher applies an update over the views it already has: without this each refresh
-    // would add its pages after the last one's.
-    views.removeAllViews(R.id.sc_widget_flipper)
-    for (page in pages) {
-      val child = RemoteViews(app.packageName, R.layout.sc_widget_page)
-      child.setImageViewBitmap(R.id.sc_widget_picture, page.finish())
-      views.addView(R.id.sc_widget_flipper, child)
-    }
-    openApp(app)?.let { views.setOnClickPendingIntent(android.R.id.background, it) }
-    manager.updateAppWidget(instance.id, views)
+  /**
+   * With more than one stop to show, draw again when the next one's turn starts. The alarm does
+   * not wake the phone: asleep, it waits for the screen, and the refresh it then causes draws
+   * whichever stop the clock has reached. With one stop or none, there is no alarm.
+   */
+  private fun turnStops(app: Context, wanted: Boolean) {
+    val alarms = app.getSystemService(Context.ALARM_SERVICE) as? AlarmManager ?: return
+    val intent =
+      Intent(app, FriendsMapWidget::class.java).setAction(ScWidgetProvider.ACTION_TURN)
+    val flags = PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE
+    val pending = PendingIntent.getBroadcast(app, 0, intent, flags)
+    if (!wanted) return alarms.cancel(pending)
+    val untilNext = STOP_TURN_MS - System.currentTimeMillis() % STOP_TURN_MS
+    alarms.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + untilNext + 500L, pending)
   }
 
   private const val MAX_STOPS = 4
+  /** How long the friends map stays on one stop. */
+  private const val STOP_TURN_MS = 5 * 60_000L
+  const val CYCLE = "turn"
   private const val OPEN_APP = "Open streetCryptid"
   private const val NO_FRIENDS = "No friends to show"
   private const val NO_POSITION = "Waiting for location"

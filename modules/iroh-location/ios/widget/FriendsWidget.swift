@@ -199,12 +199,14 @@ struct Provider: TimelineProvider {
     let now = Date()
     var entries = [Entry(date: now, scene: scene)]
     if dwell > 0, scene.maps.count > 1 {
-      // The stops take turns until the next refresh.
-      let turns = Int(refreshEvery / dwell)
+      // The stops take turns until the next refresh. Whose turn it is comes from the clock,
+      // so a refresh carries on round the stops and does not start again at the first.
+      let turns = max(1, Int(refreshEvery / dwell))
+      let first = Int(now.timeIntervalSince1970 / dwell)
       entries = (0..<turns).map { turn in
         Entry(
-          date: now.addingTimeInterval(Double(turn) * dwell), scene: scene,
-          stop: turn % scene.maps.count)
+          date: turn == 0 ? now : Date(timeIntervalSince1970: Double(first + turn) * dwell),
+          scene: scene, stop: (first + turn) % scene.maps.count)
       }
     }
     return Timeline(entries: entries, policy: .after(now.addingTimeInterval(refreshEvery)))
@@ -278,7 +280,7 @@ struct Ring: View {
   }
 }
 
-/// A map with its markers. `names` adds each friend's name beside their ring.
+/// A map with its markers. `names` adds each friend's name by their ring.
 struct MapView: View {
   let map: MapPicture
   let scene: Scene
@@ -311,12 +313,18 @@ struct MapView: View {
                 y: max(pin.at.y - 40, 23))
           }
           if names {
-            Display(text: friend.name, size: 14, color: Palette.navy)
-              .padding(.horizontal, 7)
-              .frame(height: 22)
-              .background(RoundedRectangle(cornerRadius: 6).fill(fill))
+            // Under the ring, or over it at the foot of the map; never off an edge.
+            let below = pin.at.y + 24 <= map.size.height - 13
+            Display(text: friend.name, size: 13, color: Palette.navy)
+              .lineLimit(1)
+              .padding(.horizontal, 6)
+              .frame(height: 20)
+              .frame(maxWidth: 110)
               .fixedSize()
-              .position(x: min(pin.at.x + 52, map.size.width - 40), y: pin.at.y)
+              .background(RoundedRectangle(cornerRadius: 6).fill(fill))
+              .position(
+                x: min(max(pin.at.x, 44), map.size.width - 44),
+                y: below ? pin.at.y + 24 : pin.at.y - 24)
           }
         }
       }
@@ -387,7 +395,7 @@ struct GroundView: View {
       case .systemMedium:
         if let map {
           HStack(spacing: 0) {
-            MapView(map: map, scene: entry.scene, cards: false, now: entry.date)
+            MapView(map: map, scene: entry.scene, names: true, cards: false, now: entry.date)
             VStack(alignment: .leading, spacing: 0) {
               Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
               Mono(text: "\(map.exploredPct)% explored", color: dark ? Palette.darkSteel : Palette.steel)
@@ -406,7 +414,7 @@ struct GroundView: View {
       default:
         if let map {
           VStack(spacing: 0) {
-            MapView(map: map, scene: entry.scene, cards: false, now: entry.date)
+            MapView(map: map, scene: entry.scene, names: true, cards: false, now: entry.date)
             VStack(spacing: 7) {
               HStack {
                 Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
@@ -576,7 +584,7 @@ struct FriendsMapView: View {
         VStack(spacing: 0) {
           ZStack(alignment: .topLeading) {
             MapView(
-              map: map, scene: entry.scene, names: family != .systemSmall,
+              map: map, scene: entry.scene, names: true,
               // The small size has room for the place and the rings, not a card each.
               cards: family != .systemSmall, now: entry.date)
             Mono(
@@ -587,20 +595,6 @@ struct FriendsMapView: View {
             .frame(height: 22)
             .background(Capsule().fill(Color.white))
             .padding(8)
-            if maps.count > 1 {
-              HStack(spacing: 5) {
-                ForEach(0..<maps.count, id: \.self) { index in
-                  Circle()
-                    .fill(index == entry.stop ? Palette.ink : Color(hex: "#B9C6CF"))
-                    .frame(width: 7, height: 7)
-                }
-              }
-              .padding(.horizontal, 9)
-              .frame(height: 22)
-              .background(Capsule().fill(Color.white))
-              .padding(8)
-              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
-            }
           }
           .frame(width: map.size.width, height: map.size.height)
         }
@@ -643,7 +637,7 @@ struct FriendsMapWidget: Widget {
     StaticConfiguration(
       kind: "sc.friends-map",
       provider: Provider(
-        asks: { FriendsMapView.asks($0, $1, dark: Appearance.isDark) }, dwell: 2 * 60)
+        asks: { FriendsMapView.asks($0, $1, dark: Appearance.isDark) }, dwell: 5 * 60)
     ) { FriendsMapView(entry: $0, dark: Appearance.isDark) }
     .configurationDisplayName("Friends map")
     .description("Cycles through everywhere your friends are.")
