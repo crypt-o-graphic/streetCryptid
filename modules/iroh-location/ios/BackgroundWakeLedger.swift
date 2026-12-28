@@ -660,6 +660,8 @@ enum BackgroundWakeLedger {
     if let status = defaults.object(forKey: identityShareStatus) as? Int {
       out["identity_share_status"] = status
     }
+    // Where the node's state is, and how it got there (`WakeShared.resolveStateRoot`).
+    out["state_root"] = WakeShared.stateRootOutcome
     out["kit_on_disk"] =
       WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     WakeExtensionLedger.snapshot(into: &out)

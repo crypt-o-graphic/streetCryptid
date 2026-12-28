@@ -408,7 +408,7 @@ process, and are recorded three ways because that process can be ended at any li
 
 Whether a phone can be woken at all is the app's to say, on `device.health`: `wake.push_enabled`,
 `wake.push_token_age_ms`, `wake.push_registration_error` (`not_always`, or the error iOS gave: a
-missing entitlement shows here), `wake.push_upload_failed`, `wake.kit_on_disk`, `wake.kit_minted`,
+missing entitlement shows here), `wake.push_upload_failed`, `wake.state_root` (where the node's state is: `group`, `group:moved` on the launch that moved it, `group:new`, or `legacy:<why>` when it stayed in Application Support: `no-group`, `move-failed`, `both-exist`), `wake.kit_on_disk`, `wake.kit_minted`,
 `wake.kit_hold_expired` (iOS's allowance ran out under a mint; should stay 0), `wake.kit_minted_age_ms`, `wake.kit_recipients`, `wake.kit_mint_error`,
 `wake.identity_share_status` (0, or the Keychain's error; -34018 is a build without the App
 Group), `wake.ext_available`. The app also emits `wake_kit.mint` per kit.

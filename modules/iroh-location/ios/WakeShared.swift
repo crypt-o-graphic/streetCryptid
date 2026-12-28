@@ -54,6 +54,94 @@ enum WakeShared {
     return dir
   }
 
+  // MARK: The node's state directory (docs/social/ONE-PATH.md)
+
+  /// Where the node's state lives once it is shared: sessions, the publish counter, the gate,
+  /// the outbox, who we share with. Every process in the group runs the same send and receive
+  /// against it, under the lock the Rust core takes (`durable::StateLock`).
+  static var sharedStateRoot: URL? {
+    container?.appendingPathComponent("state", isDirectory: true)
+  }
+
+  /// Written once the state is in the group, and never removed. Its presence is the whole
+  /// decision: a process that sees it uses the group, one that does not uses what it always did.
+  private static var stateMovedMarker: URL? {
+    container?.appendingPathComponent("state.moved", isDirectory: false)
+  }
+
+  /// The shared state root, for a process that must not move anything (the extension): `nil`
+  /// until the app has put the state there.
+  static var movedStateRoot: URL? {
+    guard let marker = stateMovedMarker, let shared = sharedStateRoot,
+      FileManager.default.fileExists(atPath: marker.path)
+    else { return nil }
+    return shared
+  }
+
+  /// What `resolveStateRoot` did, for `device.health` (`wake.state_root`).
+  private(set) static var stateRootOutcome = "unresolved"
+
+  /// The state root the app uses, moving `legacy` (Application Support) into the group the first
+  /// time. Call from the app only, before any node exists in the process; the answer is the same
+  /// for the life of the process.
+  ///
+  /// The move is ONE rename, so there is no moment with half the state in each place, and the
+  /// marker is written after it. Every branch that cannot finish leaves the app on the directory
+  /// it was already using. Nothing here deletes or creates state: losing the sessions desyncs
+  /// every friend at once, and minting over them is worse.
+  ///
+  /// - marker present: the group. Even if the directory is somehow gone, a second copy in
+  ///   Application Support (a restored or downgraded build's) must not come back to life.
+  /// - no legacy directory: a fresh install, or a move whose marker did not land. The group.
+  /// - legacy and no group directory: rename, then mark.
+  /// - both, with no marker: nothing we wrote. Stay on legacy and say so.
+  static func resolveStateRoot(legacy: URL) -> URL {
+    let fm = FileManager.default
+    guard let shared = sharedStateRoot, let marker = stateMovedMarker else {
+      stateRootOutcome = "legacy:no-group"
+      return legacy
+    }
+    if fm.fileExists(atPath: marker.path) {
+      stateRootOutcome = "group"
+      return shared
+    }
+    let hasLegacy = fm.fileExists(atPath: legacy.path)
+    let hasShared = fm.fileExists(atPath: shared.path)
+    if hasLegacy && hasShared {
+      stateRootOutcome = "legacy:both-exist"
+      NSLog("[iroh-location] state: both roots exist and none is marked; staying where we were")
+      return legacy
+    }
+    if hasLegacy {
+      do {
+        try fm.moveItem(at: legacy, to: shared)
+      } catch {
+        stateRootOutcome = "legacy:move-failed"
+        NSLog("[iroh-location] state: could not move to the group: %@", error.localizedDescription)
+        return legacy
+      }
+    }
+    // A directory that arrived by rename keeps its own attributes; one made here needs them.
+    // Readable with the phone locked in a pocket, and never restored from a backup: a restored
+    // session would rewind send counters into key reuse.
+    try? fm.createDirectory(
+      at: shared, withIntermediateDirectories: true,
+      attributes: [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication])
+    var dir = shared
+    var values = URLResourceValues()
+    values.isExcludedFromBackup = true
+    try? dir.setResourceValues(values)
+    guard fm.createFile(atPath: marker.path, contents: Data(), attributes: [.protectionKey: FileProtectionType.none])
+    else {
+      // The state is in the group and nothing says so. The next launch finds no legacy
+      // directory and lands here again, so this is the right answer both times.
+      stateRootOutcome = hasLegacy ? "group:moved-unmarked" : "group:new-unmarked"
+      return shared
+    }
+    stateRootOutcome = hasLegacy ? "group:moved" : "group:new"
+    return shared
+  }
+
   /// The app's kit file (`wake_kit.rs` `KIT_FILE`). Only for "is there one" and for deleting it.
   static var kitFile: URL? { kitDirectory?.appendingPathComponent("kit.bin") }
 
