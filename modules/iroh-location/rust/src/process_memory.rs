@@ -266,6 +266,12 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         memory.malloc_bytes = tracing::field::Empty,
         memory.metal_allocated_bytes = tracing::field::Empty,
         memory.system_free_bytes = tracing::field::Empty,
+        handles.open = tracing::field::Empty,
+        handles.limit = tracing::field::Empty,
+        handles.peak = tracing::field::Empty,
+        handles.refused = tracing::field::Empty,
+        dns.inflight_peak = tracing::field::Empty,
+        dns.shared = tracing::field::Empty,
     );
     if let Some(state) = &sample.app_state {
         span.record("memory.app_state", state.as_str());
@@ -276,7 +282,16 @@ pub fn record_process_footprint(sample: ProcessFootprintSample) {
         .map(|(footprint, available)| footprint.saturating_add(available));
     let rust = crate::alloc_stats::snapshot();
     let ledger = crate::telemetry::ledger::snapshot();
+    // Here because iOS is where they run out, and `net.health` is at the field limit too.
+    let handles = crate::handles::snapshot();
+    let (dns_inflight_peak, dns_shared) = crate::system_dns::lookup_counts();
     let u64s = [
+        ("handles.open", handles.open.map(u64::from)),
+        ("handles.limit", handles.limit),
+        ("handles.peak", Some(u64::from(handles.peak))),
+        ("handles.refused", Some(handles.refused)),
+        ("dns.inflight_peak", Some(dns_inflight_peak)),
+        ("dns.shared", Some(dns_shared)),
         ("memory.footprint_bytes", sample.footprint_bytes),
         ("memory.footprint_peak_bytes", sample.footprint_peak_bytes),
         ("memory.available_bytes", sample.available_bytes),

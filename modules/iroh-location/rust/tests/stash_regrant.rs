@@ -22,11 +22,11 @@ use tokio::net::{TcpListener, TcpStream};
 /// Long enough that a push which does not wait for the grant is always refused first.
 const GRANT_TAKES: Duration = Duration::from_millis(600);
 
-/// The stash: an iroh node that carries whatever it was granted, and every grant it took.
+/// The stash: an iroh node that carries whatever it was granted, and the grants it took.
 #[derive(Default)]
 struct Stash {
     node: Option<Arc<LocationNode>>,
-    /// The read ticket of every registration.
+    /// The body of every registration, each holding one read ticket.
     grants: Vec<String>,
 }
 
@@ -69,11 +69,12 @@ async fn answer(mut socket: TcpStream, state: Arc<Mutex<Stash>>) {
             .ok()
             .and_then(|v| v["read_ticket"].as_str().map(str::to_owned));
         let node = state.lock().unwrap().node.clone();
-        if let (Some(node), Some(ticket)) = (node, ticket.clone()) {
+        if let (Some(node), Some(ticket)) = (node, ticket) {
             // A profile ticket is not a trail; the stash here carries trails only.
             let _ = node.import_doc_ticket(ticket).await;
         }
-        state.lock().unwrap().grants.extend(ticket);
+        let body = String::from_utf8(body).unwrap();
+        state.lock().unwrap().grants.push(body);
         (201, Vec::new())
     } else {
         // A content upload for a slot this stash does not track.
@@ -297,7 +298,10 @@ async fn a_phone_registers_its_own_namespaces_and_nobody_elses() {
         .unwrap()
         .grants
         .iter()
-        .map(|ticket| namespace(ticket))
+        .map(|body| {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            namespace(body["read_ticket"].as_str().unwrap())
+        })
         .collect();
     let ours = BTreeSet::from([
         namespace(&phone.doc_ticket().await.unwrap()),

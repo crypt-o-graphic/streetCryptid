@@ -189,6 +189,9 @@ pub enum Health {
     NoSession,
     Healthy,
     Broken(Broken),
+    /// Could not be read just now, for want of a file handle. No evidence either way, so nobody
+    /// acts on it: on 2026-12-27 an iPhone out of handles judged every session it had damaged.
+    Unavailable,
 }
 
 /// Everything recovery needs to know about one peer, from one load.
@@ -796,6 +799,8 @@ impl SessionManager {
         let (mut record, load_error) = match self.store.load_record(author) {
             Ok(Some(record)) => (record, None),
             Ok(None) => return Err(SessionError::NoSession),
+            // The record is fine. Going on without it could adopt a restart over the top of it.
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => (SessionRecord::default(), Some(err)),
         };
         let locators = verified.locators();
@@ -931,6 +936,7 @@ impl SessionManager {
         let (mut record, damaged) = match self.store.load_record(author) {
             Ok(Some(record)) => (record, false),
             Ok(None) => return Ok(false),
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(_) => (SessionRecord::default(), true),
         };
         let origin = origin_of(&record);
@@ -1081,6 +1087,7 @@ impl SessionManager {
         };
         let control = match self.store.load_control() {
             Ok(control) => control,
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => {
                 tracing::warn!(error = %err, "restart prekeys could not be read");
                 return Ok(None);
@@ -1158,6 +1165,7 @@ impl SessionManager {
         let mut record = match self.store.load_record(peer) {
             Ok(Some(record)) => record,
             Ok(None) => return Err(SessionError::NoSession),
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             // Damaged: nothing worth keeping, and a restart is exactly what replaces it.
             Err(_) => SessionRecord::default(),
         };
@@ -1241,6 +1249,12 @@ impl SessionManager {
         let record = match self.store.load_record(peer) {
             Ok(Some(record)) => record,
             Ok(None) => return out,
+            Err(err @ StoreError::OutOfHandles(_)) => {
+                tracing::warn!(error = %err, "ratchet session state could not be read this time; \
+                    leaving the session as it is");
+                out.health = Health::Unavailable;
+                return out;
+            }
             Err(err) => {
                 tracing::warn!(error = %err, "ratchet session state is unreadable; treating the \
                     session as broken so §4.6 recovery can run");
@@ -1303,6 +1317,7 @@ impl SessionManager {
         let _guard = self.lock()?;
         let mut control = match self.store.load_control() {
             Ok(control) => control,
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => {
                 // Starting over is safe here in a way it is not for a session: new prekeys are
                 // simply published, and a restart against a lost one asks again.

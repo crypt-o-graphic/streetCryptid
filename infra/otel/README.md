@@ -1073,6 +1073,22 @@ no later span from that `sc.run_id` as the kill.
 { name = "process.footprint" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.available_bytes, span.memory.rust_live_bytes)
 ```
 
+**Is it running out of file handles?** iOS gives an app 256, sockets included, and until 2026-12-27
+nothing counted them (see `rust/src/handles.rs`). The same span carries, for the life of the process:
+
+| attribute           | what                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `handles.open`      | open right now                                                                             |
+| `handles.limit`     | the soft limit; 1024 once the core has raised it, 256 if it could not                      |
+| `handles.peak`      | the most seen in use, sampled at every DNS lookup, so a launch spike between pulses shows  |
+| `handles.refused`   | opens refused for want of one (ratchet sessions and DNS). Anything above 0 is the bug back |
+| `dns.inflight_peak` | the most lookups that ran at once; 64 is the cap                                           |
+| `dns.shared`        | callers answered by a lookup already in flight, each of which used to be a socket          |
+
+```traceql
+{ name = "process.footprint" && span.handles.refused > 0 } | select(resource.service.instance.id, span.memory.trigger, span.handles.open, span.handles.limit, span.handles.peak, span.dns.inflight_peak)
+```
+
 **What the footprint is made of.** On 2026-12-03 e19f0a9735 (iPhone 14 Pro, 4.13.0) went from 13 MB
 to 0.9 GB within a minute of the map mounting, climbed to 1.14 GB off screen and was ended at
 02:31, with Rust at 8 MB and `map.memory`'s caches plus the JS heap at ~160 MB. Nothing named the

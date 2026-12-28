@@ -198,7 +198,7 @@ pub async fn run_data_pipe(
     let mut datagrams_out = 0u64;
     let mut bytes_out = 0u64;
     let mut gatt_fragments_in = 0u64;
-    let mut end = "registry-closed";
+    let end;
     let gatt_tally = Arc::new(PathTally::new(opened));
     let l2cap_tally = Arc::new(PathTally::new(opened));
     let mut workers = match initial_path {

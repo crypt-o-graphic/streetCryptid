@@ -1798,6 +1798,26 @@ mod tests {
         );
     }
 
+    /// A completed handshake says which device the peer is on, so a link still coming up to
+    /// another address of the same peer does not hold the hint against it.
+    #[test]
+    fn a_verified_device_takes_the_hint_from_a_link_still_coming_up() {
+        let r = Routing::new();
+        let prefix: KeyPrefix = [12u8; 12];
+        let connecting = dev("still-connecting");
+        let verified = dev("handshake-completed");
+        r.note_scan_hint(prefix, connecting.clone());
+        r.set_live_devices(HashSet::from([connecting.clone(), verified.clone()]));
+
+        assert_eq!(
+            r.note_verified_scan_hint(prefix, verified.clone()),
+            ScanHintUpdate::Replaced {
+                previous: connecting
+            }
+        );
+        assert_eq!(r.scan_hint_for_prefix(&prefix), Some(verified));
+    }
+
     #[test]
     fn note_scan_hint_allows_same_device_while_actively_bound() {
         // Re-noting the same device while pinned is Unchanged, not

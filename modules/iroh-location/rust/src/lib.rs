@@ -105,6 +105,7 @@ fn claim_profile_refresh() -> bool {
 const DATA_MODE_FILE: &str = "data_mode";
 /// See [`LocationNode::set_sharing_limits`].
 const SHARING_LIMITS_FILE: &str = "sharing_limits";
+mod handles;
 pub mod host;
 mod relay;
 /// iroh's DNS through the OS resolver on Apple and Android, never a nameserver list.
@@ -178,13 +179,9 @@ pub extern "system" fn Java_com_unrealjune_irohlocation_IrohAndroidBootstrap_ini
             }
             // ndk-context requires this jobject to remain valid until process exit.
             std::mem::forget(global);
-            if std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
-                blew::platform::android::init_jvm(vm);
-            }))
-            .is_err()
-            {
-                return Ok(jni::sys::JNI_ERR);
-            }
+            // An error here surfaces as a RuntimeException in `IrohAndroidBootstrap`.
+            let context = env.cast_local::<blew::platform::android::JContext>(context)?;
+            blew::platform::android::init_jvm(env, &context)?;
             let _ = ANDROID_APP_CONTEXT_INSTALLED.set(());
             Ok(0)
         })
@@ -2907,6 +2904,7 @@ fn new_location_node_at(
     dirs: NodeDirs,
 ) -> Result<Arc<LocationNode>, LocationError> {
     telemetry::init_tracing();
+    handles::raise_limit();
     let ordinal = NODE_ORDINAL.fetch_add(1, Ordering::Relaxed) + 1;
     let secret = match identity_secret {
         Some(bytes) => SecretKey::from_bytes(
