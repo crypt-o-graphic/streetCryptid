@@ -1259,7 +1259,7 @@ the cache hit/miss of all four caches, into the job summary.
 - **Bindings are cached with the library, never separately.** UniFFI aborts at load when generated
   bindings disagree with the library's API checksums, so restoring one without the other trades
   build time for a crash on device.
-- **PR builds are arm64-only; releases are not.** `pr-development-builds.yml` sets
+- **PR and main builds are arm64-only; releases are not.** `pr-development-builds.yml` sets
   `SC_ANDROID_ABIS=arm64-v8a` and `ORG_GRADLE_PROJECT_reactNativeArchitectures=arm64-v8a`;
   `release.yml` sets neither and still ships all three. The staged cache entry is per-ABI, so the
   narrower pull-request request hits the entry the warm job staged with all three.
