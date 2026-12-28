@@ -11,6 +11,10 @@
     <string name="sc_widget_friend_map_description">One friend on the map.</string>
     <string name="sc_widget_friends_map_label">Friends map</string>
     <string name="sc_widget_friends_map_description">Every place your friends are, one after another.</string>
-    <string name="sc_widget_choose_friend">Whose map?</string>
+    <string name="sc_widget_friends_clear_label">Friends, clear</string>
+    <string name="sc_widget_friends_clear_description">Your friends as shapes straight on the wallpaper, with no panel behind them.</string>
+    <string name="sc_widget_friend_clear_label">Friend, clear</string>
+    <string name="sc_widget_friend_clear_description">One friend you choose, as a shape straight on the wallpaper.</string>
+    <string name="sc_widget_choose_friend">Which friend?</string>
     <string name="sc_widget_most_recent">Whoever was heard from last</string>
 </resources>

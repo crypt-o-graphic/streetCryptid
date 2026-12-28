@@ -10251,6 +10251,14 @@ public struct WidgetAsk: Equatable, Hashable {
      * For `stops`: at most this many pictures.
      */
     public var maxStops: UInt32
+    /**
+     * For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+     * is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+     * pixels are left clear of markers; all zero for no list.
+     */
+    public var listBase: UInt32
+    public var listRow: UInt32
+    public var listRows: UInt32
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10270,7 +10278,12 @@ public struct WidgetAsk: Equatable, Hashable {
          */scale: Float, dark: Bool, 
         /**
          * For `stops`: at most this many pictures.
-         */maxStops: UInt32) {
+         */maxStops: UInt32, 
+        /**
+         * For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+         * is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+         * pixels are left clear of markers; all zero for no list.
+         */listBase: UInt32, listRow: UInt32, listRows: UInt32) {
         self.kind = kind
         self.friend = friend
         self.width = width
@@ -10278,6 +10291,9 @@ public struct WidgetAsk: Equatable, Hashable {
         self.scale = scale
         self.dark = dark
         self.maxStops = maxStops
+        self.listBase = listBase
+        self.listRow = listRow
+        self.listRows = listRows
     }
 
     
@@ -10302,7 +10318,10 @@ public struct FfiConverterTypeWidgetAsk: FfiConverterRustBuffer {
                 height: FfiConverterUInt32.read(from: &buf), 
                 scale: FfiConverterFloat.read(from: &buf), 
                 dark: FfiConverterBool.read(from: &buf), 
-                maxStops: FfiConverterUInt32.read(from: &buf)
+                maxStops: FfiConverterUInt32.read(from: &buf), 
+                listBase: FfiConverterUInt32.read(from: &buf), 
+                listRow: FfiConverterUInt32.read(from: &buf), 
+                listRows: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -10314,6 +10333,9 @@ public struct FfiConverterTypeWidgetAsk: FfiConverterRustBuffer {
         FfiConverterFloat.write(value.scale, into: &buf)
         FfiConverterBool.write(value.dark, into: &buf)
         FfiConverterUInt32.write(value.maxStops, into: &buf)
+        FfiConverterUInt32.write(value.listBase, into: &buf)
+        FfiConverterUInt32.write(value.listRow, into: &buf)
+        FfiConverterUInt32.write(value.listRows, into: &buf)
     }
 }
 

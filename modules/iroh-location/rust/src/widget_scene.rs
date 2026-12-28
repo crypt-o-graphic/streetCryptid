@@ -41,6 +41,12 @@ pub struct WidgetAsk {
     pub dark: bool,
     /// For `stops`: at most this many pictures.
     pub max_stops: u32,
+    /// For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+    /// is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+    /// pixels are left clear of markers; all zero for no list.
+    pub list_base: u32,
+    pub list_row: u32,
+    pub list_rows: u32,
 }
 
 /// A marker to draw over a map, in the picture's pixels.
@@ -242,6 +248,8 @@ async fn scene_from(
         let aspect = f64::from(width) / f64::from(height);
         // Each frame: where it looks, and who is asked to be in it (`None`: whoever is).
         let mut frames: Vec<(Frame, Option<Vec<usize>>)> = Vec::new();
+        // A stop is named for where its friends are, which a list under them moves off centre.
+        let mut named: HashMap<usize, (f64, f64)> = HashMap::new();
         match ask.kind.as_str() {
             "ground" => {
                 if let Some((lat, lon)) = own {
@@ -283,20 +291,19 @@ async fn scene_from(
                     .into_iter()
                     .take(ask.max_stops.max(1) as usize)
                 {
-                    frames.push((
-                        Frame {
-                            lat: stop.lat,
-                            lon: stop.lon,
-                            meters: stop.meters,
-                            width,
-                            height,
-                        },
-                        Some(stop.members),
-                    ));
+                    let rows = (stop.members.len() as u32).min(ask.list_rows);
+                    let pad = if ask.list_row == 0 {
+                        0
+                    } else {
+                        ask.list_base + ask.list_row * rows
+                    };
+                    named.insert(frames.len(), (stop.lat, stop.lon));
+                    frames.push((stop.frame(width, height, pad), Some(stop.members)));
                 }
             }
         }
-        for (frame, members) in frames {
+        for (at, (frame, members)) in frames.into_iter().enumerate() {
+            let (name_lat, name_lon) = named.get(&at).copied().unwrap_or((frame.lat, frame.lon));
             let tiles = cache.tiles_for(&frame, BUNDLE_WAIT).await;
             let drawn = widget_map::draw(&frame, &tiles, &explored, &style);
             let within = |p: [f32; 2]| {
@@ -327,7 +334,7 @@ async fn scene_from(
             }
             maps.push(WidgetMap {
                 ask: index as u32,
-                place: widget_map::place_name(&tiles, frame.lat, frame.lon),
+                place: widget_map::place_name(&tiles, name_lat, name_lon),
                 width,
                 height,
                 rgba: drawn.canvas.rgba,
@@ -457,6 +464,9 @@ mod tests {
             scale: 2.0,
             dark: false,
             max_stops: 4,
+            list_base: 0,
+            list_row: 0,
+            list_rows: 0,
         }
     }
 
@@ -501,6 +511,25 @@ mod tests {
             }
         }
         assert!(scene.friends[2].distance_m.unwrap() > 7_000_000.0);
+    }
+
+    #[tokio::test]
+    async fn a_list_over_the_bottom_of_a_stop_leaves_its_markers_clear() {
+        let friends = vec![
+            friend("a", 47.6300, -122.3150, 30),
+            friend("b", 47.6262, -122.3210, 20),
+        ];
+        let listed = WidgetAsk {
+            list_base: 10,
+            list_row: 20,
+            list_rows: 3,
+            ..ask("stops", None)
+        };
+        let scene = scene_for(friends, None, "{}", &cache(), &[listed]).await;
+        // Two friends: 50 px covered, so they are centred in the 70 px above it.
+        let ys: Vec<f32> = scene.maps[0].pins.iter().map(|pin| pin.y).collect();
+        assert!(ys.iter().all(|y| *y > 4.0 && *y < 66.0), "{ys:?}");
+        assert!(((ys[0] + ys[1]) / 2.0 - 35.0).abs() < 1.0, "{ys:?}");
     }
 
     #[tokio::test]

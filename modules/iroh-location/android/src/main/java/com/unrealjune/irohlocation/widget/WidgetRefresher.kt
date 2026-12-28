@@ -30,16 +30,22 @@ import uniffi.iroh_location.WidgetMap
 import uniffi.iroh_location.WidgetScene
 import uniffi.iroh_location.widgetScene
 
-/** The four widgets. Each draws from the same scene (`widget_scene.rs`). */
+/**
+ * The widgets. Each draws from the same scene (`widget_scene.rs`). A [clear] one has no panel
+ * behind it: it sits on the wallpaper.
+ */
 internal enum class WidgetKind(
   val provider: Class<*>,
   val defaultWidthDp: Float,
   val defaultHeightDp: Float,
+  val clear: Boolean = false,
 ) {
   GROUND(GroundWidget::class.java, 170f, 180f),
   FRIENDS(FriendsWidget::class.java, 350f, 180f),
   FRIEND_MAP(FriendMapWidget::class.java, 170f, 180f),
   FRIENDS_MAP(FriendsMapWidget::class.java, 350f, 180f),
+  FRIENDS_CLEAR(FriendsClearWidget::class.java, 350f, 180f, clear = true),
+  FRIEND_CLEAR(FriendClearWidget::class.java, 170f, 180f, clear = true),
 }
 
 /**
@@ -177,7 +183,7 @@ internal object WidgetRefresher {
     if (seed == null) {
       for (instance in instances) {
         val palette = if (instance.kind == WidgetKind.FRIEND_MAP) dark else light
-        show(app, manager, instance, painter(app, instance).apply { message(palette, OPEN_APP) })
+        show(app, manager, instance, painter(app, instance).apply { message(palette, OPEN_APP, instance.kind.clear) })
       }
       Log.i(TAG, "refresh outcome=no_identity friends=0 maps=0 widgets=${instances.size} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason")
       return
@@ -191,12 +197,24 @@ internal object WidgetRefresher {
       val ask =
         when (instance.kind) {
           WidgetKind.GROUND ->
-            WidgetAsk("ground", null, width, height(WidgetPainter.groundPanelDp(instance.heightDp)), s, night, 1u)
+            WidgetAsk("ground", null, width, height(WidgetPainter.groundPanelDp(instance.heightDp)), s, night, 1u, 0u, 0u, 0u)
           WidgetKind.FRIEND_MAP ->
-            WidgetAsk("friend", chosenFriend(app, instance.id), width, height(WidgetPainter.FRIEND_PANEL_DP), s, true, 1u)
-          WidgetKind.FRIENDS_MAP ->
-            WidgetAsk("stops", null, width, height(WidgetPainter.stopListDp(instance.heightDp)), s, night, MAX_STOPS.toUInt())
-          WidgetKind.FRIENDS -> null
+            WidgetAsk("friend", chosenFriend(app, instance.id), width, height(WidgetPainter.FRIEND_PANEL_DP), s, true, 1u, 0u, 0u, 0u)
+          WidgetKind.FRIENDS_MAP -> {
+            // The map is the whole widget; on a tall one a card lies over its foot, and the core
+            // keeps the markers out from under it.
+            val list = WidgetPainter.stopHasList(instance.heightDp)
+            fun px(dp: Float) = if (list) (dp * s).roundToInt().toUInt() else 0u
+            WidgetAsk(
+              "stops", null, width, height(0f), s, night, MAX_STOPS.toUInt(),
+              px(WidgetPainter.STOP_LIST_BASE_DP),
+              px(WidgetPainter.STOP_ROW_DP),
+              if (list) WidgetPainter.STOP_LIST_ROWS.toUInt() else 0u,
+            )
+          }
+          WidgetKind.FRIENDS,
+          WidgetKind.FRIENDS_CLEAR,
+          WidgetKind.FRIEND_CLEAR -> null
         } ?: continue
       instance.ask = asks.size
       asks.add(ask)
@@ -257,6 +275,27 @@ internal object WidgetRefresher {
           }
           show(app, manager, instance, p)
         }
+        WidgetKind.FRIENDS_CLEAR -> {
+          val p = painter(app, instance)
+          when {
+            notReady -> p.message(light, OPEN_APP, clear = true)
+            friends.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
+            else -> p.friends(light, friends, now, clear = true)
+          }
+          show(app, manager, instance, p)
+        }
+        WidgetKind.FRIEND_CLEAR -> {
+          val p = painter(app, instance)
+          val chosen = chosenFriend(app, instance.id)
+          val friend = if (chosen == null) friends.firstOrNull() else byEndpoint[chosen]
+          when {
+            notReady -> p.message(light, OPEN_APP, clear = true)
+            friends.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
+            friend == null -> p.message(light, NO_POSITION, clear = true)
+            else -> p.friends(light, listOf(friend), now, clear = true, most = 1)
+          }
+          show(app, manager, instance, p)
+        }
         WidgetKind.FRIEND_MAP -> {
           val p = painter(app, instance)
           val map = maps.firstOrNull()
@@ -309,9 +348,13 @@ internal object WidgetRefresher {
   }
 
   private fun show(app: Context, manager: AppWidgetManager, instance: Instance, painter: WidgetPainter) {
-    val views = RemoteViews(app.packageName, R.layout.sc_widget_image)
+    val clear = instance.kind.clear
+    val views =
+      RemoteViews(app.packageName, if (clear) R.layout.sc_widget_clear else R.layout.sc_widget_image)
     views.setImageViewBitmap(R.id.sc_widget_picture, painter.finish())
-    openApp(app)?.let { views.setOnClickPendingIntent(android.R.id.background, it) }
+    openApp(app)?.let {
+      views.setOnClickPendingIntent(if (clear) R.id.sc_widget_root else android.R.id.background, it)
+    }
     manager.updateAppWidget(instance.id, views)
   }
 

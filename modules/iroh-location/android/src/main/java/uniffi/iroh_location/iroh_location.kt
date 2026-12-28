@@ -12027,6 +12027,17 @@ data class WidgetAsk (
      * For `stops`: at most this many pictures.
      */
     var `maxStops`: kotlin.UInt
+    , 
+    /**
+     * For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+     * is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+     * pixels are left clear of markers; all zero for no list.
+     */
+    var `listBase`: kotlin.UInt
+    , 
+    var `listRow`: kotlin.UInt
+    , 
+    var `listRows`: kotlin.UInt
     
 ){
     
@@ -12050,6 +12061,9 @@ public object FfiConverterTypeWidgetAsk: FfiConverterRustBuffer<WidgetAsk> {
             FfiConverterFloat.read(buf),
             FfiConverterBoolean.read(buf),
             FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
         )
     }
 
@@ -12060,7 +12074,10 @@ public object FfiConverterTypeWidgetAsk: FfiConverterRustBuffer<WidgetAsk> {
             FfiConverterUInt.allocationSize(value.`height`) +
             FfiConverterFloat.allocationSize(value.`scale`) +
             FfiConverterBoolean.allocationSize(value.`dark`) +
-            FfiConverterUInt.allocationSize(value.`maxStops`)
+            FfiConverterUInt.allocationSize(value.`maxStops`) +
+            FfiConverterUInt.allocationSize(value.`listBase`) +
+            FfiConverterUInt.allocationSize(value.`listRow`) +
+            FfiConverterUInt.allocationSize(value.`listRows`)
     )
 
     override fun write(value: WidgetAsk, buf: ByteBuffer) {
@@ -12071,6 +12088,9 @@ public object FfiConverterTypeWidgetAsk: FfiConverterRustBuffer<WidgetAsk> {
             FfiConverterFloat.write(value.`scale`, buf)
             FfiConverterBoolean.write(value.`dark`, buf)
             FfiConverterUInt.write(value.`maxStops`, buf)
+            FfiConverterUInt.write(value.`listBase`, buf)
+            FfiConverterUInt.write(value.`listRow`, buf)
+            FfiConverterUInt.write(value.`listRows`, buf)
     }
 }
 

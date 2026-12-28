@@ -60,6 +60,8 @@ struct Entry: TimelineEntry {
   let scene: Scene
   /// Which of the scene's maps this entry shows (the friends map cycles).
   var stop = 0
+  /// The friend a tile was set to show; `nil` is whoever was heard from last.
+  var chosen: String?
 }
 
 enum Palette {
@@ -95,12 +97,15 @@ enum Loader {
   static let mapScale: CGFloat = 2
 
   static func ask(
-    _ kind: String, _ size: CGSize, dark: Bool, friend: String? = nil, stops: UInt32 = 1
+    _ kind: String, _ size: CGSize, dark: Bool, friend: String? = nil, stops: UInt32 = 1,
+    list: (base: CGFloat, row: CGFloat, rows: Int)? = nil
   ) -> WidgetAsk {
     WidgetAsk(
       kind: kind, friend: friend, width: UInt32(size.width * mapScale),
       height: UInt32(size.height * mapScale), scale: Float(mapScale), dark: dark,
-      maxStops: stops)
+      maxStops: stops,
+      listBase: UInt32((list?.base ?? 0) * mapScale), listRow: UInt32((list?.row ?? 0) * mapScale),
+      listRows: UInt32(list?.rows ?? 0))
   }
 
   static func load(_ asks: [WidgetAsk], pull: Bool) async -> Scene {
@@ -481,7 +486,6 @@ enum Appearance {
 // MARK: - Friends: who, and where by name
 
 struct FriendsView: View {
-  @Environment(\.widgetFamily) private var family
   @Environment(\.colorScheme) private var scheme
   let entry: Entry
 
@@ -489,33 +493,8 @@ struct FriendsView: View {
     let dark = scheme == .dark
     let friends = entry.scene.friends
     Group {
-      if let first = friends.first {
-        switch family {
-        case .accessoryRectangular:
-          HStack(spacing: 8) {
-            Sigil(art: first.sigil, size: CGSize(width: 52, height: 44), color: .primary)
-            VStack(alignment: .leading, spacing: 1) {
-              Text(first.name).font(.system(size: 15, weight: .bold).width(.condensed))
-              Text(first.place ?? "Somewhere")
-                .font(.system(size: 12, weight: .medium, design: .monospaced))
-            }
-            .lineLimit(1)
-            Spacer(minLength: 0)
-          }
-        case .accessoryCircular:
-          ZStack {
-            AccessoryWidgetBackground()
-            Sigil(art: first.sigil, size: CGSize(width: 42, height: 36), color: .primary)
-          }
-        case .systemSmall:
-          VStack(alignment: .leading, spacing: 0) {
-            Sigil(art: first.sigil, size: CGSize(width: 126, height: 74))
-              .frame(maxWidth: .infinity, maxHeight: .infinity)
-            Display(text: first.name, size: 20, color: Palette.navy)
-            Mono(text: first.place ?? "Somewhere", color: Palette.navy)
-          }
-          .padding(14)
-        default:
+      if !friends.isEmpty {
+        VStack(spacing: 0) {
           HStack(alignment: .top, spacing: 11) {
             ForEach(friends.prefix(3)) { friend in
               let quiet = friend.quiet(at: entry.date)
@@ -552,9 +531,7 @@ struct FriendsView: View {
         Note(text: entry.scene.note ?? "No friends yet", dark: dark)
       }
     }
-    .widgetBackground(
-      family == .systemSmall
-        ? (friends.first?.color ?? Palette.panel) : (dark ? Palette.darkPanel : Palette.panel))
+    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
   }
 }
 
@@ -566,9 +543,7 @@ struct FriendsWidget: Widget {
     }
     .configurationDisplayName("Friends")
     .description("Your friends, and the name of where each one is.")
-    .supportedFamilies([
-      .systemSmall, .systemMedium, .accessoryRectangular, .accessoryCircular,
-    ])
+    .supportedFamilies([.systemMedium])
     .contentMarginsDisabled()
   }
 }
@@ -580,10 +555,14 @@ struct FriendsMapView: View {
   let entry: Entry
   let dark: Bool
 
+  /// The large size lists who is at the stop, over the bottom of the map: as tall as the stop
+  /// has friends, so one friend is one line and not an empty panel.
+  static let list = (base: CGFloat(22), row: CGFloat(34), rows: 3)
+
   static func asks(_ family: WidgetFamily, _ size: CGSize, dark: Bool) -> [WidgetAsk] {
-    let height = family == .systemLarge ? size.height * 0.7 : size.height
-    return [
-      Loader.ask("stops", CGSize(width: size.width, height: height), dark: dark, stops: 3)
+    [
+      Loader.ask(
+        "stops", size, dark: dark, stops: 3, list: family == .systemLarge ? list : nil)
     ]
   }
 
@@ -597,9 +576,11 @@ struct FriendsMapView: View {
         VStack(spacing: 0) {
           ZStack(alignment: .topLeading) {
             MapView(
-              map: map, scene: entry.scene, names: family != .systemSmall, now: entry.date)
+              map: map, scene: entry.scene, names: family != .systemSmall,
+              // The small size has room for the place and the rings, not a card each.
+              cards: family != .systemSmall, now: entry.date)
             Mono(
-              text: "\(map.place ?? "Somewhere"), \(map.pins.count)", size: 11,
+              text: map.place ?? "Somewhere", size: 11,
               color: Palette.ink
             )
             .padding(.horizontal, 8)
@@ -618,13 +599,16 @@ struct FriendsMapView: View {
               .frame(height: 22)
               .background(Capsule().fill(Color.white))
               .padding(8)
-              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing)
+              .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
             }
           }
           .frame(width: map.size.width, height: map.size.height)
+        }
+        .overlay(alignment: .bottom) {
           if family == .systemLarge {
-            VStack(spacing: 9) {
-              ForEach(map.pins.prefix(3), id: \.id) { pin in
+            let rows = min(map.pins.count, Self.list.rows)
+            VStack(spacing: 0) {
+              ForEach(map.pins.prefix(Self.list.rows), id: \.id) { pin in
                 if let friend = entry.scene.friend(pin.id) {
                   HStack(spacing: 9) {
                     Circle().fill(friend.color).frame(width: 12, height: 12)
@@ -635,11 +619,17 @@ struct FriendsMapView: View {
                       text: friend.place ?? "Somewhere", size: 11.5,
                       color: dark ? Palette.darkSteel : Palette.steel)
                   }
+                  .frame(height: Self.list.row)
                 }
               }
             }
-            .padding(.horizontal, 16)
-            .frame(maxHeight: .infinity)
+            .padding(.horizontal, 14)
+            .frame(height: Self.list.row * CGFloat(rows) + 8)
+            .background(
+              RoundedRectangle(cornerRadius: 16).fill(dark ? Palette.darkPanel : Palette.panel)
+            )
+            .padding(.horizontal, 8)
+            .padding(.bottom, 8)
           }
         }
       }
@@ -758,7 +748,7 @@ struct ChooseFriend: WidgetConfigurationIntent {
   static var title: LocalizedStringResource = "Friend"
   static var description = IntentDescription("Whose map this widget shows.")
 
-  /// Nobody chosen is whoever was heard from last.
+  /// Nobody chosen is whoever was heard from last. Shared by the tile and the map.
   @Parameter(title: "Friend") var friend: FriendChoice?
 }
 
@@ -792,11 +782,85 @@ struct FriendMapWidget: Widget {
   }
 }
 
+// MARK: - One friend, as a tile in their colour
+
+struct FriendTileView: View {
+  @Environment(\.widgetFamily) private var family
+  let entry: Entry
+
+  var body: some View {
+    let friends = entry.scene.friends
+    let shown = entry.chosen.flatMap { id in friends.first { $0.id == id } } ?? friends.first
+    Group {
+      if let first = shown {
+        switch family {
+        case .accessoryRectangular:
+          HStack(spacing: 8) {
+            Sigil(art: first.sigil, size: CGSize(width: 52, height: 44), color: .primary)
+            VStack(alignment: .leading, spacing: 1) {
+              Text(first.name).font(.system(size: 15, weight: .bold).width(.condensed))
+              Text(first.place ?? "Somewhere")
+                .font(.system(size: 12, weight: .medium, design: .monospaced))
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+          }
+        case .accessoryCircular:
+          ZStack {
+            AccessoryWidgetBackground()
+            Sigil(art: first.sigil, size: CGSize(width: 42, height: 36), color: .primary)
+          }
+        default:
+          VStack(alignment: .leading, spacing: 0) {
+            Sigil(art: first.sigil, size: CGSize(width: 126, height: 74))
+              .frame(maxWidth: .infinity, maxHeight: .infinity)
+            Display(text: first.name, size: 20, color: Palette.navy)
+            Mono(text: first.place ?? "Somewhere", color: Palette.navy)
+          }
+          .padding(14)
+        }
+      } else {
+        Note(text: entry.scene.note ?? "No friends yet")
+      }
+    }
+    .widgetBackground(shown?.color ?? Palette.panel)
+  }
+}
+
+struct ChosenTileProvider: AppIntentTimelineProvider {
+  func placeholder(in context: Context) -> Entry { Entry(date: Date(), scene: Scene()) }
+
+  func snapshot(for intent: ChooseFriend, in context: Context) async -> Entry {
+    Entry(date: Date(), scene: await Loader.load([], pull: false), chosen: intent.friend?.id)
+  }
+
+  func timeline(for intent: ChooseFriend, in context: Context) async -> Timeline<Entry> {
+    let now = Date()
+    let scene = await Loader.load([], pull: !context.isPreview)
+    return Timeline(
+      entries: [Entry(date: now, scene: scene, chosen: intent.friend?.id)],
+      policy: .after(now.addingTimeInterval(15 * 60)))
+  }
+}
+
+struct FriendTileWidget: Widget {
+  var body: some WidgetConfiguration {
+    AppIntentConfiguration(
+      kind: "sc.friend", intent: ChooseFriend.self, provider: ChosenTileProvider()
+    ) { FriendTileView(entry: $0) }
+    .configurationDisplayName("Friend")
+    .description("One friend you choose, and the name of where they are.")
+    .supportedFamilies([.systemSmall, .accessoryRectangular, .accessoryCircular])
+    .contentMarginsDisabled()
+  }
+}
+
 @main
 struct StreetCryptidWidgets: WidgetBundle {
   var body: some Widget {
     GroundWidget()
     FriendsWidget()
+    FriendTileWidget()
     FriendsMapWidget()
     FriendMapWidget()
   }

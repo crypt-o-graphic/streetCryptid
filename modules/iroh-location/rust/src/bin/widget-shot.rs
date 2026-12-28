@@ -116,6 +116,9 @@ async fn main() -> anyhow::Result<()> {
         scale: s,
         dark,
         max_stops: 4,
+        list_base: 0,
+        list_row: 0,
+        list_rows: 0,
     };
     let asks = [
         ask("ground", 158.0, 106.0, false),

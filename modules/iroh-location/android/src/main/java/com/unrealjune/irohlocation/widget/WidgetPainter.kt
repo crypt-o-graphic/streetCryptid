@@ -354,13 +354,28 @@ internal class WidgetPainter(
 
   // ---- whole widgets ----
 
-  fun message(palette: WidgetPalette, title: String) {
-    background(palette.surface)
+  /** [clear]: no panel behind it, for the widgets that sit on the wallpaper. */
+  fun message(palette: WidgetPalette, title: String, clear: Boolean = false) {
+    if (!clear) background(palette.surface)
     fill.color = palette.primaryContainer
     val r = min(widthDp, heightDp) * 0.2f
     canvas.drawPath(wobble(widthDp / 2f, heightDp / 2f - 12f, r, 8, 0.085f), fill)
     val paint = display(min(16f, widthDp / 9f), palette.onSurface)
+    if (clear) onWallpaper(paint)
     textCentered(title, widthDp / 2f, heightDp / 2f + r + 12f, paint, widthDp - 24f)
+  }
+
+  /** White with a dark halo: readable on a wallpaper of any colour. */
+  private fun onWallpaper(paint: TextPaint): TextPaint =
+    paint.apply {
+      color = Color.WHITE
+      setShadowLayer(3.5f, 0f, 0.8f, 0xE6000000.toInt())
+    }
+
+  private fun wallpaperText(value: String, cx: Float, y: Float, paint: TextPaint, maxWidth: Float) {
+    // Twice: one pass of a blurred shadow is too faint under thin strokes on a pale wallpaper.
+    textCentered(value, cx, y, paint, maxWidth)
+    textCentered(value, cx, y, paint, maxWidth)
   }
 
   fun ground(palette: WidgetPalette, map: WidgetMap?, place: String?, friends: Map<String, WidgetFriend>) {
@@ -401,15 +416,25 @@ internal class WidgetPainter(
     }
   }
 
-  fun friends(palette: WidgetPalette, friends: List<WidgetFriend>, nowMs: Long) {
-    background(palette.surface)
-    val shown = friends.take(if (widthDp < 220f) 2 else 3)
+  /**
+   * Friends side by side, each a status shape with their cryptid in it. [clear] draws no panel:
+   * the shapes sit on the wallpaper and the words are white with a halo.
+   */
+  fun friends(
+    palette: WidgetPalette,
+    friends: List<WidgetFriend>,
+    nowMs: Long,
+    clear: Boolean = false,
+    most: Int = 3,
+  ) {
+    if (!clear) background(palette.surface)
+    val shown = friends.take(if (widthDp < 220f) min(most, 2) else most)
     if (shown.isEmpty()) return
-    val pad = 10f
-    val colW = min((widthDp - 2f * pad) / shown.size, 150f)
+    val pad = if (clear) 2f else 10f
+    val colW = min((widthDp - 2f * pad) / shown.size, if (shown.size == 1) 220f else 150f)
     val startX = (widthDp - colW * shown.size) / 2f
-    val textH = 38f
-    val r = min((colW - 14f) / 2f, (heightDp - 2f * pad - textH) / 2f).coerceAtLeast(12f)
+    val textH = if (clear) 42f else 38f
+    val r = min((colW - (if (clear) 8f else 14f)) / 2f, (heightDp - 2f * pad - textH) / 2f).coerceAtLeast(12f)
     val blockH = 2f * r + textH
     val top = (heightDp - blockH) / 2f
     shown.forEachIndexed { i, friend ->
@@ -419,20 +444,30 @@ internal class WidgetPainter(
       statusShape(presence, cx, cy, r, friendColor(friend))
       val inner = r * 0.6f
       sigil(friend.sigil, RectF(cx - inner, cy - inner * 0.8f, cx + inner, cy + inner * 0.8f), NAVY)
-      textCentered(
-        friend.name.ifBlank { "Friend" },
-        cx,
-        cy + r + 17f,
-        display(13.5f, palette.onSurface),
-        colW - 6f,
-      )
-      textCentered(
-        friend.place ?: presence.label,
-        cx,
-        cy + r + 32f,
-        body(11.5f, palette.secondary),
-        colW - 6f,
-      )
+      val name = display(13.5f, palette.onSurface)
+      val place = body(11.5f, palette.secondary, bold = clear)
+      val nameText = friend.name.ifBlank { "Friend" }
+      val placeText = friend.place ?: presence.label
+      if (clear) {
+        // A faint dark plate under the words: nothing on a dark wallpaper, and what keeps white
+        // readable on a pale one, where a halo alone is not enough.
+        onWallpaper(name)
+        onWallpaper(place)
+        val wide =
+          maxOf(name.measureText(fit(nameText, name, colW - 6f)), place.measureText(fit(placeText, place, colW - 6f)))
+        fill.color = withAlpha(Color.BLACK, 0.42f)
+        canvas.drawRoundRect(
+          RectF(cx - wide / 2f - 8f, cy + r + 4f, cx + wide / 2f + 8f, cy + r + 39f),
+          10f,
+          10f,
+          fill,
+        )
+        wallpaperText(nameText, cx, cy + r + 18f, name, colW - 6f)
+        wallpaperText(placeText, cx, cy + r + 33f, place, colW - 6f)
+      } else {
+        textCentered(nameText, cx, cy + r + 17f, name, colW - 6f)
+        textCentered(placeText, cx, cy + r + 32f, place, colW - 6f)
+      }
     }
   }
 
@@ -463,7 +498,11 @@ internal class WidgetPainter(
     )
   }
 
-  /** One stop of the friends map: [index] of [count]. */
+  /**
+   * One stop of the friends map: [index] of [count]. The map fills the widget; on a tall one,
+   * who is at the stop is a card over its foot, as tall as the stop has friends. The core was
+   * asked to keep that much of the picture clear of markers ([stopListClearDp]).
+   */
   fun stop(
     palette: WidgetPalette,
     map: WidgetMap,
@@ -472,8 +511,11 @@ internal class WidgetPainter(
     friends: Map<String, WidgetFriend>,
   ) {
     background(palette.surface)
-    val mapH = heightDp - stopListDp(heightDp)
     map(map, 0f, 0f)
+    val here = map.pins.mapNotNull { friends[it.endpoint] }
+    val rows = if (stopHasList(heightDp)) min(here.size, STOP_LIST_ROWS) else 0
+    val cardH = if (rows > 0) 2f * STOP_CARD_PAD + rows * STOP_ROW_DP else 0f
+    val mapH = if (rows > 0) heightDp - STOP_CARD_MARGIN - cardH - 4f else heightDp
     val bounds = RectF(0f, 0f, widthDp, mapH)
     map.you?.takeIf { it.size >= 2 }?.let { you(it[0] / scale, it[1] / scale) }
     // The chip's corner belongs to the chip: a card is kept below it.
@@ -483,12 +525,11 @@ internal class WidgetPainter(
       pin(pin.x / scale, y, friends[pin.endpoint], if (y > 38f + 70f) pinBounds else bounds)
     }
 
-    val here = map.pins.size
     val chipPaint = body(12f, NAVY, bold = true)
     val label = fit(
-      listOfNotNull(map.place, here.toString()).joinToString(", "),
+      map.place ?: "Somewhere",
       chipPaint,
-      widthDp - 2f * 10f - 22f,
+      widthDp - 2f * 10f - 22f - (if (count > 1) 70f else 0f),
     )
     val chipW = chipPaint.measureText(label) + 22f
     val chip = RectF(10f, 10f, 10f + chipW, 10f + 26f)
@@ -496,11 +537,12 @@ internal class WidgetPainter(
     canvas.drawRoundRect(chip, 13f, 13f, fill)
     canvas.drawText(label, chip.left + 11f, chip.top + 17.5f, chipPaint)
 
+    // Top right, level with the chip: the card below never covers them.
     if (count > 1) {
       val dot = 6f
       val gap = 5f
       val w = count * dot + (count - 1) * gap + 14f
-      val pill = RectF(widthDp - 10f - w, mapH - 10f - 16f, widthDp - 10f, mapH - 10f)
+      val pill = RectF(widthDp - 12f - w, 15f, widthDp - 12f, 31f)
       fill.color = withAlpha(NAVY, 0.72f)
       canvas.drawRoundRect(pill, 8f, 8f, fill)
       for (i in 0 until count) {
@@ -509,21 +551,27 @@ internal class WidgetPainter(
       }
     }
 
-    val list = heightDp - mapH
-    if (list <= 0f) return
-    val rowH = 28f
-    val rows = ((list - 10f) / rowH).toInt()
-    val here2 = map.pins.mapNotNull { friends[it.endpoint] }
-    here2.take(rows).forEachIndexed { i, friend ->
-      val y = mapH + 8f + i * rowH
+    if (rows == 0) return
+    val card =
+      RectF(
+        STOP_CARD_MARGIN,
+        heightDp - STOP_CARD_MARGIN - cardH,
+        widthDp - STOP_CARD_MARGIN,
+        heightDp - STOP_CARD_MARGIN,
+      )
+    fill.color = palette.surface
+    canvas.drawRoundRect(card, 18f, 18f, fill)
+    here.take(rows).forEachIndexed { i, friend ->
+      val mid = card.top + STOP_CARD_PAD + (i + 0.5f) * STOP_ROW_DP
       fill.color = friendColor(friend)
-      canvas.drawCircle(20f, y + rowH / 2f, 5f, fill)
+      canvas.drawCircle(card.left + 16f, mid, 5f, fill)
       val name = display(13.5f, palette.onSurface)
-      val fitted = fit(friend.name.ifBlank { "Friend" }, name, widthDp * 0.5f)
-      canvas.drawText(fitted, 34f, y + rowH / 2f + 5f, name)
+      val fitted = fit(friend.name.ifBlank { "Friend" }, name, card.width() * 0.5f)
+      canvas.drawText(fitted, card.left + 30f, mid + 5f, name)
       val place = body(12f, palette.secondary)
-      val placeText = fit(friend.place ?: map.place ?: "", place, widthDp - 34f - name.measureText(fitted) - 26f)
-      canvas.drawText(placeText, widthDp - 14f - place.measureText(placeText), y + rowH / 2f + 4.5f, place)
+      val placeText =
+        fit(friend.place ?: map.place ?: "", place, card.width() - 30f - name.measureText(fitted) - 26f)
+      canvas.drawText(placeText, card.right - 14f - place.measureText(placeText), mid + 4.5f, place)
     }
   }
 
@@ -553,8 +601,15 @@ internal class WidgetPainter(
     /** The ground widget's text panel under its map. */
     fun groundPanelDp(heightDp: Float): Float = 52f
 
-    /** The friends map's list under its map: only on a tall widget. */
-    fun stopListDp(heightDp: Float): Float = if (heightDp >= 250f) min(heightDp * 0.34f, 122f) else 0f
+    // The friends map's list card: only on a tall widget, one row per friend at the stop.
+    const val STOP_LIST_ROWS = 3
+    const val STOP_ROW_DP = 28f
+    private const val STOP_CARD_MARGIN = 10f
+    private const val STOP_CARD_PAD = 6f
+    /** What the core keeps clear of markers under a list of no rows: the card's frame and air. */
+    const val STOP_LIST_BASE_DP = STOP_CARD_MARGIN + 2f * STOP_CARD_PAD + 8f
+
+    fun stopHasList(heightDp: Float): Boolean = heightDp >= 250f
 
     fun withAlpha(color: Int, alpha: Float): Int =
       Color.argb((alpha * 255).roundToInt(), Color.red(color), Color.green(color), Color.blue(color))

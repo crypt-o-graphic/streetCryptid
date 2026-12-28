@@ -56,3 +56,9 @@ internal class FriendMapWidget : ScWidgetProvider()
 
 /** Every stop friends are at, one picture after another. */
 internal class FriendsMapWidget : ScWidgetProvider()
+
+/** The friends widget with no panel: the shapes sit on the wallpaper. */
+internal class FriendsClearWidget : ScWidgetProvider()
+
+/** One chosen friend as a large shape on the wallpaper. */
+internal class FriendClearWidget : ScWidgetProvider()

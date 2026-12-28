@@ -598,6 +598,32 @@ pub(crate) struct Stop {
     pub lon: f64,
     /// How many metres the frame's width must cover to hold every member.
     pub meters: f64,
+    /// The members' spread, east to west and north to south, in metres.
+    wide: f64,
+    tall: f64,
+}
+
+impl Stop {
+    /// The frame for this stop in a picture whose bottom `pad` pixels will be covered (by the
+    /// list of who is there): the members are fitted to, and centred in, what is left.
+    pub(crate) fn frame(&self, width: u32, height: u32, pad: u32) -> Frame {
+        let open = height.saturating_sub(pad).max(height / 3).max(1);
+        let aspect = f64::from(width) / f64::from(open);
+        let meters = (self.wide * 1.7)
+            .max(self.tall * aspect * 1.9)
+            .max(MIN_FRAME_M);
+        let mut frame = Frame {
+            lat: self.lat,
+            lon: self.lon,
+            meters,
+            width,
+            height,
+        };
+        let shift = f64::from(height - open) / 2.0 * frame.world_per_px();
+        let centre = world_of(self.lat, self.lon);
+        (frame.lat, frame.lon) = lat_lon_of([centre[0], centre[1] + shift]);
+        frame
+    }
 }
 
 /// Group the positions in hand into stops: friends within [`GROUP_LINK_M`] of anyone in a
@@ -647,6 +673,8 @@ pub(crate) fn stops(at: &[(f64, f64)], aspect: f64) -> Vec<Stop> {
             lat,
             lon,
             meters,
+            wide,
+            tall,
         });
     }
     out.sort_by_key(|stop| {
