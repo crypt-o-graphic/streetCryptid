@@ -22,11 +22,55 @@ pub struct PeripheralConfig {
 
 /// Non-request events from the peripheral role. Clone-able; multiple subscribers welcome.
 #[derive(Debug, Clone)]
+#[non_exhaustive]
 pub enum PeripheralStateEvent {
     /// The local Bluetooth adapter was powered on or off.
+    ///
+    /// # What a power-off invalidates
+    ///
+    /// By the time `powered: false` arrives, every backend has already:
+    ///
+    /// - dropped every connected central, reporting each subscription it held
+    ///   as a [`SubscriptionChanged`](Self::SubscriptionChanged) with
+    ///   `subscribed: false`;
+    /// - failed operations that were waiting on the stack (Apple and Android;
+    ///   Linux has none that wait on the adapter).
+    ///
+    /// What happens to the rest differs by platform:
+    ///
+    /// | | Services | Advertising | L2CAP listener |
+    /// |---|---|---|---|
+    /// | Android | gone; re-add them | stopped; start it again | unspecified |
+    /// | Linux | kept, and published again by the next `start_advertising` | stopped; start it again | unspecified |
+    /// | Apple | kept on a plain power-off; gone if the state falls below `PoweredOff` (resetting, unauthorized, …) | may resume by itself | the accept stream ends with [`NotPowered`]; publish again |
+    ///
+    /// Apple's row follows the SDK header, which Apple's online documentation
+    /// contradicts (it says a power-off always clears the database), and is
+    /// unconfirmed on a device.
+    ///
+    /// # Recovering on `powered: true`
+    ///
+    /// Re-adding every service and starting advertising again is correct on
+    /// Android and Linux: `add_service` replaces a service with the same UUID
+    /// on Linux rather than duplicating it. On Apple, re-adding a service the
+    /// database kept may be refused or worse; whether a fresh service with an
+    /// existing UUID is accepted is unverified. A `start_advertising` that
+    /// fails with [`AlreadyAdvertising`] after a power cycle means the
+    /// platform resumed it. The `testing` mock models the strictest case, so
+    /// an application tested against it rebuilds everything.
+    ///
+    /// [`NotPowered`]: crate::BlewError::NotPowered
+    /// [`AlreadyAdvertising`]: crate::BlewError::AlreadyAdvertising
     AdapterStateChanged { powered: bool },
 
     /// A remote central subscribed to or unsubscribed from a characteristic's notifications.
+    ///
+    /// A central that disconnects, or one lost to an adapter power-off, is
+    /// reported unsubscribed from everything it held. On Linux, BlueZ names
+    /// no central, so `client_id` is empty, and an unsubscribe is reported
+    /// only when blew next finds the session ended: on the next
+    /// `notify_characteristic` to that characteristic, on
+    /// `stop_advertising`, or on a power-off.
     SubscriptionChanged {
         client_id: DeviceId,
         char_uuid: Uuid,
@@ -68,6 +112,7 @@ pub enum PeripheralStateEvent {
 ///
 /// [`notify_characteristic`]: crate::peripheral::Peripheral::notify_characteristic
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum Delivery {
     /// The central's ATT layer acknowledged the value with a Handle Value
     /// Confirmation.
@@ -88,6 +133,7 @@ pub enum Delivery {
 /// the request stream is handed out via
 /// [`Peripheral::take_requests`](crate::peripheral::Peripheral::take_requests).
 #[derive(Debug)]
+#[non_exhaustive]
 pub enum PeripheralRequest {
     /// A remote central sent an ATT Read Request.
     Read {
@@ -244,6 +290,7 @@ pub struct AdvertisingConfig {
 /// **iOS:** CoreBluetooth drops the local name from advertisements while the
 /// app is in the background, whichever variant is used.
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
+#[non_exhaustive]
 pub enum LocalName {
     /// No name in the advertising data, which leaves its bytes for the service
     /// UUIDs; peers identify the peripheral by those. After connecting, a peer

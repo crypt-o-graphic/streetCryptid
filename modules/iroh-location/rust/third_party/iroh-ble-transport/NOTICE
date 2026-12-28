@@ -6,8 +6,9 @@ experimental Bluetooth Low Energy (BLE) transport for the iroh peer-to-peer
 networking stack.
 
 Upstream project : https://github.com/mcginty/iroh-ble-transport
-Upstream version : v0.5.1-beta.7 (git tag `iroh-ble-transport-v0.5.1-beta.7`);
+Upstream version : v0.6.0 (git tag `iroh-ble-transport-v0.6.0`);
                    first vendored at v0.3.1, rebased onto v0.5.1-beta.7 on 2026-11-02
+                   and onto v0.6.0 on 2026-12-25
 Original author  : Jake McGinty <me@jakebot.org>
 License          : GNU Affero General Public License v3.0 or later
                    (AGPL-3.0-or-later) — see the `LICENSE` file in this
@@ -213,3 +214,23 @@ No other upstream source files were modified (src/transport/mod.rs gained the `s
     low power.
   * src/lib.rs — re-exports `ScanMode` beside `ScanFilter`, so the app can ask
     for it without depending on blew directly (it does only on Android).
+
+2026-12-25 — Rebased onto upstream v0.6.0, and every change above re-checked:
+
+  Between the two versions upstream only moved to blew 0.6 (events it does not
+  know are ignored, a `DisconnectCause` it does not know maps to `Unknown`). It
+  replaces none of the changes listed under 2026-11-02 and later, and each is
+  kept: with one switched off at a time, tests fail for the linger, the id a
+  peer keeps across pipes, `reopen_pipe`, the revival of a drained or forgotten
+  peer, the central role fix and the `Discovered` guard.
+
+  * tests/sim_pairing.rs — a lost link is redialled with no new advertisement,
+    a phone that was dialled can dial back, and an address heard while a connect
+    is landing does not lose the link.
+  * src/transport/sim.rs — `SimRadio::discover_at`, for that last test.
+  * src/transport/driver.rs — a test that closing a pipe the peer dialled
+    disconnects nothing; the comment there says what the check still protects
+    now that upstream tracks lifecycles (the app's identity probe).
+  * src/transport/routing.rs — a test that a handshake-verified device takes the
+    scan hint from a link still coming up.
+  * src/transport/pipe.rs — removed an initial value of `end` nothing read.

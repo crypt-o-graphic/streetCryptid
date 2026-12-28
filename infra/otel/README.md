@@ -498,14 +498,16 @@ holding, not slow peers:
 { name = "location.runtime" && span.location.event = "publish_assertion" } | select(span.location.reason, span.location.detail)
 ```
 
-**`stash.grant`** (`streetcryptid-core`, Rust) — the node registering our trail namespace and every
-friend's with the stash (`POST /v1/namespaces`, read ticket only). The stash keeps that list in
+**`stash.grant`** (`streetcryptid-core`, Rust) — the node registering our own trail and
+profile namespaces with the stash, while it carries us (`POST /v1/namespaces`, read ticket only).
+`namespaces` is therefore 2; more is a build from before 2026-12, which registered every friend's
+too, and a phone that has turned carrying off emits no grant at all. The stash keeps that list in
 memory and forgets it on restart, after which every sync with it ends `NotFound` and every content
 upload reports `untracked` until something registers again. Until 2026-10-06 only JS did, and only
 on a foreground launch (`syncStashGrants`), so a phone driven by the native runtime stayed dark
 after a stash restart. `reason` says what triggered it: `start` (every node start, app or
 background), `delivery-config` (the stash opt-in changed, or a floored re-grant on the app's
-launch-time write), `import` (one new friend), `untracked` (the upload saw a stash that has
+launch-time write), `untracked` (the upload saw a stash that has
 forgotten us; floored at 10 min), `push_refused` (the stash refused a publish's iroh push: waited
 for, at most 5 s, and the stash pushed to again), `app` (JS asked). `registered`/`failed` count namespaces.
 A publish goes to the stash over iroh only. A stash restart met by a publish reads
@@ -521,6 +523,13 @@ never calls the stash's batch endpoint.
 { name = "stash.grant" && span.reason = "untracked" }
 { name = "stash.regrant_push" && span.regrant.outcome != "pushed" }
 ```
+
+**Is someone who turned carrying off still on the stash?** `trail.push` carries `stash.use`
+(`carry` | `read` | `off`), the author's own setting, and `fix.provenance` says who delivered each
+fix. `scripts/telemetry/stash_reach.py [hours]` joins them: for opted-out authors, the stash's share
+of arrivals (which should be 0 once every friend has updated and the stash has restarted), and the
+gap between arrivals per friend, with and without the stash. `--json` saves a run and `--compare`
+prints it beside a new one.
 
 A stash restart is visible from the stash's own log (`stash up`), and should be followed within a
 few minutes by a `stash.grant{reason="untracked"}` or `{reason="start"}` from every active phone.
@@ -1062,6 +1071,22 @@ no later span from that `sc.run_id` as the kill.
 ```traceql
 # One iPhone's footprint, and how close it ran to the limit.
 { name = "process.footprint" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.memory.app_state, span.memory.footprint_bytes, span.memory.available_bytes, span.memory.rust_live_bytes)
+```
+
+**Is it running out of file handles?** iOS gives an app 256, sockets included, and until 2026-12-27
+nothing counted them (see `rust/src/handles.rs`). The same span carries, for the life of the process:
+
+| attribute           | what                                                                                       |
+| ------------------- | ------------------------------------------------------------------------------------------ |
+| `handles.open`      | open right now                                                                             |
+| `handles.limit`     | the soft limit; 1024 once the core has raised it, 256 if it could not                      |
+| `handles.peak`      | the most seen in use, sampled at every DNS lookup, so a launch spike between pulses shows  |
+| `handles.refused`   | opens refused for want of one (ratchet sessions and DNS). Anything above 0 is the bug back |
+| `dns.inflight_peak` | the most lookups that ran at once; 64 is the cap                                           |
+| `dns.shared`        | callers answered by a lookup already in flight, each of which used to be a socket          |
+
+```traceql
+{ name = "process.footprint" && span.handles.refused > 0 } | select(resource.service.instance.id, span.memory.trigger, span.handles.open, span.handles.limit, span.handles.peak, span.dns.inflight_peak)
 ```
 
 **What the footprint is made of.** On 2026-12-03 e19f0a9735 (iPhone 14 Pro, 4.13.0) went from 13 MB

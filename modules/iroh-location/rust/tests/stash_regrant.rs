@@ -9,6 +9,7 @@
 //! A publish goes to the stash over iroh and nowhere else. The stash's HTTP API is only where a
 //! namespace is granted.
 
+use std::collections::BTreeSet;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -21,11 +22,12 @@ use tokio::net::{TcpListener, TcpStream};
 /// Long enough that a push which does not wait for the grant is always refused first.
 const GRANT_TAKES: Duration = Duration::from_millis(600);
 
-/// The stash: an iroh node that carries whatever it was granted, and how many grants it took.
+/// The stash: an iroh node that carries whatever it was granted, and the grants it took.
 #[derive(Default)]
 struct Stash {
     node: Option<Arc<LocationNode>>,
-    grants: usize,
+    /// The body of every registration, each holding one read ticket.
+    grants: Vec<String>,
 }
 
 async fn serve(state: Arc<Mutex<Stash>>) -> String {
@@ -71,7 +73,8 @@ async fn answer(mut socket: TcpStream, state: Arc<Mutex<Stash>>) {
             // A profile ticket is not a trail; the stash here carries trails only.
             let _ = node.import_doc_ticket(ticket).await;
         }
-        state.lock().unwrap().grants += 1;
+        let body = String::from_utf8(body).unwrap();
+        state.lock().unwrap().grants.push(body);
         (201, Vec::new())
     } else {
         // A content upload for a slot this stash does not track.
@@ -158,7 +161,7 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
     let stash_node = start_node().await;
     let state = Arc::new(Mutex::new(Stash {
         node: Some(stash_node.clone()),
-        grants: 0,
+        grants: Vec::new(),
     }));
     let url = serve(state.clone()).await;
     phone
@@ -172,7 +175,7 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
         .unwrap();
     // The opt-in's own grant, which the restart below wipes out.
     tokio::time::timeout(Duration::from_secs(10), async {
-        while state.lock().unwrap().grants == 0 {
+        while state.lock().unwrap().grants.is_empty() {
             tokio::time::sleep(Duration::from_millis(20)).await;
         }
     })
@@ -195,11 +198,11 @@ async fn one_publish_reaches_a_stash_that_restarted_since_the_grant() {
     // The restart: the stash no longer knows our trail, minutes after the last grant.
     let trail = phone.doc_ticket().await.unwrap();
     assert!(stash_node.forget_doc_ticket(trail).await.unwrap());
-    let granted = state.lock().unwrap().grants;
+    let granted = state.lock().unwrap().grants.len();
     publish(&phone, now + 60_000, 0.01).await;
 
     assert!(
-        state.lock().unwrap().grants > granted,
+        state.lock().unwrap().grants.len() > granted,
         "the refused push asked for a grant"
     );
     assert_eq!(
@@ -237,6 +240,74 @@ async fn read_via(
         tokio::time::sleep(Duration::from_millis(250)).await;
     }
     None
+}
+
+/// Whether the stash carries a friend is the friend's choice. Every phone used to register its
+/// friends' namespaces beside its own, so one friend who carried there put everyone they knew on
+/// the stash, whatever those people had chosen.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_phone_registers_its_own_namespaces_and_nobody_elses() {
+    let (phone, friend) = (start_node().await, start_node().await);
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone
+        .import_profile_ticket(friend.profile_ticket().await.unwrap())
+        .await
+        .unwrap();
+    let state = Arc::new(Mutex::new(Stash::default()));
+    let url = serve(state.clone()).await;
+    let config = |receive_only| DeliveryConfig {
+        peer_tickets: Vec::new(),
+        stash_base_url: Some(url.clone()),
+        stash_psk: None,
+        stash_receive_only: receive_only,
+    };
+
+    // Reading: a stash that does not carry us is told about nobody, a new friend included.
+    phone.set_delivery_config(config(true)).await.unwrap();
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone.grant_stash_now().await;
+    tokio::time::sleep(GRANT_TAKES * 2).await;
+    assert!(state.lock().unwrap().grants.is_empty());
+
+    // Carrying: our trail and our profile.
+    phone.set_delivery_config(config(false)).await.unwrap();
+    phone
+        .import_doc_ticket(friend.doc_ticket().await.unwrap())
+        .await
+        .unwrap();
+    phone
+        .import_profile_ticket(friend.profile_ticket().await.unwrap())
+        .await
+        .unwrap();
+    tokio::time::sleep(GRANT_TAKES * 4).await;
+    let namespace = |ticket: &str| {
+        ticket
+            .parse::<iroh_docs::DocTicket>()
+            .expect("a docs ticket")
+            .capability
+            .id()
+    };
+    let granted: BTreeSet<_> = state
+        .lock()
+        .unwrap()
+        .grants
+        .iter()
+        .map(|body| {
+            let body: serde_json::Value = serde_json::from_str(body).unwrap();
+            namespace(body["read_ticket"].as_str().unwrap())
+        })
+        .collect();
+    let ours = BTreeSet::from([
+        namespace(&phone.doc_ticket().await.unwrap()),
+        namespace(&phone.profile_ticket().await.unwrap()),
+    ]);
+    assert_eq!(granted, ours);
 }
 
 /// Counts the announcements that name nobody: "the stash has answered the pull in flight".

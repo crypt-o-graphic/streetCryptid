@@ -532,9 +532,13 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
 - **The stash grant belongs to the node** (`rust/src/stash.rs`, span `stash.grant`). The stash keeps
   its namespace list in memory and forgets it on every restart (2026-10-03 18:39, 2026-10-06 03:56);
   JS re-registered only on a foreground launch, so a phone the native runtime drove stayed
-  unregistered. The node grants on every start, on a stash opt-in change, per imported friend, and
+  unregistered. The node grants on every start, on a stash opt-in change, and
   (floored, 10 min) when an upload reports `untracked` slots — what a stash that forgot us looks
   like. JS's `syncStashGrants` calls `grantStash()` and keeps its HTTP only for older binaries.
+  **It grants our own trail and profile, only while the stash carries us, and never a friend's.**
+  Until 2026-12 it registered every friend's too, so a phone that turned "Carry my location" off
+  stayed on the stash through its friends (57% of what the two opted-out phones' friends received
+  came from there). Reading needs no grant. `scripts/telemetry/stash_reach.py` measures it.
   **A publish goes to the stash over iroh only, and one the stash refuses waits for its re-grant
   and pushes again** (`regrant_and_push_stash`, `REGRANT_WAIT`, span `stash.regrant_push`): on
   2026-12-13 the grant ran beside the iroh push, the push lost by 45 ms, and an iPhone was
@@ -902,7 +906,8 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   reported "Failed to close connection1" while their data had arrived and `PendingContentReady`
   ended pulls before the content landed. Drop the patch when noq fixes it. A
   `prev.last_state=active` relaunch during pairing is a crash until shown otherwise.
-- **`iroh-ble-transport` and `blew` are vendored, rebased onto upstream 0.5.1-beta on 2026-11-02.**
+- **`iroh-ble-transport` and `blew` are vendored, last rebased on 2026-12-25 (blew 0.6.2,
+  transport 0.6.0).**
   Most of what we fixed by hand on 0.3 (CoreBluetooth dropping notifications and writes without
   response, the L2CAP reactor's polling, blocking Android L2CAP writes on the runtime, the stale
   peer role, a late completion landing on a newer connect attempt) upstream had fixed too, its
@@ -981,6 +986,17 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   change. Failures log under `iroh_location::system_dns` as
   `system dns: <type> <host> failed: <reason>`, and which backend a node got is logged once at
   start (`system dns: iroh lookups go through …`).
+- **An iPhone app has 256 file handles, and a DNS lookup is a socket** (`system_dns.rs` `Lookups`,
+  `handles.rs`). iroh asks every name again after 0.2, 0.3, 0.6, 1, 2 and 3 s without cancelling the
+  earlier attempts, and each held its own socket to mDNSResponder. On 2026-12-27 an iPhone 16 Pro
+  Max ran out 1.4 s after a launch, looking up every friend and relay on a slow network; two iPhones
+  on 4.11.0 show the same DNS failures at the same point. Callers asking the same question now share
+  one lookup, at most 64 run at once (27 slow names: 172 sockets before, 27 after), and the soft
+  limit is raised to 1024 (not past it: `select()` breaks there). **Running out is not damage**:
+  `StoreError::OutOfHandles` is `Health::Unavailable`, which recovery never acts on, where it used
+  to judge every session damaged and go on with an empty record it could save over the good one.
+  Anything new that reads a store and has a path for "damaged" must keep the two apart.
+  `process.footprint` carries `handles.*` and `dns.*`.
 - **A stored ticket's relay is history, not an address** (`relay::scrub_addr`). Tickets record the
   relay their owner had when they were minted and live as long as the friendship, so every friend
   paired before 2026-10-11 still named a retired `iroh-*.junephilip.com` relay, which now lands on a
