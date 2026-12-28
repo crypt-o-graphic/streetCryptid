@@ -288,7 +288,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     `widget_scene.rs`, `widget_map.rs`; `ios/widget/FriendsWidget.swift`, Android's
     `widget/`): the sessions in the group, a pull into memory, `receive_into`, then place
     names and maps returned as pixels, so both platforms show the same thing. The iOS target
-    is off unless `SC_WIDGET_EXTENSION=1` at prebuild, until it has run on a phone. It must
+    is in every build (iOS 17 and later) and has not run on a physical phone yet. It must
     never write a friend's position anywhere, monitor a region for anyone, or send a
     coordinate to a geocoder: one position per friend, in the session store, is all there is.
     Place names come out of map tiles, tiles are fetched as whole z10 bundles like the app's,

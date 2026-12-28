@@ -164,8 +164,8 @@ Each step ships alone and leaves the app working.
    iOS extension and the Android widget show the same thing and only lay it out
    (`ios/widget/FriendsWidget.swift`, `android/.../widget/`). The iOS target
    (`plugins/withFriendsWidgetExtension.js`) is the push extension's target with another
-   extension point, in the same group, and is **off unless `SC_WIDGET_EXTENSION=1` at
-   prebuild**, until it has run on a phone. How it draws:
+   extension point, in the same group, and is in every build (iOS 17 and later;
+   decided 2026-12-28). How it draws:
    - **Tiles come the way the app's do**: one whole z10-anchored bundle per request
      (`/bundle/v1`), never a fine tile coordinate, at z13 for a frame under 6 km and z12 above.
      The cache (`Library/Caches/widget-tiles` in the group) is emptied after every refresh of
