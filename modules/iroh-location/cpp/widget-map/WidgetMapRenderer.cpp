@@ -111,6 +111,20 @@ private:
   std::vector<uint8_t> _bytes;
 };
 
+// A bundle someone else holds in memory, run where it is.
+class HeldBuffer : public jsi::Buffer {
+public:
+  HeldBuffer(const uint8_t *data, size_t size, std::shared_ptr<void> owner)
+      : _data(data), _size(size), _owner(std::move(owner)) {}
+  size_t size() const override { return _size; }
+  const uint8_t *data() const override { return _data; }
+
+private:
+  const uint8_t *_data;
+  size_t _size;
+  std::shared_ptr<void> _owner;
+};
+
 } // namespace
 
 struct Renderer::State {
@@ -121,8 +135,19 @@ struct Renderer::State {
   Log log;
 };
 
+struct Renderer::Source {
+  std::shared_ptr<const jsi::Buffer> bytecode;
+};
+
 Renderer::Renderer(const std::string &bytecodePath, Log log)
-    : _state(std::make_unique<State>()) {
+    : Renderer(Source{std::make_shared<FileBuffer>(bytecodePath)}, std::move(log)) {}
+
+Renderer::Renderer(const uint8_t *bytecode, size_t size, std::shared_ptr<void> owner,
+                   Log log)
+    : Renderer(Source{std::make_shared<HeldBuffer>(bytecode, size, std::move(owner))},
+               std::move(log)) {}
+
+Renderer::Renderer(Source source, Log log) : _state(std::make_unique<State>()) {
   _state->log = log;
   _state->platform = std::make_shared<CpuPlatformContext>(log);
   _state->runtime = facebook::hermes::makeHermesRuntime(
@@ -148,8 +173,7 @@ Renderer::Renderer(const std::string &bytecodePath, Log log)
               return jsi::Value::undefined();
             }));
     rt.global().setProperty(rt, "__scWidgetHost", host);
-    rt.evaluateJavaScript(std::make_shared<FileBuffer>(bytecodePath),
-                          "widget-map.hbc");
+    rt.evaluateJavaScript(source.bytecode, "widget-map.hbc");
   } catch (const jsi::JSError &error) {
     throw std::runtime_error(error.getMessage() + "\n" + error.getStack());
   }
