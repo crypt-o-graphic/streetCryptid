@@ -376,11 +376,18 @@ profile-mvt:
 heap-profile *args:
     bash scripts/profile/android-heap.sh {{args}}
 
-# Draw the widgets' maps to PNG files with real tiles, without a phone: the pictures the iOS and
-# Android widgets get from the core. Reads EXPO_PUBLIC_TILE_URL from .env.local.
+# Write what the core hands a widget for each of its maps, with real tiles and without a phone:
+# the request (JSON) and the tiles (SCG1) the map renderer draws from. Reads EXPO_PUBLIC_TILE_URL
+# from .env.local.
 #   just widget-shot "--out /tmp/shots --own 47.6245,-122.3175 --friend 47.63,-122.315 --friend 35.0116,135.7681"
 widget-shot *args:
     cargo run -q -p iroh-location --features cli --bin widget-shot -- {{args}}
+
+# Bundle the map code a widget draws with (src/features/map/widget) and compile it to Hermes
+# bytecode. The iOS widget target does this itself on every build; this is for looking at it.
+#   just widget-map-bundle --out /tmp/widget-map.hbc --keep-js
+widget-map-bundle *args:
+    bash scripts/build-widget-map.sh {{args}}
 
 # Compile the Rust crate against the pinned iroh/gossip/docs deps (no bindings generated).
 build-rust:

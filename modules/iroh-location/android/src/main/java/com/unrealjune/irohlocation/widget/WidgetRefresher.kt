@@ -438,7 +438,7 @@ internal object WidgetRefresher {
     Log.i(
       TAG,
       "refresh outcome=${scene.read.outcome} pull=$pull friends=${friends.size} maps=${scene.maps.size} " +
-        "streets=${scene.maps.count { it.streets }} opened=${scene.read.opened} widgets=${instances.size} " +
+        "tiles=${scene.maps.sumOf { it.tiles.size }} opened=${scene.read.opened} widgets=${instances.size} " +
         "scene_ms=${scene.totalMs} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason" +
         (scene.read.error?.let { " error=$it" } ?: ""),
     )

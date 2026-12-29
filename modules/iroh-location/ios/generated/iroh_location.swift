@@ -10238,7 +10238,9 @@ public struct WidgetAsk: Equatable, Hashable {
      */
     public var friend: String?
     /**
-     * The picture's size in pixels.
+     * The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+     * with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+     * street tiles are fetched for it.
      */
     public var width: UInt32
     public var height: UInt32
@@ -10271,7 +10273,9 @@ public struct WidgetAsk: Equatable, Hashable {
          * For `friend`: whose map. `None` is the friend heard from most recently.
          */friend: String?, 
         /**
-         * The picture's size in pixels.
+         * The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+         * with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+         * street tiles are fetched for it.
          */width: UInt32, height: UInt32, 
         /**
          * Pixels per point.
@@ -10352,6 +10356,65 @@ public func FfiConverterTypeWidgetAsk_lift(_ buf: RustBuffer) throws -> WidgetAs
 #endif
 public func FfiConverterTypeWidgetAsk_lower(_ value: WidgetAsk) -> RustBuffer {
     return FfiConverterTypeWidgetAsk.lower(value)
+}
+
+
+/**
+ * The app's own colours around a map (its chrome, `derive-chrome.ts`), by token name
+ * (`panel`, `ink`, `steel`, `amber`, …), as the app wrote them for the scheme it is set
+ * to. Empty when the app has not written them yet.
+ */
+public struct WidgetChrome: Equatable, Hashable {
+    public var light: [String: String]
+    public var dark: [String: String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(light: [String: String], dark: [String: String]) {
+        self.light = light
+        self.dark = dark
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetChrome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetChrome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetChrome {
+        return
+            try WidgetChrome(
+                light: FfiConverterDictionaryStringString.read(from: &buf), 
+                dark: FfiConverterDictionaryStringString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetChrome, into buf: inout [UInt8]) {
+        FfiConverterDictionaryStringString.write(value.light, into: &buf)
+        FfiConverterDictionaryStringString.write(value.dark, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetChrome_lift(_ buf: RustBuffer) throws -> WidgetChrome {
+    return try FfiConverterTypeWidgetChrome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetChrome_lower(_ value: WidgetChrome) -> RustBuffer {
+    return FfiConverterTypeWidgetChrome.lower(value)
 }
 
 
@@ -10451,7 +10514,7 @@ public func FfiConverterTypeWidgetFriend_lower(_ value: WidgetFriend) -> RustBuf
 
 
 /**
- * One drawn map.
+ * One map, as what the app's map raster draws it from.
  */
 public struct WidgetMap: Equatable, Hashable {
     /**
@@ -10462,25 +10525,33 @@ public struct WidgetMap: Equatable, Hashable {
      * The name of the place the map shows.
      */
     public var place: String?
+    /**
+     * The picture's size in pixels, which `pins` and `you` are in.
+     */
     public var width: UInt32
     public var height: UInt32
     /**
-     * `width * height * 4` bytes, opaque RGBA, rows top to bottom.
+     * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+     * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+     * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
+     * the picture when it is fogged, and the app's `palette` and `layers` when the app
+     * has written them.
      */
-    public var rgba: Data
+    public var request: String
+    /**
+     * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+     * draws. Empty when no tile could be had: the picture is then the bare ground.
+     */
+    public var tiles: [Data]
     public var pins: [WidgetPin]
     /**
      * Where we are, if we are in the picture: `[x, y]`.
      */
     public var you: [Float]?
     /**
-     * Of the hexes in the picture, the share we have walked, 0 to 100.
+     * Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
      */
     public var exploredPct: UInt32
-    /**
-     * Whether streets were drawn (the tiles were there).
-     */
-    public var streets: Bool
 
     // Default memberwise initializers are never public by default, so we
     // declare one manually.
@@ -10490,28 +10561,36 @@ public struct WidgetMap: Equatable, Hashable {
          */ask: UInt32, 
         /**
          * The name of the place the map shows.
-         */place: String?, width: UInt32, height: UInt32, 
+         */place: String?, 
         /**
-         * `width * height * 4` bytes, opaque RGBA, rows top to bottom.
-         */rgba: Data, pins: [WidgetPin], 
+         * The picture's size in pixels, which `pins` and `you` are in.
+         */width: UInt32, height: UInt32, 
+        /**
+         * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+         * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+         * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
+         * the picture when it is fogged, and the app's `palette` and `layers` when the app
+         * has written them.
+         */request: String, 
+        /**
+         * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+         * draws. Empty when no tile could be had: the picture is then the bare ground.
+         */tiles: [Data], pins: [WidgetPin], 
         /**
          * Where we are, if we are in the picture: `[x, y]`.
          */you: [Float]?, 
         /**
-         * Of the hexes in the picture, the share we have walked, 0 to 100.
-         */exploredPct: UInt32, 
-        /**
-         * Whether streets were drawn (the tiles were there).
-         */streets: Bool) {
+         * Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
+         */exploredPct: UInt32) {
         self.ask = ask
         self.place = place
         self.width = width
         self.height = height
-        self.rgba = rgba
+        self.request = request
+        self.tiles = tiles
         self.pins = pins
         self.you = you
         self.exploredPct = exploredPct
-        self.streets = streets
     }
 
     
@@ -10534,11 +10613,11 @@ public struct FfiConverterTypeWidgetMap: FfiConverterRustBuffer {
                 place: FfiConverterOptionString.read(from: &buf), 
                 width: FfiConverterUInt32.read(from: &buf), 
                 height: FfiConverterUInt32.read(from: &buf), 
-                rgba: FfiConverterData.read(from: &buf), 
+                request: FfiConverterString.read(from: &buf), 
+                tiles: FfiConverterSequenceData.read(from: &buf), 
                 pins: FfiConverterSequenceTypeWidgetPin.read(from: &buf), 
                 you: FfiConverterOptionSequenceFloat.read(from: &buf), 
-                exploredPct: FfiConverterUInt32.read(from: &buf), 
-                streets: FfiConverterBool.read(from: &buf)
+                exploredPct: FfiConverterUInt32.read(from: &buf)
         )
     }
 
@@ -10547,11 +10626,11 @@ public struct FfiConverterTypeWidgetMap: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.place, into: &buf)
         FfiConverterUInt32.write(value.width, into: &buf)
         FfiConverterUInt32.write(value.height, into: &buf)
-        FfiConverterData.write(value.rgba, into: &buf)
+        FfiConverterString.write(value.request, into: &buf)
+        FfiConverterSequenceData.write(value.tiles, into: &buf)
         FfiConverterSequenceTypeWidgetPin.write(value.pins, into: &buf)
         FfiConverterOptionSequenceFloat.write(value.you, into: &buf)
         FfiConverterUInt32.write(value.exploredPct, into: &buf)
-        FfiConverterBool.write(value.streets, into: &buf)
     }
 }
 
@@ -10744,6 +10823,7 @@ public struct WidgetScene: Equatable, Hashable {
      * New hexes per day this week, Monday first, as the app last counted them.
      */
     public var week: [UInt32]
+    public var chrome: WidgetChrome
     public var totalMs: UInt64
 
     // Default memberwise initializers are never public by default, so we
@@ -10757,12 +10837,13 @@ public struct WidgetScene: Equatable, Hashable {
          */ownPlace: String?, maps: [WidgetMap], 
         /**
          * New hexes per day this week, Monday first, as the app last counted them.
-         */week: [UInt32], totalMs: UInt64) {
+         */week: [UInt32], chrome: WidgetChrome, totalMs: UInt64) {
         self.read = read
         self.friends = friends
         self.ownPlace = ownPlace
         self.maps = maps
         self.week = week
+        self.chrome = chrome
         self.totalMs = totalMs
     }
 
@@ -10787,6 +10868,7 @@ public struct FfiConverterTypeWidgetScene: FfiConverterRustBuffer {
                 ownPlace: FfiConverterOptionString.read(from: &buf), 
                 maps: FfiConverterSequenceTypeWidgetMap.read(from: &buf), 
                 week: FfiConverterSequenceUInt32.read(from: &buf), 
+                chrome: FfiConverterTypeWidgetChrome.read(from: &buf), 
                 totalMs: FfiConverterUInt64.read(from: &buf)
         )
     }
@@ -10797,6 +10879,7 @@ public struct FfiConverterTypeWidgetScene: FfiConverterRustBuffer {
         FfiConverterOptionString.write(value.ownPlace, into: &buf)
         FfiConverterSequenceTypeWidgetMap.write(value.maps, into: &buf)
         FfiConverterSequenceUInt32.write(value.week, into: &buf)
+        FfiConverterTypeWidgetChrome.write(value.chrome, into: &buf)
         FfiConverterUInt64.write(value.totalMs, into: &buf)
     }
 }
@@ -13336,6 +13419,32 @@ fileprivate struct FfiConverterSequenceTypeWidgetPin: FfiConverterRustBuffer {
             seq.append(try FfiConverterTypeWidgetPin.read(from: &buf))
         }
         return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDictionaryStringString: FfiConverterRustBuffer {
+    public static func write(_ value: [String: String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: String] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: String]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterString.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
     }
 }
 private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0

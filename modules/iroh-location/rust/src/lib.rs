@@ -83,6 +83,8 @@ pub(crate) mod widget_map;
 pub mod widget_receive;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod widget_scene;
+#[cfg(not(target_arch = "wasm32"))]
+pub(crate) mod widget_tiles;
 
 /// The `mesh_epoch` every DOCS-path envelope carries.
 ///

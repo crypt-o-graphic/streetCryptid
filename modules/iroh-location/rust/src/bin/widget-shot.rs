@@ -1,4 +1,4 @@
-//! Draw the widgets' maps to PNG files, with real tiles, without a phone.
+//! Write what the widgets' maps are drawn from, with real tiles, without a phone.
 //!
 //! ```text
 //! EXPO_PUBLIC_TILE_URL=… cargo run -p iroh-location --features cli --bin widget-shot -- \
@@ -6,11 +6,13 @@
 //!   --friend 47.6300,-122.3150 --friend 47.6262,-122.3210 --friend 35.0116,135.7681
 //! ```
 //!
-//! It runs the function the widgets run (`widget_scene::scene_for`), so the pictures are the
-//! ones a phone gets. The tile cache it uses is a directory beside the output.
+//! It runs the function the widgets run (`widget_scene::scene_for`), so what it writes is
+//! what a phone hands its renderer: for each map a `<n>-<kind>-<i>.json` request and the
+//! SCG1 tiles beside it (`<n>-<kind>-<i>.<t>.scg1`). The pictures themselves are drawn by
+//! the app's map raster (`src/features/map/widget`), which this tool does not run. The tile
+//! cache it uses is a directory beside the output.
 
-use std::io::Write;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use clap::Parser;
 use iroh_location::widget_receive::FriendPosition;
@@ -29,42 +31,13 @@ struct Args {
     /// Hexes walked, as H3 indexes; repeat for more. With none, the hexes around `--own`.
     #[arg(long)]
     explored: Vec<String>,
-    #[arg(long, default_value_t = 3.0)]
+    #[arg(long, default_value_t = 2.0)]
     scale: f32,
 }
 
 fn lat_lon(text: &str) -> Option<(f64, f64)> {
     let (lat, lon) = text.split_once(',')?;
     Some((lat.trim().parse().ok()?, lon.trim().parse().ok()?))
-}
-
-fn png(path: &Path, width: u32, height: u32, rgba: &[u8]) -> std::io::Result<()> {
-    let mut raw = Vec::with_capacity(rgba.len() + height as usize);
-    for row in rgba.chunks((width * 4) as usize) {
-        raw.push(0);
-        raw.extend_from_slice(row);
-    }
-    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::default());
-    z.write_all(&raw)?;
-    let data = z.finish()?;
-    let mut out = vec![0x89, b'P', b'N', b'G', 0x0d, 0x0a, 0x1a, 0x0a];
-    let mut chunk = |kind: &[u8; 4], body: &[u8]| {
-        out.extend_from_slice(&(body.len() as u32).to_be_bytes());
-        let mut crc = flate2::Crc::new();
-        crc.update(kind);
-        crc.update(body);
-        out.extend_from_slice(kind);
-        out.extend_from_slice(body);
-        out.extend_from_slice(&crc.sum().to_be_bytes());
-    };
-    let mut header = Vec::new();
-    header.extend_from_slice(&width.to_be_bytes());
-    header.extend_from_slice(&height.to_be_bytes());
-    header.extend_from_slice(&[8, 6, 0, 0, 0]);
-    chunk(b"IHDR", &header);
-    chunk(b"IDAT", &data);
-    chunk(b"IEND", &[]);
-    std::fs::write(path, out)
 }
 
 #[tokio::main]
@@ -139,15 +112,22 @@ async fn main() -> anyhow::Result<()> {
     for map in &scene.maps {
         let n = seen.entry(map.ask).and_modify(|n| *n += 1).or_insert(0);
         let kind = &asks[map.ask as usize].kind;
-        let name = format!("{}-{kind}-{n}.png", map.ask);
-        png(&args.out.join(&name), map.width, map.height, &map.rgba)?;
+        let name = format!("{}-{kind}-{n}", map.ask);
+        std::fs::write(args.out.join(format!("{name}.json")), &map.request)?;
+        for (t, tile) in map.tiles.iter().enumerate() {
+            std::fs::write(args.out.join(format!("{name}.{t}.scg1")), tile)?;
+        }
         println!(
-            "{name}: {:?}, {} pins, you {:?}, explored {}%, streets {}",
+            "{name}: {:?}, {}x{}, {} pins, you {:?}, explored {}%, {} tiles ({} bytes), request {} bytes",
             map.place,
+            map.width,
+            map.height,
             map.pins.len(),
             map.you,
             map.explored_pct,
-            map.streets
+            map.tiles.len(),
+            map.tiles.iter().map(Vec::len).sum::<usize>(),
+            map.request.len(),
         );
     }
     Ok(())

@@ -1069,108 +1069,151 @@ fn bundle_tiles(anchor_z: u32, anchor_x: u32, anchor_y: u32, tile_z: u32) -> Vec
     out
 }
 
-/// What a widget's map is drawn from: streets, water, parks and place labels, in absolute
-/// world coordinates (normalized Web Mercator). See `widget_map.rs`.
-#[derive(Default)]
-pub(crate) struct WidgetTiles {
-    /// `(road class 0..4, points)`.
-    pub streets: Vec<(u8, Vec<[f64; 2]>)>,
-    pub water: Vec<Vec<Vec<[f64; 2]>>>,
-    pub parks: Vec<Vec<Vec<[f64; 2]>>>,
-    /// `(name, kind, position)`.
-    pub places: Vec<(String, String, [f64; 2])>,
+/// The layers the map raster draws. Labels, house numbers, points of interest and peaks are
+/// text, which a widget's picture does not carry.
+const RASTER_LAYERS: [&str; 8] = [
+    "transportation",
+    "waterway",
+    "water",
+    "park",
+    "landcover",
+    "landuse",
+    "building",
+    "aeroway",
+];
+
+/// A layer's name, without decoding its features.
+fn layer_name(bytes: &[u8]) -> Option<String> {
+    let mut pb = PbReader::new(bytes);
+    while !pb.eof() {
+        let tag = pb.read_varint();
+        if tag >> 3 == 1 && tag & 0x7 == 2 {
+            return Some(pb.read_string());
+        }
+        if !pb.skip(tag & 0x7) {
+            break;
+        }
+    }
+    None
 }
 
-/// The anchor and tile zoom an SCB1 bundle says it holds.
-pub(crate) fn bundle_header(bundle: &[u8]) -> Option<(u32, u32, u32, u32)> {
-    if bundle.len() < SCB1_HEADER || bundle[0..4] != SCB1_MAGIC {
-        return None;
-    }
-    Some((
-        bundle[5] as u32,
-        be_u32(bundle, 8),
-        be_u32(bundle, 12),
-        bundle[6] as u32,
-    ))
-}
-
-/// Decode the member tiles of an SCB1 bundle that `want(x, y)` asks for, and nothing else: a
-/// widget draws a kilometre or two out of a bundle forty kilometres wide, in a process with
-/// little memory.
-pub(crate) fn widget_tiles(
-    bundle: &[u8],
-    want: &dyn Fn(u32, u32) -> bool,
-    into: &mut WidgetTiles,
-) -> Result<(), String> {
-    let (anchor_z, anchor_x, anchor_y, tile_z) =
-        bundle_header(bundle).ok_or_else(|| "bad SCB1 header".to_owned())?;
-    if tile_z < anchor_z || tile_z - anchor_z > 6 {
-        return Err("bundle zooms out of range".into());
-    }
-    let entry_count = be_u32(bundle, 16) as usize;
-    let tiles = bundle_tiles(anchor_z, anchor_x, anchor_y, tile_z);
-    if entry_count != tiles.len() {
-        return Err("bundle entry count mismatch".into());
-    }
-    let mut off = SCB1_HEADER;
-    for (z, x, y) in tiles {
-        if off + 4 > bundle.len() {
-            return Err("bundle truncated".into());
-        }
-        let len = be_u32(bundle, off);
-        off += 4;
-        if len == EMPTY_TILE {
-            continue;
-        }
-        let len = len as usize;
-        if off + len > bundle.len() {
-            return Err("bundle entry exceeds length".into());
-        }
-        if want(x, y) {
-            // Deltas from the tile's own corner keep f32 precision; widened on the way out.
-            let (ox, oy, _) = tile_min(z, x, y);
-            let mut geo = Geometry::default();
-            if let Some(raw) = inflate_tile(&bundle[off..off + len]) {
-                decode_tile_into(&raw, z, x, y, (ox, oy), &mut geo);
+/// [`decode_tile_into`] for the layers `want` names and no others.
+fn decode_layers_into(
+    bytes: &[u8],
+    (z, x, y): (u32, u32, u32),
+    origin: (f64, f64),
+    want: &dyn Fn(&str) -> bool,
+    geo: &mut Geometry,
+) {
+    let (min_x, min_y, span) = tile_min(z, x, y);
+    let mut pb = PbReader::new(bytes);
+    while !pb.eof() {
+        let tag = pb.read_varint();
+        let wire = tag & 0x7;
+        if tag >> 3 == 3 && wire == 2 {
+            let lbytes = pb.read_bytes();
+            if !layer_name(lbytes).is_some_and(|name| want(&name)) {
+                continue;
             }
-            let wide = |points: &[[f32; 2]]| -> Vec<[f64; 2]> {
-                points
-                    .iter()
-                    .map(|p| [ox + f64::from(p[0]), oy + f64::from(p[1])])
-                    .collect()
+            let layer = decode_layer(lbytes);
+            let proj = Proj {
+                min_x,
+                min_y,
+                span,
+                extent: layer.extent as f64,
+                origin_x: origin.0,
+                origin_y: origin.1,
             };
-            for street in &geo.streets {
-                into.streets.push((street.road_class, wide(&street.points)));
-            }
-            for river in &geo.rivers {
-                into.water.push(vec![wide(&river.points)]);
-            }
-            for area in &geo.water {
-                into.water
-                    .push(area.rings.iter().map(|r| wide(r)).collect());
-            }
-            for area in &geo.parks {
-                into.parks
-                    .push(area.rings.iter().map(|r| wide(r)).collect());
-            }
-            for place in &geo.places {
-                let text = |i: i32| {
-                    usize::try_from(i)
-                        .ok()
-                        .and_then(|i| geo.strings.list.get(i))
-                        .cloned()
-                        .unwrap_or_default()
-                };
-                let name = text(place.name);
-                if !name.is_empty() {
-                    let at = [ox + f64::from(place.pos[0]), oy + f64::from(place.pos[1])];
-                    into.places.push((name, text(place.kind), at));
-                }
-            }
+            ingest_layer(&layer, &proj, geo);
+        } else if !pb.skip(wire) {
+            break;
         }
-        off += len;
     }
-    Ok(())
+}
+
+/// One tile as the SCG1 buffer the map raster reads ([`decode_tile`]'s format), holding only
+/// what a picture of `keep` draws: no text layers, and no line or ring whose bounds miss
+/// `keep` (`[min x, min y, max x, max y]` in world coordinates). What is kept is kept
+/// whole, so nothing changes shape at the edge. A widget shows a few hundred metres out of
+/// a tile kilometres across, in a process with little memory, and everything handed over
+/// here is parsed again by the renderer.
+pub(crate) fn raster_tile(bytes: &[u8], z: u32, x: u32, y: u32, keep: Option<[f64; 4]>) -> Vec<u8> {
+    let (ox, oy, _) = tile_min(z, x, y);
+    let mut geo = Geometry::default();
+    if let Some(raw) = inflate_tile(bytes) {
+        decode_layers_into(
+            &raw,
+            (z, x, y),
+            (ox, oy),
+            &|name| RASTER_LAYERS.contains(&name),
+            &mut geo,
+        );
+    }
+    // The raster reads `streets` only; these two come from `transportation` as well.
+    geo.label_streets.clear();
+    if let Some([min_x, min_y, max_x, max_y]) = keep {
+        // Bounds as f32 deltas from the tile's corner, the unit the points are in.
+        let (x0, y0) = ((min_x - ox) as f32, (min_y - oy) as f32);
+        let (x1, y1) = ((max_x - ox) as f32, (max_y - oy) as f32);
+        let hits = |points: &mut dyn Iterator<Item = &[f32; 2]>| {
+            let (mut a, mut b) = ([f32::MAX; 2], [f32::MIN; 2]);
+            for p in points {
+                a = [a[0].min(p[0]), a[1].min(p[1])];
+                b = [b[0].max(p[0]), b[1].max(p[1])];
+            }
+            a[0] <= x1 && b[0] >= x0 && a[1] <= y1 && b[1] >= y0
+        };
+        geo.streets.retain(|f| hits(&mut f.points.iter()));
+        geo.transit.retain(|f| hits(&mut f.points.iter()));
+        geo.rivers.retain(|f| hits(&mut f.points.iter()));
+        geo.aero_lines.retain(|f| hits(&mut f.points.iter()));
+        // Areas ring by ring: the bake merges a tile's buildings into a few features of
+        // thousands of rings each. A ring that misses the bounds encloses nothing in them,
+        // so what is filled inside them is unchanged.
+        macro_rules! keep_rings {
+            ($areas:expr) => {
+                for area in $areas.iter_mut() {
+                    area.rings.retain(|ring| hits(&mut ring.iter()));
+                }
+                $areas.retain(|area| !area.rings.is_empty());
+            };
+        }
+        keep_rings!(geo.water);
+        keep_rings!(geo.parks);
+        keep_rings!(geo.buildings);
+        keep_rings!(geo.aero_areas);
+        keep_rings!(geo.ground);
+    }
+    encode(&geo, (ox, oy))
+}
+
+/// A tile's place labels as `(name, kind, world position)`, appended to `into`.
+pub(crate) fn tile_places(
+    bytes: &[u8],
+    z: u32,
+    x: u32,
+    y: u32,
+    into: &mut Vec<(String, String, [f64; 2])>,
+) {
+    let (ox, oy, _) = tile_min(z, x, y);
+    let mut geo = Geometry::default();
+    if let Some(raw) = inflate_tile(bytes) {
+        decode_layers_into(&raw, (z, x, y), (ox, oy), &|name| name == "place", &mut geo);
+    }
+    let text = |i: i32| {
+        usize::try_from(i)
+            .ok()
+            .and_then(|i| geo.strings.list.get(i))
+            .cloned()
+            .unwrap_or_default()
+    };
+    for place in &geo.places {
+        let name = text(place.name);
+        if !name.is_empty() {
+            let at = [ox + f64::from(place.pos[0]), oy + f64::from(place.pos[1])];
+            into.push((name, text(place.kind), at));
+        }
+    }
 }
 
 /// Parse an SCB1 bundle and decode every member tile into one Geometry, with all
@@ -2357,5 +2400,65 @@ mod tests {
         assert_eq!(sc, 1);
         let tp = u32::from_le_bytes(buf[24..28].try_into().unwrap());
         assert_eq!(tp, 3);
+    }
+
+    #[test]
+    fn a_raster_tile_is_the_picture_layers_cut_to_what_a_frame_draws() {
+        let bytes = include_bytes!("../tests/fixtures/z14_2625_5732.mvt");
+        let (ox, oy, span) = tile_min(14, 2625, 5732);
+        let whole = decode_tile(bytes, 14, 2625, 5732);
+        let streets = |buf: &[u8]| u32::from_le_bytes(buf[20..24].try_into().unwrap());
+        // Every picture layer, none of the text: the same streets, fewer bytes.
+        let picture = raster_tile(bytes, 14, 2625, 5732, None);
+        assert_eq!(streets(&picture), streets(&whole));
+        assert!(
+            picture.len() < whole.len(),
+            "{} {}",
+            picture.len(),
+            whole.len()
+        );
+        // Bounds that hold the whole tile change nothing.
+        let all = [ox - span, oy - span, ox + 2.0 * span, oy + 2.0 * span];
+        assert_eq!(raster_tile(bytes, 14, 2625, 5732, Some(all)), picture);
+        // The left fifth of the tile: some of the streets, and a fraction of the bytes.
+        let strip = [ox, oy, ox + span * 0.2, oy + span];
+        let cut = raster_tile(bytes, 14, 2625, 5732, Some(strip));
+        let (kept, of) = (streets(&cut), streets(&picture));
+        assert!(kept > 0 && kept < of, "{kept} of {of}");
+        assert!(
+            cut.len() * 2 < picture.len(),
+            "{} {}",
+            cut.len(),
+            picture.len()
+        );
+        // Bounds nowhere near it: a valid buffer with nothing in it.
+        let away = [0.0, 0.0, 0.001, 0.001];
+        let empty = raster_tile(bytes, 14, 2625, 5732, Some(away));
+        assert_eq!(streets(&empty), 0);
+        assert_eq!(
+            u32::from_le_bytes(empty[0..4].try_into().unwrap()),
+            SCG1_MAGIC
+        );
+        // Unreadable bytes are an empty tile too, not an error.
+        let broken = raster_tile(&[0x1f, 0x8b, 1, 2], 14, 2625, 5732, None);
+        assert_eq!(streets(&broken), 0);
+    }
+
+    #[test]
+    fn a_tiles_places_are_read_without_the_rest_of_it() {
+        let bytes = include_bytes!("../tests/fixtures/z10_164_357.mvt");
+        let mut places = Vec::new();
+        tile_places(bytes, 10, 164, 357, &mut places);
+        assert!(
+            places.iter().any(|(name, _, _)| name == "Seattle"),
+            "{places:?}"
+        );
+        let (ox, oy, span) = tile_min(10, 164, 357);
+        assert!(places.iter().all(|(_, _, at)| {
+            at[0] > ox - span
+                && at[0] < ox + 2.0 * span
+                && at[1] > oy - span
+                && at[1] < oy + 2.0 * span
+        }));
     }
 }

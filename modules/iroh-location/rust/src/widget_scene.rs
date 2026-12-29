@@ -1,29 +1,37 @@
 //! Everything a widget shows, from one call: friends' newest positions (the shared receive,
-//! `widget_receive.rs`), where each of them is by name, and the maps, drawn (`widget_map.rs`).
+//! `widget_receive.rs`), where each of them is by name, and what each map is drawn from
+//! (`widget_map.rs`).
 //!
 //! The same call serves the iOS widget extension and the Android widget, so the two show the
-//! same thing. The platform draws text and markers over the pictures and nothing else.
+//! same thing. A map comes back as the inputs of the app's own map raster ([`WidgetMap`]):
+//! the platform hands them to the widget's copy of it (`cpp/widget-map`), and draws text
+//! and markers over the picture it returns.
 //!
 //! What it reads besides the sessions is one small file the app writes (`data_path`): the
-//! friends' names and sigils, the tile server's address, and the hexes we have walked. It
-//! holds nothing about where a friend is. What this call writes is the tile cache, which is
-//! emptied of everything the positions in hand do not need.
+//! friends' names and sigils, the tile server's address, the hexes we have walked and the
+//! colours the app is set to. It holds nothing about where a friend is. What this call
+//! writes is the tile cache, which is emptied of everything the positions in hand do not
+//! need.
 
 use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::widget_map::{self, Frame, Style, TileCache};
+use crate::widget_map::{self, Frame};
 use crate::widget_receive::{self, FriendPosition, WidgetRead};
+use crate::widget_tiles::{Depth, TileCache};
 use crate::LocationNode;
 
-/// How long one tile bundle may take. A refresh that cannot get its tiles draws the dots
-/// without streets, and the next one tries again.
+/// How long one tile bundle may take. A street-zoom bundle is 10 MB and more, so a refresh
+/// may run out: it draws from as much as arrived (the overview first), and the next one
+/// carries the download on from there.
 const BUNDLE_WAIT: Duration = Duration::from_secs(8);
 /// The ground widget's width, in metres.
 const GROUND_M: f64 = 1_050.0;
 /// One friend's map, in metres.
 const FRIEND_M: f64 = 950.0;
+/// The ground an ask for no picture is about, in points: a small widget's map.
+const UNPICTURED: (f64, f64) = (158.0, 106.0);
 
 /// One picture a widget wants.
 #[derive(Debug, Clone, uniffi::Record)]
@@ -33,7 +41,9 @@ pub struct WidgetAsk {
     pub kind: String,
     /// For `friend`: whose map. `None` is the friend heard from most recently.
     pub friend: Option<String>,
-    /// The picture's size in pixels.
+    /// The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+    /// with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+    /// street tiles are fetched for it.
     pub width: u32,
     pub height: u32,
     /// Pixels per point.
@@ -57,24 +67,39 @@ pub struct WidgetPin {
     pub y: f32,
 }
 
-/// One drawn map.
+/// One map, as what the app's map raster draws it from.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct WidgetMap {
     /// Which ask this answers (its index).
     pub ask: u32,
     /// The name of the place the map shows.
     pub place: Option<String>,
+    /// The picture's size in pixels, which `pins` and `you` are in.
     pub width: u32,
     pub height: u32,
-    /// `width * height * 4` bytes, opaque RGBA, rows top to bottom.
-    pub rgba: Vec<u8>,
+    /// What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+    /// camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+    /// `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
+    /// the picture when it is fogged, and the app's `palette` and `layers` when the app
+    /// has written them.
+    pub request: String,
+    /// The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+    /// draws. Empty when no tile could be had: the picture is then the bare ground.
+    pub tiles: Vec<Vec<u8>>,
     pub pins: Vec<WidgetPin>,
     /// Where we are, if we are in the picture: `[x, y]`.
     pub you: Option<Vec<f32>>,
-    /// Of the hexes in the picture, the share we have walked, 0 to 100.
+    /// Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
     pub explored_pct: u32,
-    /// Whether streets were drawn (the tiles were there).
-    pub streets: bool,
+}
+
+/// The app's own colours around a map (its chrome, `derive-chrome.ts`), by token name
+/// (`panel`, `ink`, `steel`, `amber`, …), as the app wrote them for the scheme it is set
+/// to. Empty when the app has not written them yet.
+#[derive(Debug, Clone, Default, PartialEq, uniffi::Record)]
+pub struct WidgetChrome {
+    pub light: HashMap<String, String>,
+    pub dark: HashMap<String, String>,
 }
 
 /// A friend as a widget shows them.
@@ -102,6 +127,7 @@ pub struct WidgetScene {
     pub maps: Vec<WidgetMap>,
     /// New hexes per day this week, Monday first, as the app last counted them.
     pub week: Vec<u32>,
+    pub chrome: WidgetChrome,
     pub total_ms: u64,
 }
 
@@ -112,6 +138,25 @@ struct WidgetData {
     friends: HashMap<String, WidgetPerson>,
     explored: Vec<String>,
     week: Vec<u32>,
+    theme: Option<WidgetTheme>,
+}
+
+/// The app's colours and map layers (`widget-data.ts`). The palettes and layers are the
+/// renderer's and pass through as they are.
+#[derive(Default, Clone, serde::Deserialize)]
+#[serde(default)]
+struct WidgetTheme {
+    light: serde_json::Value,
+    dark: serde_json::Value,
+    layers: serde_json::Value,
+    chrome: WidgetChromeData,
+}
+
+#[derive(Default, Clone, serde::Deserialize)]
+#[serde(default)]
+struct WidgetChromeData {
+    light: HashMap<String, String>,
+    dark: HashMap<String, String>,
 }
 
 #[derive(Default, Clone, serde::Deserialize)]
@@ -226,7 +271,8 @@ async fn scene_from(
         widget.asks = asks.len(),
         widget.friends = read.friends.len(),
         widget.maps = tracing::field::Empty,
-        widget.streets = tracing::field::Empty,
+        widget.tiles = tracing::field::Empty,
+        widget.tile_bytes = tracing::field::Empty,
         widget.bundles_dropped = tracing::field::Empty,
         widget.total_ms = tracing::field::Empty,
     );
@@ -239,12 +285,20 @@ async fn scene_from(
     let mut maps = Vec::new();
 
     for (index, ask) in asks.iter().enumerate() {
-        let style = Style {
-            dark: ask.dark,
-            scale: ask.scale.max(1.0),
-            fog: ask.kind == "ground",
+        let scale = ask.scale.max(1.0);
+        // The ground is fogged where we have not walked. A friend's map is not: the fog is
+        // about our own ground.
+        let fog = ask.kind == "ground";
+        // An ask for no picture is still about somewhere: the ground a small widget shows.
+        let pictured = ask.width > 0 && ask.height > 0;
+        let (width, height) = if pictured {
+            (ask.width.clamp(16, 2048), ask.height.clamp(16, 2048))
+        } else {
+            (
+                (UNPICTURED.0 * f64::from(scale)) as u32,
+                (UNPICTURED.1 * f64::from(scale)) as u32,
+            )
         };
-        let (width, height) = (ask.width.clamp(16, 2048), ask.height.clamp(16, 2048));
         let aspect = f64::from(width) / f64::from(height);
         // Each frame: where it looks, and who is asked to be in it (`None`: whoever is).
         let mut frames: Vec<(Frame, Option<Vec<usize>>)> = Vec::new();
@@ -254,13 +308,7 @@ async fn scene_from(
             "ground" => {
                 if let Some((lat, lon)) = own {
                     frames.push((
-                        Frame {
-                            lat,
-                            lon,
-                            meters: GROUND_M,
-                            width,
-                            height,
-                        },
+                        Frame::near(lat, lon, GROUND_M, (width, height, scale)),
                         None,
                     ));
                 }
@@ -274,13 +322,7 @@ async fn scene_from(
                 if let Some(i) = chosen {
                     let (lat, lon) = (positions[i].lat, positions[i].lon);
                     frames.push((
-                        Frame {
-                            lat,
-                            lon,
-                            meters: FRIEND_M * aspect.max(1.0),
-                            width,
-                            height,
-                        },
+                        Frame::near(lat, lon, FRIEND_M * aspect.max(1.0), (width, height, scale)),
                         Some(vec![i]),
                     ));
                 }
@@ -298,14 +340,19 @@ async fn scene_from(
                         ask.list_base + ask.list_row * rows
                     };
                     named.insert(frames.len(), (stop.lat, stop.lon));
-                    frames.push((stop.frame(width, height, pad), Some(stop.members)));
+                    frames.push((stop.frame(width, height, scale, pad), Some(stop.members)));
                 }
             }
         }
         for (at, (frame, members)) in frames.into_iter().enumerate() {
             let (name_lat, name_lon) = named.get(&at).copied().unwrap_or((frame.lat, frame.lon));
-            let tiles = cache.tiles_for(&frame, BUNDLE_WAIT).await;
-            let drawn = widget_map::draw(&frame, &tiles, &explored, &style);
+            let depth = if pictured {
+                Depth::Picture
+            } else {
+                Depth::Places
+            };
+            let tiles = frame.tiles(&mut cache, depth, BUNDLE_WAIT).await;
+            let hexes = fog.then(|| frame.hexes(&explored));
             let within = |p: [f32; 2]| {
                 p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= width as f32 && p[1] <= height as f32
             };
@@ -320,7 +367,9 @@ async fn scene_from(
                         y: p[1],
                     });
                     if !places.contains_key(&friend.endpoint) {
-                        if let Some(name) = widget_map::place_name(&tiles, friend.lat, friend.lon) {
+                        if let Some(name) =
+                            widget_map::place_name(&tiles.places, friend.lat, friend.lon)
+                        {
                             places.insert(friend.endpoint.clone(), name);
                         }
                     }
@@ -330,20 +379,47 @@ async fn scene_from(
                 .map(|(lat, lon)| frame.px_of(lat, lon))
                 .filter(|p| within(*p));
             if ask.kind == "ground" && own_place.is_none() {
-                own_place = widget_map::place_name(&tiles, frame.lat, frame.lon);
+                own_place = widget_map::place_name(&tiles.places, frame.lat, frame.lon);
             }
+            let theme = data.theme.as_ref();
+            let request = serde_json::json!({
+                "center": frame.centre(),
+                "zoom": frame.zoom(),
+                "width": f64::from(width) / f64::from(scale),
+                "height": f64::from(height) / f64::from(scale),
+                "scale": scale,
+                "dark": ask.dark,
+                "fog": fog,
+                "tiles": tiles.picture.iter().map(|t| [t.z, t.x, t.y]).collect::<Vec<_>>(),
+                "cells": hexes.as_ref().map(|hexes| serde_json::json!({
+                    "res": 9,
+                    "list": hexes.cells.iter().map(|hex| serde_json::json!({
+                        "id": hex.cell.to_string(),
+                        "center": hex.centre,
+                        "boundary": hex.boundary,
+                        "neighbors": hex.neighbours.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                    })).collect::<Vec<_>>(),
+                    "walked": hexes.walked.iter().map(ToString::to_string).collect::<Vec<_>>(),
+                })),
+                "palette": theme.map(|theme| if ask.dark { &theme.dark } else { &theme.light }),
+                "layers": theme.map(|theme| &theme.layers),
+            });
             maps.push(WidgetMap {
                 ask: index as u32,
-                place: widget_map::place_name(&tiles, name_lat, name_lon),
-                width,
-                height,
-                rgba: drawn.canvas.rgba,
+                place: widget_map::place_name(&tiles.places, name_lat, name_lon),
+                width: if pictured { width } else { 0 },
+                height: if pictured { height } else { 0 },
+                request: if pictured {
+                    request.to_string()
+                } else {
+                    String::new()
+                },
+                tiles: tiles.picture.into_iter().map(|tile| tile.scg1).collect(),
                 pins,
                 you: you.map(|p| vec![p[0], p[1]]),
-                explored_pct: (drawn.hexes_lit * 100)
-                    .checked_div(drawn.hexes)
+                explored_pct: hexes
+                    .and_then(|hexes| (hexes.inside_walked * 100).checked_div(hexes.inside))
                     .unwrap_or(0),
-                streets: !tiles.streets.is_empty(),
             });
         }
     }
@@ -353,27 +429,17 @@ async fn scene_from(
         if places.contains_key(&friend.endpoint) {
             continue;
         }
-        let frame = Frame {
-            lat: friend.lat,
-            lon: friend.lon,
-            meters: widget_map::MIN_FRAME_M,
-            width: 64,
-            height: 64,
-        };
-        let tiles = cache.tiles_for(&frame, BUNDLE_WAIT).await;
-        if let Some(name) = widget_map::place_name(&tiles, friend.lat, friend.lon) {
+        let frame = name_frame(friend.lat, friend.lon);
+        let tiles = frame.tiles(&mut cache, Depth::Places, BUNDLE_WAIT).await;
+        if let Some(name) = widget_map::place_name(&tiles.places, friend.lat, friend.lon) {
             places.insert(friend.endpoint.clone(), name);
         }
     }
     if let (None, Some((lat, lon))) = (&own_place, own) {
-        let frame = Frame {
-            lat,
-            lon,
-            meters: widget_map::MIN_FRAME_M,
-            width: 64,
-            height: 64,
-        };
-        own_place = widget_map::place_name(&cache.tiles_for(&frame, BUNDLE_WAIT).await, lat, lon);
+        let tiles = name_frame(lat, lon)
+            .tiles(&mut cache, Depth::Places, BUNDLE_WAIT)
+            .await;
+        own_place = widget_map::place_name(&tiles.places, lat, lon);
     }
     // Whatever these positions did not need says where someone used to be.
     let dropped = cache.keep_only();
@@ -404,8 +470,14 @@ async fn scene_from(
     let total_ms = started.elapsed().as_millis() as u64;
     span.record("widget.maps", maps.len());
     span.record(
-        "widget.streets",
-        maps.iter().filter(|map| map.streets).count(),
+        "widget.tiles",
+        maps.iter().map(|map| map.tiles.len()).sum::<usize>(),
+    );
+    span.record(
+        "widget.tile_bytes",
+        maps.iter()
+            .flat_map(|map| map.tiles.iter().map(Vec::len))
+            .sum::<usize>(),
     );
     span.record("widget.bundles_dropped", dropped);
     span.record("widget.total_ms", total_ms);
@@ -415,11 +487,25 @@ async fn scene_from(
         own_place,
         maps,
         week: data.week.clone(),
+        chrome: data
+            .theme
+            .as_ref()
+            .map(|theme| WidgetChrome {
+                light: theme.chrome.light.clone(),
+                dark: theme.chrome.dark.clone(),
+            })
+            .unwrap_or_default(),
         total_ms,
     }
 }
 
-/// For the developer tool and the tests: draw from positions given, with no sessions.
+/// A frame to name a point from: the street-zoom bundle a map of it would use, so that a
+/// friend who is listed and mapped is one file.
+fn name_frame(lat: f64, lon: f64) -> Frame {
+    Frame::near(lat, lon, widget_map::MIN_FRAME_M, (128, 128, 1.0))
+}
+
+/// For the developer tool and the tests: a scene from positions given, with no sessions.
 #[doc(hidden)]
 pub async fn scene_for(
     friends: Vec<FriendPosition>,
@@ -505,7 +591,13 @@ mod tests {
         assert_eq!(scene.maps[1].pins[0].endpoint, "kyoto");
         assert!(scene.maps[1].you.is_none());
         for map in &scene.maps {
-            assert_eq!(map.rgba.len(), 200 * 120 * 4);
+            assert_eq!((map.width, map.height), (200, 120));
+            // With no tile server there is nothing to draw from but the ground.
+            assert!(map.tiles.is_empty());
+            let request: serde_json::Value = serde_json::from_str(&map.request).unwrap();
+            assert_eq!(request["width"], 100.0);
+            assert_eq!(request["fog"], false);
+            assert!(request["cells"].is_null() && request["palette"].is_null());
             for pin in &map.pins {
                 assert!((0.0..=200.0).contains(&pin.x) && (0.0..=120.0).contains(&pin.y));
             }
@@ -560,6 +652,31 @@ mod tests {
             map.explored_pct
         );
         assert_eq!(scene.week, [0, 2, 0, 0, 0, 0, 0]);
+        // The fog is drawn by the app's raster from the hexes under the picture.
+        let request: serde_json::Value = serde_json::from_str(&map.request).unwrap();
+        assert_eq!(request["fog"], true);
+        assert_eq!(
+            request["cells"]["walked"],
+            serde_json::json!([here.to_string()])
+        );
+        let listed = request["cells"]["list"].as_array().unwrap();
+        assert!(listed.len() > 6 && listed.len() < 120, "{}", listed.len());
+        assert_eq!(listed[0]["boundary"].as_array().unwrap().len(), 6);
+        // The camera is on us, at a zoom the app draws buildings at.
+        let centre = widget_map::world_of(SEATTLE.0, SEATTLE.1);
+        assert_eq!(request["center"], serde_json::json!(centre));
+        assert!(request["zoom"].as_f64().unwrap() >= 14.0);
+        // Asked for no picture, the ground still says how much of it we have walked.
+        let counted = WidgetAsk {
+            width: 0,
+            height: 0,
+            ..ask("ground", None)
+        };
+        let scene = scene_for(vec![], Some(SEATTLE), &data, &cache(), &[counted]).await;
+        let map = &scene.maps[0];
+        assert_eq!((map.width, map.height), (0, 0));
+        assert!(map.request.is_empty() && map.tiles.is_empty());
+        assert!(map.explored_pct > 0 && map.explored_pct < 100);
         // With no position of our own there is no ground to draw.
         let scene = scene_for(vec![], None, "{}", &cache(), &[ask("ground", None)]).await;
         assert!(scene.maps.is_empty());
@@ -614,5 +731,36 @@ mod tests {
             "@moth"
         );
         assert!(read_data("/nonexistent").friends.is_empty());
+    }
+
+    #[tokio::test]
+    async fn the_apps_colours_reach_the_renderer_and_the_widget() {
+        let data = r##"{"theme":{
+            "light":{"bg":[236,240,244]},"dark":{"bg":[9,18,30]},
+            "layers":{"structures":true,"transit":false,"highways":true},
+            "chrome":{"light":{"panel":"#ffffff"},"dark":{"panel":"#0d1b2a"}}}}"##;
+        let friends = vec![friend("a", 47.63, -122.31, 20)];
+        let asks = [
+            ask("friend", None),
+            WidgetAsk {
+                dark: true,
+                ..ask("friend", None)
+            },
+        ];
+        let scene = scene_for(friends.clone(), None, data, &cache(), &asks).await;
+        let request = |i: usize| -> serde_json::Value {
+            serde_json::from_str(&scene.maps[i].request).unwrap()
+        };
+        assert_eq!(
+            request(0)["palette"]["bg"],
+            serde_json::json!([236, 240, 244])
+        );
+        assert_eq!(request(1)["palette"]["bg"], serde_json::json!([9, 18, 30]));
+        assert_eq!(request(1)["layers"]["structures"], true);
+        assert_eq!(scene.chrome.light["panel"], "#ffffff");
+        assert_eq!(scene.chrome.dark["panel"], "#0d1b2a");
+        // A file from before the app wrote its colours: none are made up here.
+        let scene = scene_for(friends, None, "{}", &cache(), &asks).await;
+        assert!(scene.chrome.light.is_empty() && scene.chrome.dark.is_empty());
     }
 }

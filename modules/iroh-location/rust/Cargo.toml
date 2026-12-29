@@ -78,6 +78,8 @@ chacha20poly1305 = "0.10" # RFC 8439 ChaCha20-Poly1305 AEAD for the payload
 hpke = { version = "0.12", features = ["x25519"] } # per-recipient key wrap (RFC 9180)
 ed25519-dalek = { version = "2", features = ["rand_core"] } # envelope signatures
 blake3 = "1" # topic derivation + recipient key ids
+# Each stage of a tile stream carries its SHA-256 (src/widget_tiles.rs).
+sha2 = "0.10"
 rand = "0.8" # OsRng (rand_core 0.6, matches dalek 2 / hpke 0.12)
 # Raw X25519 DH for the festival-mesh radio capsule (docs/mesh/DESIGN.md §3.2). HPKE gives us
 # per-recipient wraps but no bare shared secret, and the capsule tag/key must be derivable from
@@ -207,8 +209,8 @@ required-features = ["cli"]
 # Profiles and the noq patch live in the workspace root (/Cargo.toml): Cargo ignores both in a
 # member manifest.
 
-# Draws the widgets' maps to PNG files from positions given on the command line, with real
-# tiles: what a widget will show, without a phone (src/widget_scene.rs).
+# Writes what the core hands a widget for each map (the request and its tiles) from positions
+# given on the command line, with real tiles and without a phone (src/widget_scene.rs).
 [[bin]]
 name = "widget-shot"
 path = "src/bin/widget-shot.rs"

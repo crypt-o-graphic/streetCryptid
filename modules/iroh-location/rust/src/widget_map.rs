@@ -1,11 +1,12 @@
-//! The map a widget draws, made here once so that an iPhone and an Android phone show the
-//! same picture.
+//! What a widget's map is drawn from, worked out here once so that an iPhone and an Android
+//! phone show the same picture.
 //!
-//! A widget is not the app's map: no Skia, no JavaScript, about 30 MB of memory on iOS. What
-//! it shows is the app's ground as a field of dots, the way the design draws it: streets,
-//! water and parks sampled on a grid, the hexes we have walked lit, and pins on top. This
-//! module turns map tiles into those pixels (RGBA), and the platform code only puts the
-//! bitmap on screen and draws text and markers over it.
+//! The picture itself is the app's: the platform hands what this module returns to the
+//! app's own map raster, run on its own in the widget (`cpp/widget-map`,
+//! `src/features/map/widget`). This module decides what each picture looks at (a
+//! [`Frame`]), reads the tiles it covers out of the bundle streams (`widget_tiles.rs`),
+//! cuts them down to what a picture that size draws, and lists the hexes under it. The
+//! platform draws text and markers over the result.
 //!
 //! Three rules, all about where a friend is:
 //!
@@ -19,25 +20,27 @@
 //!   group is decided again on each refresh; nothing remembers a friend's usual place.
 
 use std::collections::HashSet;
-use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+use geo::{Coord, LineString, Polygon};
+use h3o::geom::TilerBuilder;
 use h3o::{CellIndex, LatLng, Resolution};
 
-use crate::mvt::{self, WidgetTiles};
+use crate::mvt;
+use crate::widget_tiles::{Depth, TileCache, ANCHOR_ZOOM, MAX_TILE_ZOOM, MIN_TILE_ZOOM};
 
-/// The bundles' anchor zoom (`TILE_BUNDLE_ANCHOR_ZOOM` in `tile-bundle.ts`).
-const ANCHOR_ZOOM: u32 = 10;
-/// Street detail for a frame up to [`WIDE_FRAME_M`] across (minor roads start here).
-const NEAR_TILE_ZOOM: u32 = 13;
-/// Street detail for a wider frame.
-const FAR_TILE_ZOOM: u32 = 12;
-const WIDE_FRAME_M: f64 = 6_000.0;
-/// A bundle larger than this is not kept or decoded: Seattle's z13 bundle is 3.4 MB.
-const MAX_BUNDLE_BYTES: usize = 12 << 20;
 /// The app's display hexes (`H3_DISPLAY_RES`).
 const HEX_RES: Resolution = Resolution::Nine;
 const EARTH_M: f64 = 40_075_016.686;
+/// A map tile's side in points at its own zoom (`TILE_SIZE` in `tile-math.ts`).
+const TILE_POINTS: f64 = 256.0;
+/// The camera zoom from which the app draws z14 tiles, the only ones with buildings
+/// (`DATA_ZOOM_FULL_DETAIL_ZOOM`). Below it the app draws tiles one zoom coarser
+/// (`DATA_ZOOM_BIAS`).
+const FULL_DETAIL_ZOOM: f64 = 14.0;
+/// Geometry this far outside a picture is still handed over, in points: a street's width,
+/// a park's soft edge and the raster's own rounding all reach past the edge.
+const KEEP_MARGIN_POINTS: f64 = 32.0;
 
 /// Friends closer than this to someone in a group share its stop.
 pub(crate) const GROUP_LINK_M: f64 = 2_500.0;
@@ -73,15 +76,59 @@ pub(crate) struct Frame {
     pub meters: f64,
     pub width: u32,
     pub height: u32,
+    /// Pixels per point.
+    pub scale: f32,
 }
 
 impl Frame {
+    /// A frame about `meters` wide that the app would draw at street detail: no wider than
+    /// camera zoom 14 shows at this latitude, so that it has buildings wherever it is.
+    pub(crate) fn near(
+        lat: f64,
+        lon: f64,
+        meters: f64,
+        (width, height, scale): (u32, u32, f32),
+    ) -> Self {
+        let points = f64::from(width) / f64::from(scale);
+        let widest = points * EARTH_M * lat.to_radians().cos().max(0.01)
+            / (TILE_POINTS * 2f64.powf(FULL_DETAIL_ZOOM));
+        Self {
+            lat,
+            lon,
+            // A hair inside, so that rounding cannot land it below the zoom.
+            meters: meters.min(widest * 0.999),
+            width,
+            height,
+            scale,
+        }
+    }
+
     fn world_per_px(&self) -> f64 {
         self.meters / (EARTH_M * self.lat.to_radians().cos().max(0.01)) / f64::from(self.width)
     }
 
+    /// The app camera's zoom for this view.
+    pub(crate) fn zoom(&self) -> f64 {
+        (1.0 / (TILE_POINTS * self.world_per_px() * f64::from(self.scale))).log2()
+    }
+
+    /// The tile zoom the app draws this view from (`dataZoomFor` in `tile-math.ts`), kept
+    /// to the zooms a bundle exists for: a widget asks for bundles and nothing else.
+    pub(crate) fn tile_zoom(&self) -> u32 {
+        let zoom = self.zoom();
+        let floor = zoom.floor().clamp(0.0, f64::from(MAX_TILE_ZOOM)) as u32;
+        let bias = u32::from(zoom < FULL_DETAIL_ZOOM);
+        floor
+            .saturating_sub(bias)
+            .clamp(MIN_TILE_ZOOM, MAX_TILE_ZOOM)
+    }
+
+    pub(crate) fn centre(&self) -> [f64; 2] {
+        world_of(self.lat, self.lon)
+    }
+
     pub(crate) fn px(&self, world: [f64; 2]) -> [f32; 2] {
-        let centre = world_of(self.lat, self.lon);
+        let centre = self.centre();
         let k = self.world_per_px();
         [
             (f64::from(self.width) / 2.0 + (world[0] - centre[0]) / k) as f32,
@@ -94,7 +141,7 @@ impl Frame {
     }
 
     fn world_at(&self, x: f32, y: f32) -> [f64; 2] {
-        let centre = world_of(self.lat, self.lon);
+        let centre = self.centre();
         let k = self.world_per_px();
         [
             centre[0] + (f64::from(x) - f64::from(self.width) / 2.0) * k,
@@ -102,31 +149,43 @@ impl Frame {
         ]
     }
 
-    fn tile_zoom(&self) -> u32 {
-        if self.meters <= WIDE_FRAME_M {
-            NEAR_TILE_ZOOM
-        } else {
-            FAR_TILE_ZOOM
-        }
-    }
-
-    /// The frame's corners in tile coordinates at `zoom`, padded by `pad` tiles.
-    fn tile_rect(&self, zoom: u32, pad: f64) -> (u32, u32, u32, u32) {
-        let n = f64::from(1u32 << zoom);
+    /// The frame in world coordinates, grown by `points` on every side:
+    /// `[min x, min y, max x, max y]`.
+    fn world_rect(&self, points: f64) -> [f64; 4] {
+        let pad = points * f64::from(self.scale) * self.world_per_px();
         let a = self.world_at(0.0, 0.0);
         let b = self.world_at(self.width as f32, self.height as f32);
-        let at = |v: f64| (v * n).clamp(0.0, n - 1.0) as u32;
-        (
-            at(a[0] - pad / n),
-            at(a[1] - pad / n),
-            at(b[0] + pad / n),
-            at(b[1] + pad / n),
-        )
+        [a[0] - pad, a[1] - pad, b[0] + pad, b[1] + pad]
     }
+}
 
+/// The tiles at `zoom` that `rect` touches: `(x0, y0, x1, y1)`, inclusive.
+fn tiles_over(rect: [f64; 4], zoom: u32) -> (u32, u32, u32, u32) {
+    let n = f64::from(1u32 << zoom);
+    let at = |v: f64| (v * n).clamp(0.0, n - 1.0) as u32;
+    (at(rect[0]), at(rect[1]), at(rect[2]), at(rect[3]))
+}
+
+/// One tile of a picture, as the SCG1 buffer the app's raster reads.
+pub(crate) struct PictureTile {
+    pub z: u32,
+    pub x: u32,
+    pub y: u32,
+    pub scg1: Vec<u8>,
+}
+
+/// What a frame is drawn and named from.
+#[derive(Default)]
+pub(crate) struct FrameTiles {
+    pub picture: Vec<PictureTile>,
+    /// Place labels around the frame: `(name, kind, world position)`.
+    pub places: Vec<(String, String, [f64; 2])>,
+}
+
+impl Frame {
     /// The bundles this frame is drawn from: `(tile zoom, anchor x, anchor y)`.
     pub(crate) fn bundles(&self) -> Vec<(u32, u32, u32)> {
-        let (x0, y0, x1, y1) = self.tile_rect(ANCHOR_ZOOM, 0.0);
+        let (x0, y0, x1, y1) = tiles_over(self.world_rect(0.0), ANCHOR_ZOOM);
         let mut out = Vec::new();
         for y in y0..=y1 {
             for x in x0..=x1 {
@@ -135,110 +194,147 @@ impl Frame {
         }
         out
     }
-}
 
-/// The bundles on disk. One directory, one file per bundle, and nothing kept that the
-/// current positions do not need.
-pub(crate) struct TileCache {
-    dir: PathBuf,
-    base_url: String,
-    used: HashSet<String>,
-}
-
-impl TileCache {
-    pub(crate) fn new(dir: &Path, base_url: &str) -> Self {
-        Self {
-            dir: dir.to_path_buf(),
-            base_url: base_url.trim_end_matches('/').to_owned(),
-            used: HashSet::new(),
-        }
-    }
-
-    fn name(tile_zoom: u32, x: u32, y: u32) -> String {
-        format!("{tile_zoom}-{x}-{y}.scb1")
-    }
-
-    /// The bundle's bytes, from disk or the network. `None` when it cannot be had in `wait`.
-    pub(crate) async fn bundle(
-        &mut self,
-        tile_zoom: u32,
-        x: u32,
-        y: u32,
+    /// The tiles this frame is drawn from (`depth` [`Depth::Picture`]) and the place labels
+    /// around it, out of the bundles on disk or fetched within `wait` each.
+    ///
+    /// A picture's tiles are cut down to what it draws ([`mvt::raster_tile`]): a frame is
+    /// a few hundred metres of a tile kilometres across, and whatever is handed over is
+    /// parsed again by the renderer, in a process with little memory.
+    pub(crate) async fn tiles(
+        &self,
+        cache: &mut TileCache,
+        depth: Depth,
         wait: Duration,
-    ) -> Option<Vec<u8>> {
-        let name = Self::name(tile_zoom, x, y);
-        self.used.insert(name.clone());
-        let path = self.dir.join(&name);
-        if let Ok(bytes) = std::fs::read(&path) {
-            if mvt::bundle_header(&bytes) == Some((ANCHOR_ZOOM, x, y, tile_zoom)) {
-                return Some(bytes);
-            }
-        }
-        if self.base_url.is_empty() || wait.is_zero() {
-            return None;
-        }
-        let url = format!("{}/bundle/v1/{x}/{y}/{tile_zoom}", self.base_url);
-        let fetch = async {
-            let response = reqwest::Client::new()
-                .get(&url)
-                .header("Accept", "application/vnd.streetcryptid.tile-bundle")
-                .send()
-                .await
-                .ok()?;
-            if !response.status().is_success() {
-                return None;
-            }
-            if response
-                .content_length()
-                .is_some_and(|n| n as usize > MAX_BUNDLE_BYTES)
-            {
-                return None;
-            }
-            let bytes = response.bytes().await.ok()?;
-            (bytes.len() <= MAX_BUNDLE_BYTES).then(|| bytes.to_vec())
-        };
-        let bytes = tokio::time::timeout(wait, fetch).await.ok()??;
-        if mvt::bundle_header(&bytes) != Some((ANCHOR_ZOOM, x, y, tile_zoom)) {
-            return None;
-        }
-        if std::fs::create_dir_all(&self.dir).is_ok() {
-            let part = self.dir.join(format!("{name}.part"));
-            if std::fs::write(&part, &bytes).is_ok() {
-                let _ = std::fs::rename(&part, &path);
-            }
-        }
-        Some(bytes)
-    }
-
-    /// Delete every bundle this pass did not ask for. Returns how many went.
-    pub(crate) fn keep_only(&self) -> u32 {
-        let Ok(entries) = std::fs::read_dir(&self.dir) else {
-            return 0;
-        };
-        let mut removed = 0;
-        for entry in entries.flatten() {
-            let name = entry.file_name().to_string_lossy().into_owned();
-            if !self.used.contains(&name) && std::fs::remove_file(entry.path()).is_ok() {
-                removed += 1;
-            }
-        }
-        removed
-    }
-
-    /// The geometry a frame is drawn from, and the place labels around it.
-    pub(crate) async fn tiles_for(&mut self, frame: &Frame, wait: Duration) -> WidgetTiles {
-        let mut tiles = WidgetTiles::default();
-        let zoom = frame.tile_zoom();
-        // One tile of margin: a street that starts off the edge, and the nearest place label.
-        let (x0, y0, x1, y1) = frame.tile_rect(zoom, 1.0);
-        for (tile_zoom, ax, ay) in frame.bundles() {
-            let Some(bundle) = self.bundle(tile_zoom, ax, ay, wait).await else {
-                continue;
+    ) -> FrameTiles {
+        let mut out = FrameTiles::default();
+        let keep = self.world_rect(KEEP_MARGIN_POINTS);
+        let cover = self.world_rect(4.0);
+        // Place labels: the tile the frame's centre is in, and the ring around it.
+        let centre = self.centre();
+        for bundle in self.bundles() {
+            let want = |z: u32, x: u32, y: u32| {
+                let (x0, y0, x1, y1) = tiles_over(cover, z);
+                x >= x0 && x <= x1 && y >= y0 && y <= y1
             };
-            let want = |x: u32, y: u32| x >= x0 && x <= x1 && y >= y0 && y <= y1;
-            let _ = mvt::widget_tiles(&bundle, &want, &mut tiles);
+            let near = |z: u32, x: u32, y: u32| {
+                let (cx, cy, _, _) = tiles_over([centre[0], centre[1], centre[0], centre[1]], z);
+                x.abs_diff(cx) <= 1 && y.abs_diff(cy) <= 1
+            };
+            let found = cache.tiles(bundle, depth, wait, &want, &near).await;
+            for tile in found.places {
+                mvt::tile_places(&tile.bytes, tile.z, tile.x, tile.y, &mut out.places);
+            }
+            for tile in found.picture {
+                out.picture.push(PictureTile {
+                    scg1: mvt::raster_tile(&tile.bytes, tile.z, tile.x, tile.y, Some(keep)),
+                    z: tile.z,
+                    x: tile.x,
+                    y: tile.y,
+                });
+            }
         }
-        tiles
+        out
+    }
+}
+
+/// A hex under a picture, in world coordinates, as the app's cell field wants it.
+pub(crate) struct Hex {
+    pub cell: CellIndex,
+    pub centre: [f64; 2],
+    pub boundary: Vec<[f64; 2]>,
+    pub neighbours: Vec<CellIndex>,
+}
+
+/// The hexes under a frame, for the fog of the ground we have not walked.
+pub(crate) struct Hexes {
+    pub cells: Vec<Hex>,
+    /// Of the cells and their neighbours, the ones we have walked.
+    pub walked: Vec<CellIndex>,
+    /// Hexes whose centre is in the frame, and how many of them we have walked.
+    pub inside: u32,
+    pub inside_walked: u32,
+}
+
+impl Frame {
+    /// Every display hex that reaches into the frame, the way the app lists them for a
+    /// region (`cellsInRect` in `h3-grid.ts`): centres within a hex and a half of it.
+    pub(crate) fn hexes(&self, explored: &HashSet<CellIndex>) -> Hexes {
+        let mut out = Hexes {
+            cells: Vec::new(),
+            walked: Vec::new(),
+            inside: 0,
+            inside_walked: 0,
+        };
+        // 1.5 hex edges (about 174 m each at this resolution), in points.
+        let edge_points = 1.5 * 174.4 / self.meters * f64::from(self.width) / f64::from(self.scale);
+        let rect = self.world_rect(edge_points + 4.0);
+        let corner = |x: f64, y: f64| {
+            let (lat, lon) = lat_lon_of([x, y]);
+            Coord { x: lon, y: lat }
+        };
+        let ring = vec![
+            corner(rect[0], rect[1]),
+            corner(rect[2], rect[1]),
+            corner(rect[2], rect[3]),
+            corner(rect[0], rect[3]),
+            corner(rect[0], rect[1]),
+        ];
+        let mut tiler = TilerBuilder::new(HEX_RES).build();
+        if tiler
+            .add(Polygon::new(LineString::new(ring), vec![]))
+            .is_err()
+        {
+            return out;
+        }
+        let mut cells: Vec<CellIndex> = tiler.into_coverage().collect();
+        cells.sort_unstable();
+        cells.dedup();
+        let mut walked: HashSet<CellIndex> = HashSet::new();
+        for cell in cells {
+            let at = LatLng::from(cell);
+            let p = self.px_of(at.lat(), at.lng());
+            let on = explored.contains(&cell);
+            if p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= self.width as f32 && p[1] <= self.height as f32
+            {
+                out.inside += 1;
+                out.inside_walked += u32::from(on);
+            }
+            let neighbours: Vec<CellIndex> = cell
+                .grid_disk::<Vec<_>>(1)
+                .into_iter()
+                .filter(|other| *other != cell)
+                .collect();
+            walked.extend(
+                neighbours
+                    .iter()
+                    .chain(std::iter::once(&cell))
+                    .filter(|c| explored.contains(c)),
+            );
+            out.cells.push(Hex {
+                cell,
+                centre: world_of(at.lat(), at.lng()),
+                boundary: cell
+                    .boundary()
+                    .iter()
+                    .map(|v| {
+                        // One outline, even across the antimeridian.
+                        let mut lon = v.lng();
+                        while lon - at.lng() > 180.0 {
+                            lon -= 360.0;
+                        }
+                        while lon - at.lng() < -180.0 {
+                            lon += 360.0;
+                        }
+                        world_of(v.lat(), lon)
+                    })
+                    .collect(),
+                neighbours,
+            });
+        }
+        out.walked = walked.into_iter().collect();
+        out.walked.sort_unstable();
+        out
     }
 }
 
@@ -253,10 +349,13 @@ const LOCALITY: [&str; 6] = [
 ];
 
 /// The nearest locality label to a point, the answer the app's own headline gives.
-pub(crate) fn place_name(tiles: &WidgetTiles, lat: f64, lon: f64) -> Option<String> {
+pub(crate) fn place_name(
+    places: &[(String, String, [f64; 2])],
+    lat: f64,
+    lon: f64,
+) -> Option<String> {
     let at = world_of(lat, lon);
-    tiles
-        .places
+    places
         .iter()
         .filter(|(_, kind, _)| kind.is_empty() || LOCALITY.contains(&kind.as_str()))
         .min_by(|a, b| {
@@ -264,329 +363,6 @@ pub(crate) fn place_name(tiles: &WidgetTiles, lat: f64, lon: f64) -> Option<Stri
             d(&a.2).total_cmp(&d(&b.2))
         })
         .map(|(name, _, _)| name.clone())
-}
-
-/// The colours of the dot field, light and dark, from the design.
-struct Palette {
-    ground: [u8; 3],
-    water: [u8; 3],
-    major: [u8; 3],
-    minor: [u8; 3],
-    park: [u8; 3],
-    path: [u8; 3],
-    blank: [u8; 3],
-    unlit: [u8; 3],
-    lattice: [u8; 3],
-    rim: [u8; 3],
-}
-
-const fn rgb(hex: u32) -> [u8; 3] {
-    [(hex >> 16) as u8, (hex >> 8) as u8, hex as u8]
-}
-
-const LIGHT: Palette = Palette {
-    ground: rgb(0xECF0F4),
-    water: rgb(0x4A8CC4),
-    major: rgb(0x142C40),
-    minor: rgb(0x34546A),
-    park: rgb(0x50A46E),
-    path: rgb(0x8397A5),
-    blank: rgb(0xC3CDD5),
-    unlit: rgb(0xCBD4DA),
-    lattice: rgb(0xBCC8D0),
-    rim: rgb(0xC6791A),
-};
-
-const DARK: Palette = Palette {
-    ground: rgb(0x09121E),
-    water: rgb(0x56A8E8),
-    major: rgb(0xD4ECEA),
-    minor: rgb(0x78C4C6),
-    park: rgb(0x54A06A),
-    path: rgb(0x2E7882),
-    blank: rgb(0x1D3A48),
-    unlit: rgb(0x22343F),
-    lattice: rgb(0x2B4352),
-    rim: rgb(0xEDA23C),
-};
-
-/// An RGBA picture, opaque, row-major.
-pub(crate) struct Canvas {
-    pub width: u32,
-    pub height: u32,
-    pub rgba: Vec<u8>,
-}
-
-impl Canvas {
-    fn new(width: u32, height: u32, ground: [u8; 3]) -> Self {
-        let mut rgba = Vec::with_capacity((width * height * 4) as usize);
-        for _ in 0..width * height {
-            rgba.extend_from_slice(&[ground[0], ground[1], ground[2], 255]);
-        }
-        Self {
-            width,
-            height,
-            rgba,
-        }
-    }
-
-    fn blend(&mut self, x: i32, y: i32, colour: [u8; 3], alpha: f32) {
-        if x < 0 || y < 0 || x >= self.width as i32 || y >= self.height as i32 || alpha <= 0.0 {
-            return;
-        }
-        let at = ((y as u32 * self.width + x as u32) * 4) as usize;
-        let a = alpha.min(1.0);
-        for c in 0..3 {
-            let under = f32::from(self.rgba[at + c]);
-            self.rgba[at + c] = (under + (f32::from(colour[c]) - under) * a).round() as u8;
-        }
-    }
-
-    /// A filled circle, edges softened over one pixel.
-    fn dot(&mut self, cx: f32, cy: f32, radius: f32, colour: [u8; 3]) {
-        let (x0, x1) = (
-            (cx - radius - 1.0).floor() as i32,
-            (cx + radius + 1.0).ceil() as i32,
-        );
-        let (y0, y1) = (
-            (cy - radius - 1.0).floor() as i32,
-            (cy + radius + 1.0).ceil() as i32,
-        );
-        for y in y0..=y1 {
-            for x in x0..=x1 {
-                let d = ((x as f32 + 0.5 - cx).powi(2) + (y as f32 + 0.5 - cy).powi(2)).sqrt();
-                self.blend(x, y, colour, radius + 0.5 - d);
-            }
-        }
-    }
-
-    /// A line with round ends.
-    fn line(&mut self, a: [f32; 2], b: [f32; 2], width: f32, colour: [u8; 3], alpha: f32) {
-        let half = width / 2.0;
-        let x0 = (a[0].min(b[0]) - half - 1.0).floor() as i32;
-        let x1 = (a[0].max(b[0]) + half + 1.0).ceil() as i32;
-        let y0 = (a[1].min(b[1]) - half - 1.0).floor() as i32;
-        let y1 = (a[1].max(b[1]) + half + 1.0).ceil() as i32;
-        let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
-        let len2 = (dx * dx + dy * dy).max(1e-6);
-        for y in y0.max(0)..=y1.min(self.height as i32 - 1) {
-            for x in x0.max(0)..=x1.min(self.width as i32 - 1) {
-                let (px, py) = (x as f32 + 0.5 - a[0], y as f32 + 0.5 - a[1]);
-                let t = ((px * dx + py * dy) / len2).clamp(0.0, 1.0);
-                let d = ((px - t * dx).powi(2) + (py - t * dy).powi(2)).sqrt();
-                self.blend(x, y, colour, (half + 0.5 - d).min(1.0) * alpha);
-            }
-        }
-    }
-}
-
-/// How a map is drawn.
-pub(crate) struct Style {
-    pub dark: bool,
-    /// Pixels per point: the dot grid is 3.2 points, whatever the screen.
-    pub scale: f32,
-    /// The ground widget: only the hexes we have walked are lit. A friend's map is lit
-    /// everywhere, because the fog is about our own ground.
-    pub fog: bool,
-}
-
-/// What a drawn map can say about itself.
-pub(crate) struct Drawn {
-    pub canvas: Canvas,
-    /// Hexes whose centre is in the frame, and how many of them we have walked.
-    pub hexes: u32,
-    pub hexes_lit: u32,
-}
-
-fn inside(rings: &[Vec<[f32; 2]>], x: f32, y: f32) -> bool {
-    let mut odd = false;
-    for ring in rings {
-        let mut j = ring.len().wrapping_sub(1);
-        for i in 0..ring.len() {
-            let (a, b) = (ring[i], ring[j]);
-            if (a[1] > y) != (b[1] > y) && x < (b[0] - a[0]) * (y - a[1]) / (b[1] - a[1]) + a[0] {
-                odd = !odd;
-            }
-            j = i;
-        }
-    }
-    odd
-}
-
-/// Draw one frame: the dot field, the hex lattice, and an amber rim around walked ground.
-pub(crate) fn draw(
-    frame: &Frame,
-    tiles: &WidgetTiles,
-    explored: &HashSet<CellIndex>,
-    style: &Style,
-) -> Drawn {
-    let palette = if style.dark { &DARK } else { &LIGHT };
-    let mut canvas = Canvas::new(frame.width, frame.height, palette.ground);
-    let step = 3.2 * style.scale;
-    let nx = (frame.width as f32 / step).ceil() as usize + 1;
-    let ny = (frame.height as f32 / step).ceil() as usize + 1;
-    // Per grid point: the best road class through it (-1 none), and 2 water / 1 park.
-    let mut road = vec![-1i8; nx * ny];
-    let mut area = vec![0u8; nx * ny];
-
-    let mut fill = |rings: &[Vec<[f64; 2]>], kind: u8| {
-        let rings: Vec<Vec<[f32; 2]>> = rings
-            .iter()
-            .map(|ring| ring.iter().map(|p| frame.px(*p)).collect())
-            .collect();
-        let (mut x0, mut y0, mut x1, mut y1) = (f32::MAX, f32::MAX, f32::MIN, f32::MIN);
-        for p in rings.iter().flatten() {
-            x0 = x0.min(p[0]);
-            y0 = y0.min(p[1]);
-            x1 = x1.max(p[0]);
-            y1 = y1.max(p[1]);
-        }
-        if x1 < 0.0 || y1 < 0.0 || x0 > frame.width as f32 || y0 > frame.height as f32 {
-            return;
-        }
-        let i0 = (x0 / step).floor().max(0.0) as usize;
-        let j0 = (y0 / step).floor().max(0.0) as usize;
-        let i1 = ((x1 / step).ceil().max(0.0) as usize).min(nx - 1);
-        let j1 = ((y1 / step).ceil().max(0.0) as usize).min(ny - 1);
-        for j in j0..=j1 {
-            for i in i0..=i1 {
-                if area[j * nx + i] < kind && inside(&rings, i as f32 * step, j as f32 * step) {
-                    area[j * nx + i] = kind;
-                }
-            }
-        }
-    };
-    for rings in &tiles.parks {
-        fill(rings, 1);
-    }
-    for rings in &tiles.water {
-        // A river is a line: it has no inside, and is drawn as a road of water below.
-        if rings.len() != 1 || rings[0].first() == rings[0].last() {
-            fill(rings, 2);
-        }
-    }
-
-    let walk = |points: &[[f64; 2]], mark: &mut dyn FnMut(usize)| {
-        let px: Vec<[f32; 2]> = points.iter().map(|p| frame.px(*p)).collect();
-        for pair in px.windows(2) {
-            let (a, b) = (pair[0], pair[1]);
-            let pad = 20.0;
-            if (a[0] < -pad && b[0] < -pad)
-                || (a[1] < -pad && b[1] < -pad)
-                || (a[0] > frame.width as f32 + pad && b[0] > frame.width as f32 + pad)
-                || (a[1] > frame.height as f32 + pad && b[1] > frame.height as f32 + pad)
-            {
-                continue;
-            }
-            let length = ((b[0] - a[0]).powi(2) + (b[1] - a[1]).powi(2)).sqrt();
-            let n = ((length / (step / 2.0)).ceil() as usize).clamp(1, 4096);
-            for t in 0..=n {
-                let k = t as f32 / n as f32;
-                let i = ((a[0] + (b[0] - a[0]) * k) / step).round();
-                let j = ((a[1] + (b[1] - a[1]) * k) / step).round();
-                if i >= 0.0 && j >= 0.0 && (i as usize) < nx && (j as usize) < ny {
-                    mark(j as usize * nx + i as usize);
-                }
-            }
-        }
-    };
-    for (class, points) in &tiles.streets {
-        // The design has three weights: paths, streets, arterials.
-        let weight = (*class).min(2) as i8;
-        walk(points, &mut |at| road[at] = road[at].max(weight));
-    }
-    for rings in &tiles.water {
-        if rings.len() == 1 && rings[0].first() != rings[0].last() {
-            walk(&rings[0], &mut |at| area[at] = 2);
-        }
-    }
-
-    // Which hex each grid point is in. A hex narrower than a few dots is not worth drawing.
-    let hex_px = 174.4 / frame.meters * f64::from(frame.width);
-    let hexes_drawn = hex_px >= f64::from(step) * 2.5;
-    let cell_at = |x: f32, y: f32| -> Option<CellIndex> {
-        let (lat, lon) = lat_lon_of(frame.world_at(x, y));
-        LatLng::new(lat, lon).ok().map(|at| at.to_cell(HEX_RES))
-    };
-    let mut cells: HashSet<CellIndex> = HashSet::new();
-    for j in 0..ny {
-        for i in 0..nx {
-            let (x, y) = (i as f32 * step, j as f32 * step);
-            let cell = if hexes_drawn || style.fog {
-                cell_at(x, y)
-            } else {
-                None
-            };
-            if let Some(cell) = cell {
-                cells.insert(cell);
-            }
-            let lit = !style.fog || cell.is_some_and(|cell| explored.contains(&cell));
-            let (class, kind) = (road[j * nx + i], area[j * nx + i]);
-            let (colour, size) = if !lit {
-                let size = if class >= 1 {
-                    0.62
-                } else if class >= 0 || kind > 0 {
-                    0.46
-                } else {
-                    0.26
-                };
-                (palette.unlit, size)
-            } else if kind == 2 {
-                (palette.water, 0.72)
-            } else if class >= 2 {
-                (palette.major, 0.92)
-            } else if class >= 1 {
-                (palette.minor, 0.76)
-            } else if kind == 1 {
-                (palette.park, 0.70)
-            } else if class >= 0 {
-                (palette.path, 0.50)
-            } else {
-                (palette.blank, 0.32)
-            };
-            canvas.dot(x, y, step * size / 2.0, colour);
-        }
-    }
-
-    let (mut hexes, mut hexes_lit) = (0, 0);
-    for cell in &cells {
-        let centre = LatLng::from(*cell);
-        let c = frame.px_of(centre.lat(), centre.lng());
-        let on = explored.contains(cell);
-        if c[0] >= 0.0 && c[1] >= 0.0 && c[0] <= frame.width as f32 && c[1] <= frame.height as f32 {
-            hexes += 1;
-            hexes_lit += u32::from(on);
-        }
-        if !hexes_drawn {
-            continue;
-        }
-        let corners: Vec<[f32; 2]> = cell
-            .boundary()
-            .iter()
-            .map(|v| frame.px_of(v.lat(), v.lng()))
-            .collect();
-        for i in 0..corners.len() {
-            let (a, b) = (corners[i], corners[(i + 1) % corners.len()]);
-            let mid = [(a[0] + b[0]) / 2.0, (a[1] + b[1]) / 2.0];
-            // The hex on the other side of this edge.
-            let beyond = cell_at(
-                mid[0] + (mid[0] - c[0]) * 0.2,
-                mid[1] + (mid[1] - c[1]) * 0.2,
-            );
-            let beyond_on = beyond.is_some_and(|other| explored.contains(&other));
-            if on && !beyond_on {
-                canvas.line(a, b, 1.4 * style.scale, palette.rim, 1.0);
-            } else if !on && style.fog && beyond.is_some_and(|other| other > *cell || beyond_on) {
-                // Each shared edge once.
-                canvas.line(a, b, 0.6 * style.scale, palette.lattice, 0.7);
-            }
-        }
-    }
-    Drawn {
-        canvas,
-        hexes,
-        hexes_lit,
-    }
 }
 
 /// A place the friends map stops at: one friend, or several near each other.
@@ -606,7 +382,7 @@ pub(crate) struct Stop {
 impl Stop {
     /// The frame for this stop in a picture whose bottom `pad` pixels will be covered (by the
     /// list of who is there): the members are fitted to, and centred in, what is left.
-    pub(crate) fn frame(&self, width: u32, height: u32, pad: u32) -> Frame {
+    pub(crate) fn frame(&self, width: u32, height: u32, scale: f32, pad: u32) -> Frame {
         let open = height.saturating_sub(pad).max(height / 3).max(1);
         let aspect = f64::from(width) / f64::from(open);
         let meters = (self.wide * 1.7)
@@ -618,6 +394,7 @@ impl Stop {
             meters,
             width,
             height,
+            scale,
         };
         let shift = f64::from(height - open) / 2.0 * frame.world_per_px();
         let centre = world_of(self.lat, self.lon);
@@ -704,6 +481,7 @@ mod tests {
             meters: 1000.0,
             width: 316,
             height: 212,
+            scale: 2.0,
         }
     }
 
@@ -720,14 +498,39 @@ mod tests {
     }
 
     #[test]
-    fn a_frame_asks_for_whole_z10_bundles_only() {
+    fn a_frame_asks_for_whole_z10_bundles_only_at_the_zoom_the_app_would_draw() {
+        // 1000 m over 158 points in Seattle is camera zoom 14.03: z14 tiles, with buildings.
+        let f = frame();
+        assert!((f.zoom() - 14.03).abs() < 0.01, "{}", f.zoom());
         // Seattle is in z10 tile 164/357, and a kilometre does not leave it.
-        assert_eq!(frame().bundles(), vec![(13, 164, 357)]);
-        let wide = Frame {
-            meters: 20_000.0,
+        assert_eq!(f.bundles(), vec![(14, 164, 357)]);
+        // Below zoom 14 the app draws one tile zoom coarser than the camera's.
+        let wider = Frame {
+            meters: 1100.0,
             ..frame()
         };
-        assert!(wide.bundles().iter().all(|b| b.0 == 12));
+        assert!(wider.zoom() < 14.0);
+        assert_eq!(wider.tile_zoom(), 12);
+        // However wide, a bundle is asked for and never a single tile.
+        let wide = Frame {
+            meters: 200_000.0,
+            ..frame()
+        };
+        assert!(wide.bundles().iter().all(|b| b.0 == MIN_TILE_ZOOM));
+        assert!(wide.bundles().len() > 1);
+    }
+
+    #[test]
+    fn a_near_frame_has_buildings_at_any_latitude_and_size() {
+        for lat in [0.0, 35.0, 47.6, 60.0, 69.0] {
+            for width in [158u32, 189, 338] {
+                let f = Frame::near(lat, 10.0, 1050.0, (width * 2, 200, 2.0));
+                assert_eq!(f.tile_zoom(), 14, "{lat} {width} {}", f.zoom());
+                assert!(f.meters <= 1050.0);
+            }
+        }
+        // Where the asked width already is street detail, it is kept.
+        assert_eq!(Frame::near(0.0, 0.0, 950.0, (378, 200, 2.0)).meters, 950.0);
     }
 
     #[test]
@@ -749,6 +552,7 @@ mod tests {
             meters: found[0].meters,
             width: 338,
             height: 158,
+            scale: 1.0,
         };
         for &i in &found[0].members {
             let p = f.px_of(all[i].0, all[i].1);
@@ -766,91 +570,57 @@ mod tests {
     }
 
     #[test]
-    fn a_street_lights_the_dots_it_passes_and_fog_dims_ground_not_walked() {
+    fn the_hexes_under_a_frame_reach_past_its_edges_and_know_what_was_walked() {
         let f = frame();
-        let a = world_of(f.lat, f.lon - 0.004);
-        let b = world_of(f.lat, f.lon + 0.004);
-        let tiles = WidgetTiles {
-            streets: vec![(3, vec![a, b])],
-            ..WidgetTiles::default()
-        };
         let here = LatLng::new(f.lat, f.lon).unwrap().to_cell(HEX_RES);
-        let walked: HashSet<CellIndex> = [here].into_iter().collect();
-        let style = Style {
-            dark: false,
-            scale: 2.0,
-            fog: true,
-        };
-        let drawn = draw(&f, &tiles, &walked, &style);
-        assert_eq!(drawn.canvas.rgba.len(), 316 * 212 * 4);
-        assert!(drawn.hexes >= 1 && drawn.hexes_lit == 1);
-        let at = |x: u32, y: u32| {
-            let i = ((y * 316 + x) * 4) as usize;
-            [
-                drawn.canvas.rgba[i],
-                drawn.canvas.rgba[i + 1],
-                drawn.canvas.rgba[i + 2],
-            ]
-        };
-        // The centre is on the street and in the walked hex: arterial ink.
-        assert_eq!(at(160, 108), LIGHT.major);
-        // Far along the same street, outside the walked hex: the unlit grey.
-        let far = at(70, 108);
-        assert!(far != LIGHT.major, "{far:?}");
-        // With no fog the whole street is ink.
-        let open = draw(
-            &f,
-            &tiles,
-            &walked,
-            &Style {
-                fog: false,
-                ..style
-            },
+        let beside = here.grid_disk::<Vec<_>>(1)[1];
+        // Walked: the hex we are in, one beside it, and one in Kyoto.
+        let kyoto = LatLng::new(35.0116, 135.7681).unwrap().to_cell(HEX_RES);
+        let walked: HashSet<CellIndex> = [here, beside, kyoto].into_iter().collect();
+        let hexes = f.hexes(&walked);
+        // A kilometre by 670 m is about seven hexes; with the margin, a few dozen.
+        assert!(hexes.inside >= 4 && hexes.inside <= 12, "{}", hexes.inside);
+        assert!(hexes.cells.len() > hexes.inside as usize * 2);
+        assert!(hexes.cells.len() < 120, "{}", hexes.cells.len());
+        assert_eq!(hexes.inside_walked, 2);
+        assert_eq!(hexes.walked.len(), 2);
+        let centre = hexes.cells.iter().find(|hex| hex.cell == here).unwrap();
+        assert_eq!(centre.boundary.len(), 6);
+        assert_eq!(centre.neighbours.len(), 6);
+        // The outline is around the centre, in world coordinates.
+        let p = f.px(centre.centre);
+        assert!(
+            (p[0] - 158.0).abs() < 60.0 && (p[1] - 106.0).abs() < 60.0,
+            "{p:?}"
         );
-        let i = ((108 * 316 + 70) * 4) as usize;
-        assert_eq!(&open.canvas.rgba[i..i + 3], &LIGHT.major);
-    }
-
-    #[test]
-    fn the_cache_keeps_only_what_a_pass_used() {
-        let dir = std::env::temp_dir().join(format!("sc-widget-tiles-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        std::fs::write(dir.join("13-1-1.scb1"), b"old").unwrap();
-        std::fs::write(dir.join("13-2-2.scb1"), b"kept").unwrap();
-        let mut cache = TileCache::new(&dir, "");
-        cache.used.insert(TileCache::name(13, 2, 2));
-        assert_eq!(cache.keep_only(), 1);
-        assert!(!dir.join("13-1-1.scb1").exists());
-        assert!(dir.join("13-2-2.scb1").exists());
-        std::fs::remove_dir_all(&dir).unwrap();
+        // Every neighbour of a hex inside the frame is listed, so its rim can be judged.
+        let listed: HashSet<CellIndex> = hexes.cells.iter().map(|hex| hex.cell).collect();
+        assert!(centre.neighbours.iter().all(|n| listed.contains(n)));
     }
 
     #[test]
     fn the_nearest_locality_names_a_point_and_other_kinds_do_not() {
-        let tiles = WidgetTiles {
-            places: vec![
-                (
-                    "Capitol Hill".into(),
-                    "neighbourhood".into(),
-                    world_of(47.623, -122.318),
-                ),
-                (
-                    "Washington".into(),
-                    "state".into(),
-                    world_of(47.6245, -122.3175),
-                ),
-                (
-                    "Montlake".into(),
-                    "neighbourhood".into(),
-                    world_of(47.640, -122.304),
-                ),
-            ],
-            ..WidgetTiles::default()
-        };
+        let places = vec![
+            (
+                "Capitol Hill".to_owned(),
+                "neighbourhood".to_owned(),
+                world_of(47.623, -122.318),
+            ),
+            (
+                "Washington".to_owned(),
+                "state".to_owned(),
+                world_of(47.6245, -122.3175),
+            ),
+            (
+                "Montlake".to_owned(),
+                "neighbourhood".to_owned(),
+                world_of(47.640, -122.304),
+            ),
+        ];
         assert_eq!(
-            place_name(&tiles, SEATTLE.0, SEATTLE.1).as_deref(),
+            place_name(&places, SEATTLE.0, SEATTLE.1).as_deref(),
             Some("Capitol Hill")
         );
-        assert_eq!(place_name(&WidgetTiles::default(), 0.0, 0.0), None);
+        assert_eq!(place_name(&[], 0.0, 0.0), None);
     }
 }

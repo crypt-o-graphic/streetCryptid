@@ -12010,7 +12010,9 @@ data class WidgetAsk (
     var `friend`: kotlin.String?
     , 
     /**
-     * The picture's size in pixels.
+     * The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+     * with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+     * street tiles are fetched for it.
      */
     var `width`: kotlin.UInt
     , 
@@ -12097,6 +12099,49 @@ public object FfiConverterTypeWidgetAsk: FfiConverterRustBuffer<WidgetAsk> {
 
 
 /**
+ * The app's own colours around a map (its chrome, `derive-chrome.ts`), by token name
+ * (`panel`, `ink`, `steel`, `amber`, …), as the app wrote them for the scheme it is set
+ * to. Empty when the app has not written them yet.
+ */
+data class WidgetChrome (
+    var `light`: Map<kotlin.String, kotlin.String>
+    , 
+    var `dark`: Map<kotlin.String, kotlin.String>
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetChrome: FfiConverterRustBuffer<WidgetChrome> {
+    override fun read(buf: ByteBuffer): WidgetChrome {
+        return WidgetChrome(
+            FfiConverterMapStringString.read(buf),
+            FfiConverterMapStringString.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetChrome) = (
+            FfiConverterMapStringString.allocationSize(value.`light`) +
+            FfiConverterMapStringString.allocationSize(value.`dark`)
+    )
+
+    override fun write(value: WidgetChrome, buf: ByteBuffer) {
+            FfiConverterMapStringString.write(value.`light`, buf)
+            FfiConverterMapStringString.write(value.`dark`, buf)
+    }
+}
+
+
+
+/**
  * A friend as a widget shows them.
  */
 data class WidgetFriend (
@@ -12172,7 +12217,7 @@ public object FfiConverterTypeWidgetFriend: FfiConverterRustBuffer<WidgetFriend>
 
 
 /**
- * One drawn map.
+ * One map, as what the app's map raster draws it from.
  */
 data class WidgetMap (
     /**
@@ -12185,14 +12230,27 @@ data class WidgetMap (
      */
     var `place`: kotlin.String?
     , 
+    /**
+     * The picture's size in pixels, which `pins` and `you` are in.
+     */
     var `width`: kotlin.UInt
     , 
     var `height`: kotlin.UInt
     , 
     /**
-     * `width * height * 4` bytes, opaque RGBA, rows top to bottom.
+     * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+     * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+     * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
+     * the picture when it is fogged, and the app's `palette` and `layers` when the app
+     * has written them.
      */
-    var `rgba`: kotlin.ByteArray
+    var `request`: kotlin.String
+    , 
+    /**
+     * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+     * draws. Empty when no tile could be had: the picture is then the bare ground.
+     */
+    var `tiles`: List<kotlin.ByteArray>
     , 
     var `pins`: List<WidgetPin>
     , 
@@ -12202,14 +12260,9 @@ data class WidgetMap (
     var `you`: List<kotlin.Float>?
     , 
     /**
-     * Of the hexes in the picture, the share we have walked, 0 to 100.
+     * Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
      */
     var `exploredPct`: kotlin.UInt
-    , 
-    /**
-     * Whether streets were drawn (the tiles were there).
-     */
-    var `streets`: kotlin.Boolean
     
 ){
     
@@ -12230,11 +12283,11 @@ public object FfiConverterTypeWidgetMap: FfiConverterRustBuffer<WidgetMap> {
             FfiConverterOptionalString.read(buf),
             FfiConverterUInt.read(buf),
             FfiConverterUInt.read(buf),
-            FfiConverterByteArray.read(buf),
+            FfiConverterString.read(buf),
+            FfiConverterSequenceByteArray.read(buf),
             FfiConverterSequenceTypeWidgetPin.read(buf),
             FfiConverterOptionalSequenceFloat.read(buf),
             FfiConverterUInt.read(buf),
-            FfiConverterBoolean.read(buf),
         )
     }
 
@@ -12243,11 +12296,11 @@ public object FfiConverterTypeWidgetMap: FfiConverterRustBuffer<WidgetMap> {
             FfiConverterOptionalString.allocationSize(value.`place`) +
             FfiConverterUInt.allocationSize(value.`width`) +
             FfiConverterUInt.allocationSize(value.`height`) +
-            FfiConverterByteArray.allocationSize(value.`rgba`) +
+            FfiConverterString.allocationSize(value.`request`) +
+            FfiConverterSequenceByteArray.allocationSize(value.`tiles`) +
             FfiConverterSequenceTypeWidgetPin.allocationSize(value.`pins`) +
             FfiConverterOptionalSequenceFloat.allocationSize(value.`you`) +
-            FfiConverterUInt.allocationSize(value.`exploredPct`) +
-            FfiConverterBoolean.allocationSize(value.`streets`)
+            FfiConverterUInt.allocationSize(value.`exploredPct`)
     )
 
     override fun write(value: WidgetMap, buf: ByteBuffer) {
@@ -12255,11 +12308,11 @@ public object FfiConverterTypeWidgetMap: FfiConverterRustBuffer<WidgetMap> {
             FfiConverterOptionalString.write(value.`place`, buf)
             FfiConverterUInt.write(value.`width`, buf)
             FfiConverterUInt.write(value.`height`, buf)
-            FfiConverterByteArray.write(value.`rgba`, buf)
+            FfiConverterString.write(value.`request`, buf)
+            FfiConverterSequenceByteArray.write(value.`tiles`, buf)
             FfiConverterSequenceTypeWidgetPin.write(value.`pins`, buf)
             FfiConverterOptionalSequenceFloat.write(value.`you`, buf)
             FfiConverterUInt.write(value.`exploredPct`, buf)
-            FfiConverterBoolean.write(value.`streets`, buf)
     }
 }
 
@@ -12407,6 +12460,8 @@ data class WidgetScene (
      */
     var `week`: List<kotlin.UInt>
     , 
+    var `chrome`: WidgetChrome
+    , 
     var `totalMs`: kotlin.ULong
     
 ){
@@ -12429,6 +12484,7 @@ public object FfiConverterTypeWidgetScene: FfiConverterRustBuffer<WidgetScene> {
             FfiConverterOptionalString.read(buf),
             FfiConverterSequenceTypeWidgetMap.read(buf),
             FfiConverterSequenceUInt.read(buf),
+            FfiConverterTypeWidgetChrome.read(buf),
             FfiConverterULong.read(buf),
         )
     }
@@ -12439,6 +12495,7 @@ public object FfiConverterTypeWidgetScene: FfiConverterRustBuffer<WidgetScene> {
             FfiConverterOptionalString.allocationSize(value.`ownPlace`) +
             FfiConverterSequenceTypeWidgetMap.allocationSize(value.`maps`) +
             FfiConverterSequenceUInt.allocationSize(value.`week`) +
+            FfiConverterTypeWidgetChrome.allocationSize(value.`chrome`) +
             FfiConverterULong.allocationSize(value.`totalMs`)
     )
 
@@ -12448,6 +12505,7 @@ public object FfiConverterTypeWidgetScene: FfiConverterRustBuffer<WidgetScene> {
             FfiConverterOptionalString.write(value.`ownPlace`, buf)
             FfiConverterSequenceTypeWidgetMap.write(value.`maps`, buf)
             FfiConverterSequenceUInt.write(value.`week`, buf)
+            FfiConverterTypeWidgetChrome.write(value.`chrome`, buf)
             FfiConverterULong.write(value.`totalMs`, buf)
     }
 }
@@ -14890,6 +14948,45 @@ public object FfiConverterSequenceTypeWidgetPin: FfiConverterRustBuffer<List<Wid
         buf.putInt(value.size)
         value.iterator().forEach {
             FfiConverterTypeWidgetPin.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
+public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.String, kotlin.String>> {
+    override fun read(buf: ByteBuffer): Map<kotlin.String, kotlin.String> {
+        val len = buf.getInt()
+        return buildMap<kotlin.String, kotlin.String>(len) {
+            repeat(len) {
+                val k = FfiConverterString.read(buf)
+                val v = FfiConverterString.read(buf)
+                this[k] = v
+            }
+        }
+    }
+
+    override fun allocationSize(value: Map<kotlin.String, kotlin.String>): ULong {
+        val spaceForMapSize = 4UL
+        val spaceForChildren = value.map { (k, v) ->
+            FfiConverterString.allocationSize(k) +
+            FfiConverterString.allocationSize(v)
+        }.sum()
+        return spaceForMapSize + spaceForChildren
+    }
+
+    override fun write(value: Map<kotlin.String, kotlin.String>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        // The parens on `(k, v)` here ensure we're calling the right method,
+        // which is important for compatibility with older android devices.
+        // Ref https://blog.danlew.net/2017/03/16/kotlin-puzzler-whose-line-is-it-anyways/
+        value.forEach { (k, v) ->
+            FfiConverterString.write(k, buf)
+            FfiConverterString.write(v, buf)
         }
     }
 }
