@@ -878,12 +878,16 @@ export function MapView({
         viewport,
         centerBeside(
           locateTarget.frame && locateTarget.frame.length > 1
-            ? frameCamera(
-                locateTarget.frame.map(latLonToWorld),
-                viewport,
-                zoomFloor,
-                Math.max(zoomCeiling, zoomFloor)
-              )
+            ? {
+                ...frameCamera(
+                  locateTarget.frame.map(latLonToWorld),
+                  viewport,
+                  zoomFloor,
+                  Math.max(zoomCeiling, zoomFloor)
+                ),
+                // Like any locate: which way up the map is stays the user's.
+                rotation: current.rotation,
+              }
             : locateCamera(
                 current,
                 latLonToWorld(locateTarget.location),
