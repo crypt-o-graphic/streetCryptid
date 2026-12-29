@@ -7,11 +7,13 @@ import { MapDrawer } from '../map-drawer';
 
 type PanEvent = { translationY: number; velocityY: number };
 type TestGesture = {
-  start?: () => void;
+  start?: (event?: PanEvent) => void;
   update?: (event: PanEvent) => void;
   end?: (event: PanEvent) => void;
   finalize?: () => void;
   isEnabled: boolean;
+  /** `activeOffsetY`: how far the finger moves before the pan takes the touch. */
+  slop?: readonly [number, number];
 };
 const mockPans: TestGesture[] = [];
 const mockScrollTo = jest.fn();
@@ -36,9 +38,13 @@ jest.mock('react-native-gesture-handler', () => ({
           gesture.isEnabled = on;
           return gesture;
         },
+        activeOffsetY: (range: readonly [number, number]) => {
+          gesture.slop = range;
+          return gesture;
+        },
         simultaneousWithExternalGesture: () => gesture,
-        onStart: (fn: TestGesture['start']) => {
-          gesture.start = fn;
+        onStart: (fn: (event: PanEvent) => void) => {
+          gesture.start = (event = { translationY: 0, velocityY: 0 }) => fn(event);
           return gesture;
         },
         onUpdate: (fn: TestGesture['update']) => {
@@ -58,6 +64,7 @@ jest.mock('react-native-gesture-handler', () => ({
         end: undefined as TestGesture['end'],
         finalize: undefined as TestGesture['finalize'],
         isEnabled: true,
+        slop: undefined as TestGesture['slop'],
       };
       mockPans.push(gesture);
       return gesture;
@@ -141,6 +148,20 @@ describe('MapDrawer grip', () => {
       grip.end?.({ translationY: 700, velocityY: 0 });
     });
     expect(onDetentChange).toHaveBeenCalledWith('collapsed');
+  });
+
+  // A tap whose finger rolls a little must stay a tap: a pan that takes the touch cancels the
+  // press under it, and a friend's row lit up and opened nothing.
+  it('waits for a clear vertical move before any pan takes a touch', () => {
+    render('peek', 120);
+    const [grip, header, body] = mockPans.slice(-3);
+    for (const pan of [grip, header, body]) {
+      expect(pan.slop?.[1]).toBeGreaterThanOrEqual(20);
+      expect(pan.slop?.[0]).toBe(-(pan.slop?.[1] ?? 0));
+    }
+    render('full', 900);
+    // A body that scrolls waits no longer than the list does, and for a vertical move only.
+    expect(mockPans[mockPans.length - 1].slop).toEqual([-10, 10]);
   });
 
   // Find My's rule: a pull down past the top of the list shrinks the sheet from where it is.

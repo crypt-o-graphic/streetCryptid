@@ -42,6 +42,11 @@ const DOCK_SPAN = 72;
  * Spring for every settle. Slightly over-damped: the drawer is a surface being placed, not a thing
  * being thrown, and an overshoot on a list of friends' locations reads as sloppiness.
  */
+/** How far a finger moves up or down before the drawer reads it as a drag and not a tap. */
+const HANDLE_SLOP = 20;
+/** The same for a body that scrolls: no more than the list itself waits before it scrolls. */
+const LIST_SLOP = 10;
+
 const SETTLE = { damping: 26, stiffness: 240, mass: 0.9 } as const;
 
 /** Corner radius at peek/mid, matching the island this drawer grew out of. */
@@ -362,14 +367,19 @@ export function MapDrawer({
         // panel scrolled under the finger. This is the same judgement `hasGrip` makes about the
         // grip strip, applied to the drag itself.
         .enabled(hi > lo)
+        // A drag is a clear vertical move. At the default (any 10 pt, 8 dp on Android) the
+        // handle took a tap whose finger rolled a little, and taking it cancels the press under
+        // it: a friend's row lit up and opened nothing.
+        .activeOffsetY([-HANDLE_SLOP, HANDLE_SLOP])
         .simultaneousWithExternalGesture(nativeScroll)
-        .onStart(() => {
+        .onStart((event) => {
           gestureActive.value = true;
           startHeight.value = height.value;
-          lastTranslation.value = 0;
+          // From where the finger is now, so the drawer does not jump by the slop it waited out.
+          lastTranslation.value = event.translationY;
         })
         .onUpdate((event) => {
-          height.value = band(startHeight.value - event.translationY);
+          height.value = band(startHeight.value - (event.translationY - lastTranslation.value));
         })
         .onEnd((event) => {
           settle(event.velocityY, Number.POSITIVE_INFINITY);
@@ -388,12 +398,14 @@ export function MapDrawer({
     const makeList = () =>
       Gesture.Pan()
         .enabled(hi > lo)
+        // Vertical only, at the list's own threshold: a tap that drifts sideways is still a tap.
+        .activeOffsetY([-LIST_SLOP, LIST_SLOP])
         .simultaneousWithExternalGesture(nativeScroll)
-        .onStart(() => {
+        .onStart((event) => {
           gestureActive.value = true;
           startHeight.value = height.value;
           rawHeight.value = height.value;
-          lastTranslation.value = 0;
+          lastTranslation.value = event.translationY;
           resizing.value = false;
           fromTop.value = scrollY.value <= 0.5;
         })
