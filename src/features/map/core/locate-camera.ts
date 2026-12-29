@@ -4,17 +4,24 @@ import { coversView, type RegionSpec } from './region';
 
 export const LOCATE_MIN_ZOOM = 13;
 const COLD_LOCATE_MAX_ZOOM = 15;
+/** Where a link from outside the app lands: the street, whatever the map was showing. */
+export const LOCATE_STREET_ZOOM = COLD_LOCATE_MAX_ZOOM;
 
-/** Cold destinations open at street zoom; nearby/covered locates preserve detail. */
+/**
+ * Cold destinations open at street zoom; nearby/covered locates preserve detail. `floorZoom`
+ * is the least a locate may leave the map at: town-wide for a press inside the app, the street
+ * for a link, which often lands on a map that has only just mounted at its opening zoom.
+ */
 export function locateCamera(
   current: CameraState,
   center: WorldPoint,
   viewport: Viewport,
   region: RegionSpec | null,
   minZoom: number,
-  maxZoom: number
+  maxZoom: number,
+  floorZoom: number = LOCATE_MIN_ZOOM
 ): CameraState {
-  const zoom = Math.max(minZoom, Math.min(maxZoom, Math.max(current.zoom, LOCATE_MIN_ZOOM)));
+  const zoom = Math.max(minZoom, Math.min(maxZoom, Math.max(current.zoom, floorZoom)));
   // A locate moves the map; which way up it is stays the user's.
   const target = { ...current, center, zoom };
   return region && coversView(region, target, viewport)

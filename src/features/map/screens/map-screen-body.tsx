@@ -100,6 +100,8 @@ interface LocateTarget {
   requestId: number;
   location: MapFriendLocation['location'];
   frame?: readonly MapFriendLocation['location'][];
+  /** A link from outside the app: land on the street, whatever zoom the map was at. */
+  street?: boolean;
 }
 
 export default function MapScreenBody() {
@@ -552,6 +554,7 @@ export default function MapScreenBody() {
         requestId: (current?.requestId ?? 0) + 1,
         location: places[0],
         frame: places,
+        street: true,
       }));
     }
   }
@@ -569,6 +572,7 @@ export default function MapScreenBody() {
       setLocateTarget((current) => ({
         requestId: (current?.requestId ?? 0) + 1,
         location: { lat: selfFix.lat, lon: selfFix.lon },
+        street: true,
       }));
     }
   }

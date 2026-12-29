@@ -1,4 +1,4 @@
-import { frameCamera, locateCamera } from '../locate-camera';
+import { frameCamera, LOCATE_STREET_ZOOM, locateCamera } from '../locate-camera';
 import { computeRegionSpec } from '../region';
 import { latLonToWorld } from '../mercator';
 
@@ -37,4 +37,11 @@ it('frames a group with every point inside the middle of the view', () => {
 it('frames friends in one spot at street zoom, and an ocean apart at the dataset floor', () => {
   expect(frameCamera([seattle, seattle], viewport, 1, 18).zoom).toBe(15);
   expect(frameCamera([seattle, newYork], viewport, 6, 18).zoom).toBe(6);
+});
+
+it('lands a link at street zoom from a map that has only just mounted', () => {
+  const opening = { center: seattle, zoom: 12 };
+  expect(locateCamera(opening, seattle, viewport, null, 1, 18, LOCATE_STREET_ZOOM).zoom).toBe(15);
+  // Someone already closer keeps what they chose, where the ground is drawn.
+  expect(locateCamera(current, seattle, viewport, region, 1, 18, LOCATE_STREET_ZOOM).zoom).toBe(18);
 });

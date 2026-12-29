@@ -81,7 +81,7 @@ import type {
   WorldRect,
 } from '../core/types';
 import { projectHexLattice } from '../core/hex-lattice';
-import { frameCamera, locateCamera } from '../core/locate-camera';
+import { frameCamera, LOCATE_STREET_ZOOM, locateCamera } from '../core/locate-camera';
 import { clusterMarkers } from '../core/marker-clusters';
 import { PLACED_OCEAN_CRYPTIDS } from '../core/ocean-cryptids';
 import type { LiveReadoutStore } from '../hooks/live-readout';
@@ -379,6 +379,8 @@ export function MapView({
     readonly requestId: number;
     readonly location: LatLon;
     readonly frame?: readonly LatLon[];
+    /** Land at street zoom at least, not at the town-wide floor: a link from outside the app. */
+    readonly street?: boolean;
   } | null;
   /**
    * Screen px on the leading edge that chrome covers (a wide window's island column). Anything the
@@ -888,7 +890,8 @@ export function MapView({
                 viewport,
                 region?.spec ?? null,
                 zoomFloor,
-                Math.max(zoomCeiling, zoomFloor)
+                Math.max(zoomCeiling, zoomFloor),
+                locateTarget.street ? LOCATE_STREET_ZOOM : undefined
               ),
           framedBesideRef.current
         )
