@@ -235,8 +235,12 @@ pub async fn widget_scene(
 
 /// The same scene from a node that is running, for a widget drawn in the app's own process
 /// (Android, where the foreground service keeps the node alive): the node holds the session
-/// store, so nothing else in the process may open it, and it already pulls and receives. This
-/// reads what its sessions hold and dials nobody.
+/// store, so nothing else in the process may open it, and it already pulls. This receives
+/// from the node's replica, reads what its sessions then hold, and dials nobody.
+///
+/// It receives because nothing else does off screen: a friend's envelope that arrives live sits
+/// unopened until the next pull (up to half an hour on a parked phone), and until 2026-12-29 a
+/// widget redrawn for that very arrival drew the position before it.
 #[uniffi::export(async_runtime = "tokio")]
 impl LocationNode {
     pub async fn widget_scene(
@@ -245,6 +249,8 @@ impl LocationNode {
         cache_dir: String,
         asks: Vec<WidgetAsk>,
     ) -> Result<WidgetScene, crate::LocationError> {
+        // A local read. What opens is held for the app's next read, as after a pull.
+        self.receive_and_hold().await;
         let manager = self.session_manager().await?;
         let read = WidgetRead {
             outcome: "node".to_owned(),

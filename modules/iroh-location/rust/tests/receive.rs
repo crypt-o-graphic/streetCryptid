@@ -169,3 +169,61 @@ async fn a_removed_friend_leaves_no_position_behind() {
         node.shutdown().await.expect("shutdown");
     }
 }
+
+/// Off screen nobody reads the replica, so an envelope that arrives live (no pull brought it,
+/// so no pull opens it) has only the widget to open it. A widget drawn for that arrival must
+/// show it, and the app is still handed it afterwards.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn a_widget_drawn_by_a_running_node_shows_what_arrived_live() {
+    let (author, reader) = author_and_reader().await;
+    let author_id = author.endpoint_id();
+    let cache = std::env::temp_dir().join(format!("sc-widget-live-{}", std::process::id()));
+    let scene = |reader: Arc<LocationNode>| {
+        let cache = cache.to_string_lossy().into_owned();
+        async move {
+            reader
+                .widget_scene("/nonexistent/widget-roster.json".into(), cache, Vec::new())
+                .await
+                .expect("scene")
+        }
+    };
+
+    // The pull makes the namespace live on the reader; from here nothing pulls or reads.
+    author
+        .docs_write_ratcheted(30, fix_at(7_000), vec![hex(&reader.endpoint_id())])
+        .await
+        .expect("seal");
+    pull(&author, &reader).await;
+    author
+        .docs_write_ratcheted(31, fix_at(8_000), vec![hex(&reader.endpoint_id())])
+        .await
+        .expect("seal");
+
+    let mut shown = None;
+    for _ in 0..150 {
+        let now = scene(reader.clone()).await;
+        shown = now
+            .friends
+            .iter()
+            .find(|f| f.endpoint == hex(&author_id))
+            .map(|f| f.position.ts);
+        if shown == Some(8_000) {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    }
+    assert_eq!(shown, Some(8_000), "the widget opened the live arrival");
+
+    let handed = reader.read_latest_ratcheted().await.expect("read");
+    let newest = handed
+        .iter()
+        .filter(|f| f.author == author_id)
+        .map(|f| f.seq)
+        .max();
+    assert_eq!(newest, Some(31), "and the app is still handed it");
+    let _ = std::fs::remove_dir_all(&cache);
+
+    for node in [author, reader] {
+        node.shutdown().await.expect("shutdown");
+    }
+}

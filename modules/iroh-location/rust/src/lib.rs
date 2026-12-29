@@ -2809,7 +2809,7 @@ impl LocationNode {
 
     /// [`Self::receive_from_replica`] for a caller with nobody to hand the result to (a pull):
     /// what opened waits for the app's next read. Returns how many envelopes opened.
-    async fn receive_and_hold(&self) -> usize {
+    pub(crate) async fn receive_and_hold(&self) -> usize {
         let opened = match self.receive_from_replica().await {
             Ok(opened) => opened,
             Err(error) => {

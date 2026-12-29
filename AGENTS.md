@@ -322,7 +322,9 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     the same renderer and bundle draws them (`scripts/widget-shot.sh`). On Android the
     widget shares the app's process: with a node alive it must ask the node
     (`LocationNode::widget_scene`), because the node holds the session store and a second
-    open is refused; only with none does it call the free `widgetScene`, which pulls before
+    open is refused, and the node receives from its replica before it answers (off screen
+    nothing else opens a live arrival until the next pull, and widgets ran up to half an hour
+    behind); only with none does it call the free `widgetScene`, which pulls before
     it opens the sessions so a starting node is not locked out for a dial.
   - **The wake kit is the fallback until the drain has run on a physical iPhone**, and is
     then deleted. A kit is 12 tickets (reserved `seq` + one ratchet wrap per friend, already
