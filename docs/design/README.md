@@ -17,10 +17,10 @@ No build step — open a file URL in Chrome and drive it with query params:
 file:///Z:/CopilotApp/streetCryptid/docs/design/mock_chrome.html?theme=daybreak&zoom=hood&island=friends
 ```
 
-`mock_chrome.html` is **canonical**: it mirrors the shipped app chrome — no tab bar, a
-settings FAB top-right, street/park name labels gated by zoom, and one island over the map
+`mock_chrome.html` is **canonical**: it mirrors the shipped app chrome — no tab bar, the
+layers and settings FABs top-right, street/park name labels gated by zoom, and one island over the map
 carrying its own ME / FRIENDS segmented bar (the app's only navigation). Only map
-affordances float: layers and locate.
+affordances float: the compass (while the map is turned) and locate.
 
 `mock_social.html` is the earlier tab-era study (kept for the shared-ground bar and the
 full-screen profile view). `mock_real.html` is the same base map **without** friends.

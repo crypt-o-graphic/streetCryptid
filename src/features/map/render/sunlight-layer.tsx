@@ -16,6 +16,10 @@ import { sunDirection, sunlightOpacity } from '../core/sunlight';
 import type { CameraState, Viewport } from '../core/types';
 import { SUNLIGHT_SKSL } from './sunlight-shader';
 
+/**
+ * Drawn inside the map's rotated group, so `p` in the shader is north-up view space. The square is
+ * the viewport's diagonal across, which covers the screen whichever way up the map is.
+ */
 export function SunlightLayer({
   anchor,
   viewport,
@@ -68,8 +72,14 @@ export function SunlightLayer({
   }));
 
   if (!effect || !appActive || !visible) return null;
+  const side = Math.hypot(viewport.width, viewport.height);
   return (
-    <Rect x={0} y={0} width={viewport.width} height={viewport.height}>
+    <Rect
+      x={(viewport.width - side) / 2}
+      y={(viewport.height - side) / 2}
+      width={side}
+      height={side}
+    >
       <Shader source={effect} uniforms={uniforms} />
     </Rect>
   );

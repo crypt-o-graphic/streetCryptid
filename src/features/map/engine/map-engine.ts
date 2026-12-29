@@ -361,7 +361,7 @@ export class MapEngine {
       [0, -h],
     ] as const) {
       const center: WorldPoint = [cx + dx, cy + dy];
-      const nSpec = computeRegionSpec({ center, zoom: camera.zoom }, viewport, {
+      const nSpec = computeRegionSpec({ ...camera, center }, viewport, {
         dataZooms: this.dataZooms,
       });
       for (const t of tilesCovering(nSpec.rect, nSpec.tileZoom)) {

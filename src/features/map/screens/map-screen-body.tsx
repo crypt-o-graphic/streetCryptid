@@ -14,6 +14,7 @@ import {
   View,
   type LayoutChangeEvent,
 } from 'react-native';
+import { useSharedValue, type SharedValue } from 'react-native-reanimated';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 
 import type { CryptidTheme } from '@/constants/cryptid-theme';
@@ -21,6 +22,7 @@ import { resolveSignalColor } from '@/constants/signal-colors';
 import { Spacing } from '@/constants/theme';
 import { useCryptidProfile } from '@/features/account/hooks/use-cryptid-profile';
 import {
+  CompassControl,
   CoverageIsland,
   createLiveReadoutStore,
   useLiveReadout,
@@ -37,14 +39,13 @@ import {
   MapView,
   rgbToHex,
   SettingsControl,
+  useMapLayers,
   useMapTheme,
   type DrawerDetent,
   type IslandTab,
   type MapFriendLocation,
   type MapTrailLocation,
   type FriendPlace,
-  type MapLayerId,
-  type MapLayerToggles,
   type MapRosterFriend,
   type Rgb,
 } from '@/features/map';
@@ -136,17 +137,8 @@ export default function MapScreenBody() {
     });
   }
   const selectedEndpoint = selection.selectedId;
-  const [layers, setLayers] = useState<MapLayerToggles>({
-    exploration: true,
-    highways: true,
-    transit: false,
-    structures: true,
-    peaks: true,
-  });
+  const { layers, ready: layersReady, setLayer } = useMapLayers();
   const explorationEnabled = layers.exploration;
-  const setLayer = useCallback((layer: MapLayerId, enabled: boolean) => {
-    setLayers((current) => ({ ...current, [layer]: enabled }));
-  }, []);
   // The layers panel is a popover over the map, so the screen owns whether it is open: it closes
   // on the next thing the user touches — the canvas, the drawer, Settings, locate — rather than
   // only on a second press of its own button. `useState`'s bail-out makes the already-closed case
@@ -169,6 +161,10 @@ export default function MapScreenBody() {
     requestId: number;
     location: MapFriendLocation['location'];
   } | null>(null);
+  // Written by the map on the UI thread and followed there by the compass: neither re-renders this
+  // screen while the map turns.
+  const mapRotation = useSharedValue(0);
+  const [northRequestId, setNorthRequestId] = useState(0);
   // The camera-centred readouts change mid-gesture, so they live in a store the map writes and the
   // chrome subscribes to field by field (`live-readout.ts`): this screen re-renders mid-gesture only
   // when the measurable band changes, and the live name and percentage re-render only `MeIsland`.
@@ -510,7 +506,9 @@ export default function MapScreenBody() {
     const timer = setTimeout(() => setAnchorWaitOver(true), MAP_ANCHOR_WAIT_MS);
     return () => clearTimeout(timer);
   }, []);
-  const mapReady = sessionFocus !== null || selfCenterSeen || anchorWaitOver;
+  // It waits for the saved layers under the same limit, or it would draw its first region with the
+  // default ones and then all over again.
+  const mapReady = anchorWaitOver || (layersReady && (sessionFocus !== null || selfCenterSeen));
   // Off screen for 20 s, or under memory pressure off screen, the map unmounts and gives its
   // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
   // background process first, and a killed one stops sharing. It remounts on the way back.
@@ -581,6 +579,19 @@ export default function MapScreenBody() {
     closeLayers();
     router.push('/settings');
   };
+  // On a phone the layers button sits beside Settings, clear of the drawer. In a rail or beside a
+  // column the FABs have a place of their own, and it stays with them.
+  const layersOnTop = !rail && !island.column;
+  const layersControl = (opens: 'up' | 'down') => (
+    <MapLayersControl
+      expanded={layersOpen}
+      layers={layers}
+      onChange={setLayer}
+      onExpandedChange={setLayersOpen}
+      opens={opens}
+      theme={theme}
+    />
+  );
   const controls = (
     <View
       pointerEvents="box-none"
@@ -595,14 +606,17 @@ export default function MapScreenBody() {
         rail && { paddingHorizontal: 0, right: (insets.right - FAB_SIZE) / 2 },
       ]}
     >
-      {rail ? <SettingsControl onPress={openSettings} theme={theme} /> : null}
-      <MapLayersControl
-        expanded={layersOpen}
-        layers={layers}
-        onChange={setLayer}
-        onExpandedChange={setLayersOpen}
+      {/* First, so that its coming and going moves none of the others. */}
+      <CompassControl
+        onPress={() => {
+          closeLayers();
+          setNorthRequestId((current) => current + 1);
+        }}
+        rotation={mapRotation}
         theme={theme}
       />
+      {rail ? <SettingsControl onPress={openSettings} theme={theme} /> : null}
+      {layersOnTop ? null : layersControl('up')}
       <LocateMeControl busy={locating} onPress={locateSelf} theme={theme} />
     </View>
   );
@@ -673,6 +687,8 @@ export default function MapScreenBody() {
             initialCenter={initialCenter}
             locateTarget={locateTarget}
             obscuredLeft={island.obscuredLeft}
+            rotation={mapRotation}
+            northRequestId={northRequestId}
             onSelectFriend={selectFriend}
             onSelectSelf={selectSelf}
             onInteraction={onMapInteraction}
@@ -686,21 +702,6 @@ export default function MapScreenBody() {
           />
         )}
       </View>
-      {/* The app's only top chrome: attribution on the left, Settings on the right.
-          `pointerEvents="box-none"` so the empty span between them still pans the map. */}
-      <View
-        pointerEvents="box-none"
-        style={[styles.topLayer, sides, { top: insets.top + Spacing.three }]}
-      >
-        <Text
-          pointerEvents="none"
-          style={[styles.attribution, { color: theme.chrome.steel }]}
-          numberOfLines={1}
-        >
-          © OPENSTREETMAP · COPERNICUS DEM
-        </Text>
-        {rail ? null : <SettingsControl onPress={openSettings} theme={theme} />}
-      </View>
       {/* The one thing on this screen that is not a map affordance. See `SharingMutedBanner`:
           a phone that cannot share in the background looks completely healthy from in here, and
           the person who needs to know is the one holding it. */}
@@ -712,6 +713,25 @@ export default function MapScreenBody() {
           <SharingMutedBanner theme={theme} />
         </View>
       ) : null}
+      {/* The app's only top chrome: attribution on the left, layers and Settings on the right.
+          `pointerEvents="box-none"` so the empty span between them still pans the map. After the banner, so the open layers panel is over it. */}
+      <View
+        pointerEvents="box-none"
+        style={[styles.topLayer, sides, { top: insets.top + Spacing.three }]}
+      >
+        <View pointerEvents="none" style={styles.attributionFrame}>
+          {/* Two lines on a narrow phone rather than cutting a credit short. */}
+          <Text style={[styles.attribution, { color: theme.chrome.steel }]} numberOfLines={2}>
+            © OPENSTREETMAP · COPERNICUS DEM
+          </Text>
+        </View>
+        {rail ? null : (
+          <View pointerEvents="box-none" style={styles.topControls}>
+            {layersOnTop ? layersControl('down') : null}
+            <SettingsControl onPress={openSettings} theme={theme} />
+          </View>
+        )}
+      </View>
       {/* The repeaters announcement opens by itself, once per install, on a map that is in front and
           past startup. The muted banner goes first: this waits for as long as that applies. */}
       <RepeatersIntroSheet
@@ -749,7 +769,7 @@ export default function MapScreenBody() {
           </View>
         </>
       ) : (
-        // Only map affordances float: layers and locate. They ride above the drawer and are
+        // Only map affordances float: the compass and locate. They ride above the drawer and are
         // pushed off-screen as it docks, which is correct — a full sheet is not a map view.
         <View pointerEvents="box-none" style={[styles.islandLayer, island.frame]}>
           {rail ? null : controls}
@@ -793,6 +813,8 @@ function MapSession({
   initialCenter,
   locateTarget,
   obscuredLeft,
+  rotation,
+  northRequestId,
   selfLocation,
   selfFix,
   friends,
@@ -815,6 +837,8 @@ function MapSession({
   initialCenter: MapFriendLocation['location'] | null;
   locateTarget: { requestId: number; location: MapFriendLocation['location'] } | null;
   obscuredLeft: number;
+  rotation: SharedValue<number>;
+  northRequestId: number;
   selfLocation: MapFriendLocation['location'] | null;
   selfFix: LocationFix | null;
   friends: readonly MapFriendLocation[];
@@ -848,6 +872,8 @@ function MapSession({
       initialCenter={sessionCenter}
       locateTarget={locateTarget}
       obscuredLeft={obscuredLeft}
+      rotation={rotation}
+      northRequestId={northRequestId}
       onSelectFriend={onSelectFriend}
       onSelectSelf={onSelectSelf}
       onInteraction={onInteraction}
@@ -946,15 +972,25 @@ const styles = StyleSheet.create({
   topLayer: {
     position: 'absolute',
     flexDirection: 'row',
-    alignItems: 'center',
+    // The top, not the middle: the open layers panel makes the row taller.
+    alignItems: 'flex-start',
     justifyContent: 'space-between',
     gap: Spacing.three,
+  },
+  topControls: {
+    flexDirection: 'row',
+    alignItems: 'flex-start',
+    gap: Spacing.two,
+  },
+  attributionFrame: {
+    flexShrink: 1,
+    justifyContent: 'center',
+    minHeight: FAB_SIZE,
   },
   bannerLayer: {
     position: 'absolute',
   },
   attribution: {
-    flexShrink: 1,
     fontFamily: 'IBMPlexMono_500Medium',
     fontSize: 10,
     letterSpacing: 1.2,

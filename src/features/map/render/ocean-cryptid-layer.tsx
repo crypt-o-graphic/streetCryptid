@@ -23,7 +23,9 @@ import {
   oceanCryptidScale,
   type PlacedCryptid,
 } from '../core/ocean-cryptids';
+import { projectToScreen } from '../core/rotation';
 import type { CameraState, MapPalette, Viewport } from '../core/types';
+import type { MapRotation } from './use-map-rotation';
 import { useIsAppActive } from '@/hooks/use-is-app-active';
 
 interface OceanCryptidLayerProps {
@@ -34,6 +36,7 @@ interface OceanCryptidLayerProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  readonly rotation: MapRotation;
   readonly palette: MapPalette;
   readonly reducedMotion: boolean;
 }
@@ -76,6 +79,7 @@ export function OceanCryptidLayer({
   scale,
   translateX,
   translateY,
+  rotation,
   palette,
   reducedMotion,
 }: OceanCryptidLayerProps) {
@@ -108,6 +112,7 @@ export function OceanCryptidLayer({
             scale={scale}
             translateX={translateX}
             translateY={translateY}
+            rotation={rotation}
             waves={cryptid.waves}
             x={x}
             y={y}
@@ -128,6 +133,7 @@ function DriftingCryptid({
   scale,
   translateX,
   translateY,
+  rotation,
   waves,
   x,
   y,
@@ -141,6 +147,7 @@ function DriftingCryptid({
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  readonly rotation: MapRotation;
   readonly waves: string;
   readonly x: number;
   readonly y: number;
@@ -175,18 +182,29 @@ function DriftingCryptid({
     return { dx: Math.sin(t) * CRYPTID_DRIFT_X, dy: Math.cos(t) * CRYPTID_DRIFT_Y };
   });
 
+  const { angle, centerX, centerY } = rotation;
   const positionStyle = useAnimatedStyle(() => {
     const zoom = anchorZoom + Math.log2(scale.value);
     const size = oceanCryptidScale(zoom);
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      angle.value,
+      centerX,
+      centerY
+    );
     return {
       opacity: oceanCryptidOpacity(zoom),
       transform: [
-        { translateX: x * scale.value + translateX.value - width / 2 + offset.value.dx * size },
-        { translateY: y * scale.value + translateY.value - height / 2 + offset.value.dy * size },
+        { translateX: p.x - width / 2 + offset.value.dx * size },
+        { translateY: p.y - height / 2 + offset.value.dy * size },
         { scale: size },
       ],
     };
-  }, [anchorZoom, x, y, width, height]);
+  }, [anchorZoom, x, y, width, height, centerX, centerY]);
   // The waves ride the same driver but slide the other way, so the creature
   // reads as moving THROUGH water rather than the whole glyph sliding around.
   const waveStyle = useAnimatedStyle(() => ({

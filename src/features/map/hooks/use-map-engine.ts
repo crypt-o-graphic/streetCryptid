@@ -20,6 +20,7 @@ import {
   needsNewRegion,
   shouldPrefetchRegion,
 } from '../core/region';
+import { NORTH_EPSILON_RAD, normalizeRotation } from '../core/rotation';
 import type { CameraState, LatLon, Viewport, WorldPoint, WorldRect } from '../core/types';
 import { latLonToWorld } from '../core/mercator';
 import { MapEngine, type MapRegion } from '../engine/map-engine';
@@ -84,7 +85,7 @@ export interface MapEngineState {
    * camera. Called at gesture/fling end. Absolute, so repeated or reordered
    * commits are idempotent — there is no fold base to race against.
    */
-  readonly commit: (t: ViewTransform) => void;
+  readonly commit: (t: ViewTransform, rotation?: number) => void;
   /**
    * Report a live (mid-gesture/fling) transform for the readouts only: the `readouts` store is
    * re-measured at it; nothing is built, the committed camera does not move, and nothing here
@@ -92,13 +93,13 @@ export interface MapEngineState {
    * gesture's own JS hop — which also moves the labels and starts the prefetch — does not wait on
    * it. A `commit` supersedes a measurement still pending. The caller still throttles the calls.
    */
-  readonly track: (t: ViewTransform) => void;
+  readonly track: (t: ViewTransform, rotation?: number) => void;
   /**
    * Build the region for a live (mid-gesture/fling) transform and swap it in
    * without advancing the committed camera — keeps long pans loading ahead of
    * the finger. No-op while the current region still has headroom.
    */
-  readonly prefetchAt: (t: ViewTransform) => Promise<void>;
+  readonly prefetchAt: (t: ViewTransform, rotation?: number) => Promise<void>;
 }
 
 /**
@@ -386,9 +387,13 @@ export function useMapEngine(
   }, [engine, camera, viewport, friendTargets]);
 
   const commit = useCallback(
-    (t: ViewTransform) => {
+    (t: ViewTransform, rotation = 0) => {
       if (!viewport) return;
-      const next = clampCamera(applyViewTransform(anchor, viewport, t), viewport, constraints);
+      const next = clampCamera(
+        applyViewTransform(anchor, viewport, t, rotation),
+        viewport,
+        constraints
+      );
       // Absolute commits are idempotent — dedupe to skip identical rebuild churn
       // (pan and pinch each finalize the same gesture).
       setTarget((prev) => (cameraAlmostEqual(prev, next, viewport) ? prev : next));
@@ -404,10 +409,10 @@ export function useMapEngine(
   );
 
   const track = useCallback(
-    (t: ViewTransform) => {
+    (t: ViewTransform, rotation = 0) => {
       if (!viewport) return;
       readoutCameraRef.current = clampCamera(
-        applyViewTransform(anchor, viewport, t),
+        applyViewTransform(anchor, viewport, t, rotation),
         viewport,
         constraints
       );
@@ -429,12 +434,16 @@ export function useMapEngine(
   );
 
   const prefetchAt = useCallback(
-    (t: ViewTransform): Promise<void> => {
+    (t: ViewTransform, rotation = 0): Promise<void> => {
       if (!viewport) return Promise.resolve();
       // Live movement supersedes recovery for the old gesture-end camera,
       // including retries scheduled by an old build that is still in flight.
       cancelRetry();
-      const live = clampCamera(applyViewTransform(anchor, viewport, t), viewport, constraints);
+      const live = clampCamera(
+        applyViewTransform(anchor, viewport, t, rotation),
+        viewport,
+        constraints
+      );
       const current = regionRef.current;
       if (current && !shouldPrefetchRegion(current.spec, live, viewport, dataset.dataZooms)) {
         return Promise.resolve();
@@ -546,9 +555,11 @@ function pointInside(point: WorldPoint, bounds: MapDataset['bounds']): boolean {
   );
 }
 
-/** Same view to within half a screen pixel and a hair of zoom. */
+/** Same view to within half a screen pixel, a hair of zoom and a hair of rotation. */
 function cameraAlmostEqual(a: CameraState, b: CameraState, viewport: Viewport): boolean {
   if (Math.abs(a.zoom - b.zoom) > 1e-4) return false;
+  if (Math.abs(normalizeRotation((a.rotation ?? 0) - (b.rotation ?? 0))) > NORTH_EPSILON_RAD)
+    return false;
   const s = scaleFor(Math.max(a.zoom, b.zoom));
   return (
     Math.abs(a.center[0] - b.center[0]) * s < 0.5 && Math.abs(a.center[1] - b.center[1]) * s < 0.5

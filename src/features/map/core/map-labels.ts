@@ -21,9 +21,10 @@
  */
 
 import { scaleFor } from './camera';
+import { unrotateVector } from './rotation';
 import type { RegionSpec } from './region';
 import { CLASS_MIN_ZOOM, HIGHWAY_CLASS } from './road-lod';
-import type { WorldPoint } from './types';
+import type { Viewport, WorldPoint } from './types';
 import type {
   PackedAreas,
   PackedGeometry,
@@ -269,6 +270,11 @@ export function peakElevationText(peak: {
   return '';
 }
 
+/** Whether a chip lies along what it names, and so turns with the map, rather than staying level. */
+export function turnsWithMap(kind: MapLabelKind): boolean {
+  return kind === 'street';
+}
+
 interface Candidate {
   readonly id: string;
   readonly kind: MapLabelKind;
@@ -280,7 +286,10 @@ interface Candidate {
   readonly lengthWorld?: number;
 }
 
-type LabelView = Pick<RegionSpec, 'rect' | 'zoom'>;
+type LabelView = Pick<RegionSpec, 'rect' | 'zoom'> & {
+  /** A turned view: its rotation, and the viewport that `rect` is then only the bounds of. */
+  readonly turned?: { readonly rotation: number; readonly viewport: Viewport };
+};
 
 export interface LabelOptions {
   readonly previous?: readonly MapLabel[];
@@ -333,8 +342,8 @@ export function selectMapLabels(
   options: LabelOptions = {}
 ): MapLabel[] {
   const pxPerWorld = scaleFor(spec.zoom);
-  const width = (spec.rect.maxX - spec.rect.minX) * pxPerWorld;
-  const height = (spec.rect.maxY - spec.rect.minY) * pxPerWorld;
+  const width = spec.turned?.viewport.width ?? (spec.rect.maxX - spec.rect.minX) * pxPerWorld;
+  const height = spec.turned?.viewport.height ?? (spec.rect.maxY - spec.rect.minY) * pxPerWorld;
   const candidates = candidatesFor(geometry, spec, pxPerWorld)
     .filter(
       (c) =>
@@ -822,19 +831,34 @@ function measureRing(
 // ---------------------------------------------------------------------------
 
 /**
- * Axis-aligned bounds of the (possibly rotated) chip, in pixels at the region's
- * build zoom relative to the region origin. Rotating a w×h box grows its AABB to
+ * Screen-aligned bounds of the (possibly rotated) chip, in pixels at the view's
+ * zoom relative to its top-left corner. A street chip turns with the map; every
+ * other kind stays level. Rotating a w×h box grows its AABB to
  * (w·|cos| + h·|sin|) × (w·|sin| + h·|cos|) — cheap, and slightly conservative,
  * which is the right way to err for label spacing.
  */
 function boxFor(candidate: Candidate, spec: LabelView, pxPerWorld: number): PlacedBox {
   const halfW = chipWidthPx(candidate.kind, candidate.text) / 2;
   const halfH = LABEL_HEIGHT_PX / 2;
-  const cos = Math.abs(Math.cos(candidate.angle));
-  const sin = Math.abs(Math.sin(candidate.angle));
+  const rotation = spec.turned?.rotation ?? 0;
+  const angle = turnsWithMap(candidate.kind) ? candidate.angle + rotation : candidate.angle;
+  const cos = Math.abs(Math.cos(angle));
+  const sin = Math.abs(Math.sin(angle));
+  let cx = (candidate.world[0] - spec.rect.minX) * pxPerWorld;
+  let cy = (candidate.world[1] - spec.rect.minY) * pxPerWorld;
+  if (spec.turned) {
+    const { rect, turned } = spec;
+    const d = unrotateVector(
+      (candidate.world[0] - (rect.minX + rect.maxX) / 2) * pxPerWorld,
+      (candidate.world[1] - (rect.minY + rect.maxY) / 2) * pxPerWorld,
+      -rotation
+    );
+    cx = turned.viewport.width / 2 + d.x;
+    cy = turned.viewport.height / 2 + d.y;
+  }
   return {
-    cx: (candidate.world[0] - spec.rect.minX) * pxPerWorld,
-    cy: (candidate.world[1] - spec.rect.minY) * pxPerWorld,
+    cx,
+    cy,
     halfW: halfW * cos + halfH * sin + COLLISION_MARGIN_PX,
     halfH: halfW * sin + halfH * cos + COLLISION_MARGIN_PX,
   };
