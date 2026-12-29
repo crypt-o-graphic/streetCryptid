@@ -81,7 +81,7 @@ import type {
   WorldRect,
 } from '../core/types';
 import { projectHexLattice } from '../core/hex-lattice';
-import { locateCamera } from '../core/locate-camera';
+import { frameCamera, locateCamera } from '../core/locate-camera';
 import { clusterMarkers } from '../core/marker-clusters';
 import { PLACED_OCEAN_CRYPTIDS } from '../core/ocean-cryptids';
 import type { LiveReadoutStore } from '../hooks/live-readout';
@@ -371,7 +371,15 @@ export function MapView({
    * closure every render rebuilds the pan/pinch handlers.
    */
   onInteraction?: () => void;
-  locateTarget?: { readonly requestId: number; readonly location: LatLon } | null;
+  /**
+   * Where to fly. With `frame`, the camera is set to hold all of those places (a group of
+   * friends opened together) instead of centring on `location`.
+   */
+  locateTarget?: {
+    readonly requestId: number;
+    readonly location: LatLon;
+    readonly frame?: readonly LatLon[];
+  } | null;
   /**
    * Screen px on the leading edge that chrome covers (a wide window's island column). Anything the
    * map centres on is centred in the rest, and when this changes the map pans by half the change,
@@ -867,14 +875,21 @@ export function MapView({
         anchor,
         viewport,
         centerBeside(
-          locateCamera(
-            current,
-            latLonToWorld(locateTarget.location),
-            viewport,
-            region?.spec ?? null,
-            zoomFloor,
-            Math.max(zoomCeiling, zoomFloor)
-          ),
+          locateTarget.frame && locateTarget.frame.length > 1
+            ? frameCamera(
+                locateTarget.frame.map(latLonToWorld),
+                viewport,
+                zoomFloor,
+                Math.max(zoomCeiling, zoomFloor)
+              )
+            : locateCamera(
+                current,
+                latLonToWorld(locateTarget.location),
+                viewport,
+                region?.spec ?? null,
+                zoomFloor,
+                Math.max(zoomCeiling, zoomFloor)
+              ),
           framedBesideRef.current
         )
       ),

@@ -8,6 +8,7 @@ import android.content.ComponentCallbacks
 import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
+import android.net.Uri
 import android.os.Bundle
 import android.os.Debug
 import android.os.SystemClock
@@ -202,6 +203,7 @@ internal object WidgetRefresher {
         val friend = friends.optJSONObject(endpoint) ?: return@forEach
         people[endpoint] =
           WidgetPerson(
+            endpoint,
             friend.optString("name"),
             friend.optString("sigil"),
             friend.optString("color"),
@@ -232,6 +234,9 @@ internal object WidgetRefresher {
     }
     return friends.map { it.person() }
   }
+
+  /** Whom a tap on a friends row opens: the ones it has room to draw. */
+  private fun List<WidgetPerson>.shown() = take(3).map { it.endpoint }
 
   private class Instance(
     val kind: WidgetKind,
@@ -382,7 +387,7 @@ internal object WidgetRefresher {
             people.isEmpty() -> p.message(palette, NO_FRIENDS)
             else -> p.friends(palette, people, now)
           }
-          show(app, manager, instance, p)
+          show(app, manager, instance, p, if (notReady) emptyList() else people.shown())
         }
         WidgetKind.FRIENDS_CLEAR -> {
           val p = painter(app, instance)
@@ -392,7 +397,7 @@ internal object WidgetRefresher {
             people.isEmpty() -> p.message(palette, NO_FRIENDS, clear = true)
             else -> p.friends(palette, people, now, clear = true)
           }
-          show(app, manager, instance, p)
+          show(app, manager, instance, p, if (notReady) emptyList() else people.shown())
         }
         WidgetKind.FRIEND_CLEAR -> {
           val p = painter(app, instance)
@@ -404,7 +409,7 @@ internal object WidgetRefresher {
             friend == null -> p.message(palette, NO_POSITION, clear = true)
             else -> p.friends(palette, listOf(friend.person()), now, clear = true, most = 1)
           }
-          show(app, manager, instance, p)
+          show(app, manager, instance, p, listOfNotNull((friend?.endpoint ?: chosen).takeUnless { notReady }))
         }
         WidgetKind.FRIEND_MAP -> {
           val p = painter(app, instance)
@@ -417,7 +422,7 @@ internal object WidgetRefresher {
             map == null -> p.message(palette, NO_POSITION)
             else -> p.friendMap(palette, map, friend, byEndpoint)
           }
-          show(app, manager, instance, p)
+          show(app, manager, instance, p, listOfNotNull((friend?.endpoint ?: chosen).takeUnless { notReady }))
         }
         WidgetKind.FRIENDS_MAP -> {
           if (maps.isEmpty()) {
@@ -433,7 +438,7 @@ internal object WidgetRefresher {
             val turn = ((now / STOP_TURN_MS) % maps.size).toInt()
             val p = painter(app, instance)
             p.stop(palette, maps[turn], byEndpoint)
-            show(app, manager, instance, p)
+            show(app, manager, instance, p, maps[turn].pins.map { it.endpoint })
           }
         }
       }
@@ -461,22 +466,43 @@ internal object WidgetRefresher {
   private fun painter(app: Context, instance: Instance) =
     WidgetPainter(app, instance.widthDp, instance.heightDp, instance.scale)
 
-  private fun openApp(app: Context): PendingIntent? {
-    val intent = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return null
+  /**
+   * A tap opens the app on whoever the widget was showing (`src/app/+native-intent.tsx`): one
+   * friend opens their view, several (a stop on the friends map) are put on screen together,
+   * and nobody (the ground, a message) is the map at home. The link names friends and never a
+   * place: the app knows where they are, and Android writes an activity start's link to the log.
+   */
+  private fun openApp(app: Context, instance: Instance, friends: List<String>): PendingIntent? {
+    val launch = app.packageManager.getLaunchIntentForPackage(app.packageName) ?: return null
+    val link =
+      Uri.Builder().scheme("streetcryptid").authority("widget").apply {
+        if (friends.isNotEmpty()) appendQueryParameter("friends", friends.joinToString(","))
+      }.build()
+    val intent =
+      Intent(Intent.ACTION_VIEW, link)
+        .setComponent(launch.component)
+        .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
+    // One pending intent per widget: two widgets showing different friends keep their own.
     return PendingIntent.getActivity(
       app,
-      0,
+      instance.id,
       intent,
       PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE,
     )
   }
 
-  private fun show(app: Context, manager: AppWidgetManager, instance: Instance, painter: WidgetPainter) {
+  private fun show(
+    app: Context,
+    manager: AppWidgetManager,
+    instance: Instance,
+    painter: WidgetPainter,
+    friends: List<String> = emptyList(),
+  ) {
     val clear = instance.kind.clear
     val views =
       RemoteViews(app.packageName, if (clear) R.layout.sc_widget_clear else R.layout.sc_widget_image)
     views.setImageViewBitmap(R.id.sc_widget_picture, painter.finish())
-    openApp(app)?.let {
+    openApp(app, instance, friends)?.let {
       views.setOnClickPendingIntent(if (clear) R.id.sc_widget_root else android.R.id.background, it)
     }
     manager.updateAppWidget(instance.id, views)

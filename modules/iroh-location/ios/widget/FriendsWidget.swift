@@ -509,6 +509,20 @@ extension View {
   }
 }
 
+/// Where a tap on a widget opens the app (`src/app/+native-intent.tsx`): on whoever the widget
+/// was showing. One friend opens their view, several (a stop on the friends map) are put on
+/// screen together, and nobody (the ground) is the map at home. A link names friends and never
+/// a place: the app knows where they are, and WidgetKit keeps a widget's views on disk.
+enum Open {
+  static func friends(_ ids: [String]) -> URL {
+    var link = URLComponents()
+    link.scheme = "streetcryptid"
+    link.host = "widget"
+    if !ids.isEmpty { link.queryItems = [URLQueryItem(name: "friends", value: ids.joined(separator: ","))] }
+    return link.url ?? URL(string: "streetcryptid://widget")!
+  }
+}
+
 private func distance(_ metres: Double) -> String {
   metres < 950
     ? "\(Int((metres / 10).rounded()) * 10) m away"
@@ -591,6 +605,7 @@ struct GroundView: View {
       }
     }
     .widgetBackground(tone.ground)
+    .widgetURL(Open.friends([]))
   }
 }
 
@@ -665,6 +680,8 @@ struct FriendsView: View {
           HStack(alignment: .top, spacing: 11) {
             ForEach(friends.prefix(3)) { friend in
               let quiet = friend.quiet(at: entry.date)
+              // Each friend opens their own view; the space around them, all three.
+              Link(destination: Open.friends([friend.id])) {
               VStack(alignment: .leading, spacing: 6) {
                 Sigil(art: friend.sigil, size: CGSize(width: 78, height: 54))
                   .frame(maxWidth: .infinity)
@@ -685,6 +702,7 @@ struct FriendsView: View {
                     color: tone.steel)
                 }
               }
+              }
               .frame(maxWidth: .infinity)
             }
             // Three places, whoever fills them: one friend is not stretched across the widget.
@@ -699,6 +717,7 @@ struct FriendsView: View {
       }
     }
     .widgetBackground(tone.panel)
+    .widgetURL(Open.friends(friends.map(\.id)))
   }
 }
 
@@ -790,6 +809,7 @@ struct FriendsMapView: View {
             VStack(spacing: 0) {
               ForEach(map.pins.prefix(Self.list.rows), id: \.id) { pin in
                 if let friend = entry.scene.friend(pin.id) {
+                  Link(destination: Open.friends([friend.id])) {
                   HStack(spacing: 9) {
                     Circle().fill(friend.color).frame(width: 12, height: 12)
                     Display(
@@ -800,6 +820,7 @@ struct FriendsMapView: View {
                       color: tone.steel)
                   }
                   .frame(height: Self.list.row)
+                  }
                 }
               }
             }
@@ -815,6 +836,9 @@ struct FriendsMapView: View {
       }
     }
     .widgetBackground(tone.panel)
+    // The stop on show: one friend opens their view, a group is put on the map together.
+    .widgetURL(
+      Open.friends(maps.isEmpty ? [] : maps[min(entry.stop, maps.count - 1)].pins.map(\.id)))
   }
 }
 
@@ -910,6 +934,7 @@ struct FriendMapView: View {
       }
     }
     .widgetBackground(tone.panel)
+    .widgetURL(Open.friends([friend?.id ?? entry.chosen].compactMap { $0 }))
   }
 }
 
@@ -1056,6 +1081,7 @@ struct FriendTileView: View {
       }
     }
     .widgetBackground(shown?.color ?? entry.scene.tone(false).panel)
+    .widgetURL(Open.friends([shown?.id].compactMap { $0 }))
   }
 }
 

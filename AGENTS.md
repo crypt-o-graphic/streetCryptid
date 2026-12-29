@@ -306,6 +306,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     `WidgetMapPicture.kt`) and runs the bundle from the APK's assets. It must
     never write a friend's position anywhere, monitor a region for anyone, or send a
     coordinate to a geocoder: one position per friend, in the session store, is all there is.
+    A tap opens the app on whoever the widget showed (`streetcryptid://widget?friends=<ids>`,
+    `+native-intent.tsx`: one friend's view, a group framed together, or home); the link
+    names friends and never a place, since WidgetKit saves a widget's views and Android logs
+    an activity's link.
     Place names come out of map tiles, tiles are fetched as whole z10 bundle streams like the
     app's (to disk, stopped before the labels stage, read out a tile at a time), and the
     tile cache drops every bundle the current positions do not need (`keep_only`), or it

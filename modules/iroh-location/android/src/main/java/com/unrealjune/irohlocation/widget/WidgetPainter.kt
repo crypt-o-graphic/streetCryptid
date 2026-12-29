@@ -82,6 +82,7 @@ internal class WidgetPalette(
  * heard from yet: they are still drawn, from the roster, and never replaced by someone else.
  */
 internal class WidgetPerson(
+  val endpoint: String,
   val name: String,
   val sigil: String,
   val color: String,
@@ -89,7 +90,7 @@ internal class WidgetPerson(
   val position: FriendPosition?,
 )
 
-internal fun WidgetFriend.person() = WidgetPerson(name, sigil, color, place, position)
+internal fun WidgetFriend.person() = WidgetPerson(endpoint, name, sigil, color, place, position)
 
 /** What a friend's shape says about them. The app's rules: `social/core/presence.ts`. */
 internal enum class WidgetPresence(val label: String) {
