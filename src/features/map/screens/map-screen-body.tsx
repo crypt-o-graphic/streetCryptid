@@ -143,9 +143,12 @@ export default function MapScreenBody() {
     sessionFocusId: routeFriendId,
   }));
   if (routeFriendId !== selection.requestId) {
+    // A param that goes away selects nothing and closes nothing. It goes away because a pane was
+    // closed, which cleared the selection already, and the route catches up a moment later: a
+    // friend tapped in that moment was deselected again, a tap that pressed and opened nothing.
     setSelection({
       requestId: routeFriendId,
-      selectedId: routeFriendId,
+      selectedId: routeFriendId ?? selection.selectedId,
       sessionFocusId: routeFriendId ?? selection.sessionFocusId,
     });
   }
