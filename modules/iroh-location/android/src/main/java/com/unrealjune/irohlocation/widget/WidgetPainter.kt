@@ -492,16 +492,17 @@ internal class WidgetPainter(
    * Friends side by side, each a status shape with their cryptid in it. [clear] draws no panel:
    * the shapes sit on the wallpaper and the words are white with a halo.
    */
+  /** Draws the friends side by side, in equal columns about the middle, and returns them. */
   fun friends(
     palette: WidgetPalette,
     friends: List<WidgetPerson>,
     nowMs: Long,
     clear: Boolean = false,
     most: Int = 3,
-  ) {
+  ): List<WidgetPerson> {
     if (!clear) background(palette.panel)
     val shown = friends.take(if (widthDp < 220f) min(most, 2) else most)
-    if (shown.isEmpty()) return
+    if (shown.isEmpty()) return shown
     val pad = if (clear) 2f else 10f
     val colW = min((widthDp - 2f * pad) / shown.size, if (shown.size == 1) 220f else 150f)
     val startX = (widthDp - colW * shown.size) / 2f
@@ -542,6 +543,7 @@ internal class WidgetPainter(
         textCentered(placeText, cx, cy + r + 32f, place, colW - 6f)
       }
     }
+    return shown
   }
 
   fun friendMap(palette: WidgetPalette, map: WidgetMap?, friend: WidgetFriend?, friends: Map<String, WidgetFriend>) {

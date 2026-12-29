@@ -13,6 +13,7 @@ import android.os.Bundle
 import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
+import android.view.View
 import android.widget.RemoteViews
 import com.unrealjune.irohlocation.IrohAndroidBootstrap
 import com.unrealjune.irohlocation.KeystoreDeviceSecrets
@@ -235,9 +236,6 @@ internal object WidgetRefresher {
     return friends.map { it.person() }
   }
 
-  /** Whom a tap on a friends row opens: the ones it has room to draw. */
-  private fun List<WidgetPerson>.shown() = take(3).map { it.endpoint }
-
   private class Instance(
     val kind: WidgetKind,
     val id: Int,
@@ -382,22 +380,24 @@ internal object WidgetRefresher {
         WidgetKind.FRIENDS -> {
           val p = painter(app, instance)
           val people = people(app, instance.id, friends, byEndpoint, roster)
+          var drawn = emptyList<WidgetPerson>()
           when {
             notReady -> p.message(palette, OPEN_APP)
             people.isEmpty() -> p.message(palette, NO_FRIENDS)
-            else -> p.friends(palette, people, now)
+            else -> drawn = p.friends(palette, people, now)
           }
-          show(app, manager, instance, p, if (notReady) emptyList() else people.shown())
+          show(app, manager, instance, p, each = drawn.map { it.endpoint })
         }
         WidgetKind.FRIENDS_CLEAR -> {
           val p = painter(app, instance)
           val people = people(app, instance.id, friends, byEndpoint, roster)
+          var drawn = emptyList<WidgetPerson>()
           when {
             notReady -> p.message(palette, OPEN_APP, clear = true)
             people.isEmpty() -> p.message(palette, NO_FRIENDS, clear = true)
-            else -> p.friends(palette, people, now, clear = true)
+            else -> drawn = p.friends(palette, people, now, clear = true)
           }
-          show(app, manager, instance, p, if (notReady) emptyList() else people.shown())
+          show(app, manager, instance, p, each = drawn.map { it.endpoint })
         }
         WidgetKind.FRIEND_CLEAR -> {
           val p = painter(app, instance)
@@ -497,6 +497,7 @@ internal object WidgetRefresher {
     instance: Instance,
     painter: WidgetPainter,
     friends: List<String> = emptyList(),
+    each: List<String> = emptyList(),
   ) {
     val clear = instance.kind.clear
     val views =
@@ -504,6 +505,17 @@ internal object WidgetRefresher {
     views.setImageViewBitmap(R.id.sc_widget_picture, painter.finish())
     openApp(app, instance, friends)?.let {
       views.setOnClickPendingIntent(if (clear) R.id.sc_widget_root else android.R.id.background, it)
+    }
+    // Friends drawn side by side ([each], left to right) are each their own target: a tap on
+    // one opens that friend, where one link naming them all would frame them together, which
+    // for friends in different cities is a map of the world. The painter lays them out in
+    // equal columns about the middle, so equal slices of the widget fall one on each.
+    // Set every time: the launcher applies an update over the views it already has.
+    views.setViewVisibility(R.id.sc_widget_taps, if (each.isEmpty()) View.GONE else View.VISIBLE)
+    TAPS.forEachIndexed { i, tap ->
+      val friend = each.getOrNull(i)
+      views.setViewVisibility(tap, if (friend == null) View.GONE else View.VISIBLE)
+      if (friend != null) openApp(app, instance, listOf(friend))?.let { views.setOnClickPendingIntent(tap, it) }
     }
     manager.updateAppWidget(instance.id, views)
   }
@@ -524,6 +536,7 @@ internal object WidgetRefresher {
     alarms.set(AlarmManager.ELAPSED_REALTIME, SystemClock.elapsedRealtime() + untilNext + 500L, pending)
   }
 
+  private val TAPS = intArrayOf(R.id.sc_widget_tap_0, R.id.sc_widget_tap_1, R.id.sc_widget_tap_2)
   private const val MAX_STOPS = 4
   /** How many friends a friends widget can be pointed at. */
   const val MOST_CHOSEN = 3
