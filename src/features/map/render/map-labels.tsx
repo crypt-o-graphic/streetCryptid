@@ -10,12 +10,15 @@ import {
   LABEL_LETTER_SPACING,
   PEAK_MARKER_PX,
   selectMapLabels,
+  turnsWithMap,
   type LabelOptions,
   type MapLabel,
   type MapLabelKind,
 } from '../core/map-labels';
+import { projectToScreen, uprightAngle } from '../core/rotation';
 import type { CameraState, MapPalette, Viewport } from '../core/types';
 import type { PackedGeometry } from '../tiles/packed-geometry';
+import type { MapRotation } from './use-map-rotation';
 
 /** A placement changes only at the existing throttled camera handoff or a data/layer change. */
 export function useStableMapLabels(
@@ -45,6 +48,7 @@ export function useStableMapLabels(
             {
               rect: visibleWorldRect(camera, viewport),
               zoom: camera.zoom,
+              ...(camera.rotation ? { turned: { rotation: camera.rotation, viewport } } : null),
             },
             { ...options, previous: placed.labels }
           )
@@ -63,6 +67,7 @@ interface MapLabelLayerProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  readonly rotation: MapRotation;
   readonly palette: MapPalette;
   /** Chip backing (the theme's island surface), so chips read over any ground. */
   readonly chipColor: string;
@@ -87,6 +92,7 @@ export function MapLabelLayer({
   scale,
   translateX,
   translateY,
+  rotation,
   palette,
   chipColor,
 }: MapLabelLayerProps) {
@@ -125,6 +131,7 @@ export function MapLabelLayer({
             text={label.text}
             translateX={translateX}
             translateY={translateY}
+            rotation={rotation}
             x={x}
             y={y}
           />
@@ -144,6 +151,7 @@ function MapLabelChip({
   text,
   translateX,
   translateY,
+  rotation,
   x,
   y,
 }: {
@@ -156,6 +164,7 @@ function MapLabelChip({
   readonly text: string;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  readonly rotation: MapRotation;
   readonly x: number;
   readonly y: number;
 }) {
@@ -165,16 +174,30 @@ function MapLabelChip({
   // Translate the box so its CENTER lands on the anchor point, then rotate —
   // React Native rotates about the view's own center, so the chip pivots on the
   // road rather than swinging away from it.
-  const positionStyle = useAnimatedStyle(
-    () => ({
+  // A street's chip turns with its street, flipping rather than reading upside down; the rest name
+  // a point and stay level.
+  const turns = turnsWithMap(kind);
+  const { angle: mapAngle, centerX, centerY } = rotation;
+  const positionStyle = useAnimatedStyle(() => {
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      mapAngle.value,
+      centerX,
+      centerY
+    );
+    const tilt = turns ? uprightAngle(angle + mapAngle.value) : angle;
+    return {
       transform: [
-        { translateX: x * scale.value + translateX.value - width / 2 },
-        { translateY: y * scale.value + translateY.value - LABEL_HEIGHT_PX / 2 },
-        { rotate: `${angle}rad` },
+        { translateX: p.x - width / 2 },
+        { translateY: p.y - LABEL_HEIGHT_PX / 2 },
+        { rotate: `${tilt}rad` },
       ],
-    }),
-    [x, y, width, angle]
-  );
+    };
+  }, [x, y, width, angle, turns, centerX, centerY]);
 
   return (
     <Animated.View

@@ -5,24 +5,9 @@ import { StyleSheet, Text, View } from 'react-native';
 import type { CryptidTheme } from '@/constants/cryptid-theme';
 import { Spacing } from '@/constants/theme';
 
+import type { MapLayerId, MapLayerToggles } from '../core/map-layers';
 import { formatColor, parseColor } from '../theme/derive-chrome';
 import { FAB_RADIUS, IslandPressable, islandStyles, useGlassAvailable } from './glass-surface';
-
-/** The map layers this control switches. */
-export interface MapLayerToggles {
-  /** The explored/unexplored fog treatment. */
-  readonly exploration: boolean;
-  /** Motorways — the widest strokes in the dot field. */
-  readonly highways: boolean;
-  /** Rail / tram / subway / ferry lines drawn over the dot field. */
-  readonly transit: boolean;
-  /** Building footprints and airport surfaces drawn over the dot field. */
-  readonly structures: boolean;
-  /** Named summits and their elevations. */
-  readonly peaks: boolean;
-}
-
-export type MapLayerId = keyof MapLayerToggles;
 
 interface MapLayersControlProps {
   readonly layers: MapLayerToggles;
@@ -34,6 +19,8 @@ interface MapLayersControlProps {
    * land on components this one knows nothing about.
    */
   readonly expanded: boolean;
+  /** Which way the panel opens: away from the screen edge the button sits by. */
+  readonly opens: 'up' | 'down';
   onChange(layer: MapLayerId, enabled: boolean): void;
   onExpandedChange(expanded: boolean): void;
 }
@@ -68,6 +55,7 @@ export function MapLayersControl({
   layers,
   theme,
   expanded,
+  opens,
   onChange,
   onExpandedChange,
 }: MapLayersControlProps) {
@@ -76,27 +64,25 @@ export function MapLayersControl({
   // The FAB reads lit while anything the panel can switch off is still on.
   const anyEnabled = LAYERS.some((layer) => layers[layer.id]);
 
+  const panel = expanded ? (
+    <View style={styles.panel}>
+      {LAYERS.map((layer) => (
+        <LayerToggle
+          checked={layers[layer.id]}
+          key={layer.id}
+          label={layer.title}
+          onChange={(enabled) => onChange(layer.id, enabled)}
+          theme={theme}
+        />
+      ))}
+    </View>
+  ) : null;
+
   return (
     // One container, so that opening the panel is the button growing rather than four panels
     // appearing next to it. Off iOS 26 this is a plain View and the layout is unchanged.
     <GlassContainer pointerEvents="box-none" spacing={GLASS_MERGE_SPACING} style={styles.control}>
-      {/* Panel first so it expands UPWARD out of the button. The control sits at
-          the bottom of the screen, so downward has nowhere to go — it would open
-          off-screen behind the island. */}
-      {expanded ? (
-        <View style={styles.panel}>
-          {LAYERS.map((layer) => (
-            <LayerToggle
-              checked={layers[layer.id]}
-              key={layer.id}
-              label={layer.title}
-              onChange={(enabled) => onChange(layer.id, enabled)}
-              theme={theme}
-            />
-          ))}
-        </View>
-      ) : null}
-
+      {opens === 'up' ? panel : null}
       <IslandPressable
         accessibilityLabel="Map layers"
         accessibilityRole="button"
@@ -116,6 +102,7 @@ export function MapLayersControl({
           tintColor={anyEnabled ? chrome.amber : chrome.steel}
         />
       </IslandPressable>
+      {opens === 'down' ? panel : null}
     </GlassContainer>
   );
 }

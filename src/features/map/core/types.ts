@@ -230,6 +230,8 @@ export interface HouseNumberFeature {
 export interface CameraState {
   readonly center: WorldPoint;
   readonly zoom: number;
+  /** Clockwise turn of the picture about its middle, radians (`rotation.ts`). Absent = north-up. */
+  readonly rotation?: number;
 }
 
 /** An 8-bit single-channel raster (coverage mask) at logical-pixel resolution. */

@@ -1,4 +1,4 @@
-import { scaleFor, TILE_SIZE, visibleWorldRect } from './camera';
+import { scaleFor, TILE_SIZE, viewExtent, visibleWorldRect } from './camera';
 import { resForZoom } from './cell-ladder';
 import { clamp, ramp } from './color';
 import type {
@@ -29,6 +29,8 @@ export interface RegionSpec {
   readonly tileZoom: number;
   /** Fixed H3 exploration resolution, or null when the layer is disabled. */
   readonly cellRes: number | null;
+  /** Rotation of the view it was built around. The pixels are north-up and do not depend on it. */
+  readonly rotation?: number;
 }
 
 export interface RegionOptions {
@@ -62,12 +64,29 @@ export function padFor(zoom: number): number {
   return Math.max(cityTaper, globeGrow);
 }
 
+/** The least pan headroom a rotated region keeps, view fractions per side. */
+const MIN_ROTATED_PAD = 0.2;
+
+/**
+ * Padding for a view whose bounds are `extent`. A phone turned 45° has bounds 2.3× its own area, and
+ * padding those in full would make the region bitmap 2.3× as big too: the map is already what gets
+ * the app killed for memory (`perf/map-release.ts`). So a turned view spends headroom instead: the
+ * region keeps the area it has north-up, down to {@link MIN_ROTATED_PAD}.
+ */
+function rotatedPad(pad: number, viewport: Viewport, extent: Viewport): number {
+  const growth = (extent.width * extent.height) / (viewport.width * viewport.height);
+  if (growth <= 1) return pad;
+  const sameArea = ((1 + 2 * pad) / Math.sqrt(growth) - 1) / 2;
+  return Math.max(Math.min(pad, MIN_ROTATED_PAD), sameArea);
+}
+
 export function computeRegionSpec(
   camera: CameraState,
   viewport: Viewport,
   { pad, maskScale = 0.4, maxDim = 2400, dataZooms }: RegionOptions
 ): RegionSpec {
-  const padValue = pad ?? padFor(camera.zoom);
+  const extent = viewExtent(camera, viewport);
+  const padValue = rotatedPad(pad ?? padFor(camera.zoom), viewport, extent);
   const view = visibleWorldRect(camera, viewport);
   const w = view.maxX - view.minX;
   const h = view.maxY - view.minY;
@@ -80,11 +99,11 @@ export function computeRegionSpec(
   const factor = (1 + 2 * padValue) * maskScale;
   const shrink = Math.min(
     1,
-    Math.max(1, maxDim - 2) / (viewport.width * factor),
-    Math.max(1, maxDim - 2) / (viewport.height * factor)
+    Math.max(1, maxDim - 2) / (extent.width * factor),
+    Math.max(1, maxDim - 2) / (extent.height * factor)
   );
-  let maskWidth = Math.max(1, Math.round(viewport.width * factor * shrink));
-  let maskHeight = Math.max(1, Math.round(viewport.height * factor * shrink));
+  let maskWidth = Math.max(1, Math.round(extent.width * factor * shrink));
+  let maskHeight = Math.max(1, Math.round(extent.height * factor * shrink));
   if (maxDim >= 3) {
     // One global pixel grid: a region replacement must not shift polygon edges
     // through a different set of coverage samples. Reserve two pixels for rounding.
@@ -106,11 +125,12 @@ export function computeRegionSpec(
     maskHeight,
     zoom: camera.zoom,
     nominalSize: {
-      width: viewport.width * (1 + 2 * padValue),
-      height: viewport.height * (1 + 2 * padValue),
+      width: extent.width * (1 + 2 * padValue),
+      height: extent.height * (1 + 2 * padValue),
     },
     tileZoom: dataZoomFor(camera.zoom, dataZooms),
     cellRes: resForZoom(camera.zoom),
+    ...(camera.rotation ? { rotation: camera.rotation } : null),
   };
 }
 
@@ -203,17 +223,18 @@ export function shouldPrefetchRegion(
   const vw = view.maxX - view.minX;
   const vh = view.maxY - view.minY;
   const scale = scaleFor(spec.zoom);
+  const extent = viewExtent(camera, viewport);
   // At range zoom the entire pad is only 0.2 views. A fixed 0.35 threshold
   // marked even a just-built, centred region stale and defeated request joining.
   const rw = spec.rect.maxX - spec.rect.minX;
   const rh = spec.rect.maxY - spec.rect.minY;
   const mx = Math.min(
     PREFETCH_MARGIN * vw,
-    Math.max(0, (rw - viewport.width / scale - (2 * rw) / spec.maskWidth) / 4)
+    Math.max(0, (rw - extent.width / scale - (2 * rw) / spec.maskWidth) / 4)
   );
   const my = Math.min(
     PREFETCH_MARGIN * vh,
-    Math.max(0, (rh - viewport.height / scale - (2 * rh) / spec.maskHeight) / 4)
+    Math.max(0, (rh - extent.height / scale - (2 * rh) / spec.maskHeight) / 4)
   );
   return (
     view.minX - spec.rect.minX < mx ||

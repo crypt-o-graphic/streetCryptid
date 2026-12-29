@@ -1,5 +1,7 @@
 import { Pressable, StyleSheet, Text, View } from 'react-native';
 import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reanimated';
+import { projectToScreen } from '../core/rotation';
+import type { MapRotation } from './use-map-rotation';
 
 export interface FriendClusterPuckItem {
   readonly id: string;
@@ -13,6 +15,8 @@ interface FriendClusterPuckProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  /** Turns where the marker is, never the marker: it stays level. */
+  readonly rotation: MapRotation;
   readonly members: readonly FriendClusterPuckItem[];
   readonly panelColor: string;
   /** Theme ink for the count — the island surface is a translucent rgba(), so
@@ -44,6 +48,7 @@ export function FriendClusterPuck({
   scale,
   translateX,
   translateY,
+  rotation,
   members,
   panelColor,
   inkColor,
@@ -55,15 +60,20 @@ export function FriendClusterPuck({
   const segments = others.slice(0, MAX_RING_SEGMENTS);
   const count = others.length;
 
-  const positionStyle = useAnimatedStyle(
-    () => ({
-      transform: [
-        { translateX: x * scale.value + translateX.value - RADIUS },
-        { translateY: y * scale.value + translateY.value - RADIUS },
-      ],
-    }),
-    [x, y]
-  );
+  const { angle, centerX, centerY } = rotation;
+  const positionStyle = useAnimatedStyle(() => {
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      angle.value,
+      centerX,
+      centerY
+    );
+    return { transform: [{ translateX: p.x - RADIUS }, { translateY: p.y - RADIUS }] };
+  }, [x, y, centerX, centerY]);
 
   return (
     <Animated.View pointerEvents="box-none" style={[styles.anchor, positionStyle]}>

@@ -18,6 +18,8 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 
+const NORTH_UP = { angle: { value: 0 } as SharedValue<number>, centerX: 195, centerY: 390 };
+
 describe('YouLocator', () => {
   let renderer: ReactTestRenderer;
 
@@ -41,6 +43,7 @@ describe('YouLocator', () => {
           selected
           translateX={translateX}
           translateY={translateY}
+          rotation={NORTH_UP}
           x={100}
           y={200}
         />
@@ -67,6 +70,7 @@ describe('YouLocator', () => {
           scale={sharedValue}
           translateX={sharedValue}
           translateY={sharedValue}
+          rotation={NORTH_UP}
           x={0}
           y={0}
         />

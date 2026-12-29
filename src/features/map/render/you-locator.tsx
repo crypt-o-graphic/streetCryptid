@@ -13,6 +13,8 @@ import Animated, {
 
 import type { Rgb } from '../core/types';
 import { useIsAppActive } from '@/hooks/use-is-app-active';
+import { projectToScreen } from '../core/rotation';
+import type { MapRotation } from './use-map-rotation';
 
 interface YouLocatorProps {
   readonly x: number;
@@ -20,6 +22,8 @@ interface YouLocatorProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  /** Turns where the marker is, never the marker: it stays level. */
+  readonly rotation: MapRotation;
   readonly accent: Rgb;
   readonly panelColor: string;
   readonly selected?: boolean;
@@ -33,6 +37,7 @@ export function YouLocator({
   scale,
   translateX,
   translateY,
+  rotation,
   accent,
   panelColor,
   selected = false,
@@ -45,15 +50,20 @@ export function YouLocator({
   const pulse = useSharedValue(0);
   const color = `rgb(${accent[0]}, ${accent[1]}, ${accent[2]})`;
   const rgba = (alpha: number) => `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${alpha})`;
-  const positionStyle = useAnimatedStyle(
-    () => ({
-      transform: [
-        { translateX: x * scale.value + translateX.value - 30 },
-        { translateY: y * scale.value + translateY.value - 30 },
-      ],
-    }),
-    [x, y]
-  );
+  const { angle, centerX, centerY } = rotation;
+  const positionStyle = useAnimatedStyle(() => {
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      angle.value,
+      centerX,
+      centerY
+    );
+    return { transform: [{ translateX: p.x - 30 }, { translateY: p.y - 30 }] };
+  }, [x, y, centerX, centerY]);
   const pulseStyle = useAnimatedStyle(() => ({
     opacity: 0.24 * (1 - pulse.value),
     transform: [{ scale: 1 + pulse.value * 0.35 }],

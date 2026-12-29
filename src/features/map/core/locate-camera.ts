@@ -14,8 +14,9 @@ export function locateCamera(
   maxZoom: number
 ): CameraState {
   const zoom = Math.max(minZoom, Math.min(maxZoom, Math.max(current.zoom, LOCATE_MIN_ZOOM)));
-  const target = { center, zoom };
+  // A locate moves the map; which way up it is stays the user's.
+  const target = { ...current, center, zoom };
   return region && coversView(region, target, viewport)
     ? target
-    : { center, zoom: Math.max(minZoom, Math.min(zoom, COLD_LOCATE_MAX_ZOOM)) };
+    : { ...target, zoom: Math.max(minZoom, Math.min(zoom, COLD_LOCATE_MAX_ZOOM)) };
 }

@@ -56,7 +56,18 @@ import {
   shouldTrackScaleMotion,
   transformDistanceSq,
   translationRange,
+  turnedLimits,
 } from '../core/gesture';
+import {
+  NORTH_EPSILON_RAD,
+  NORTH_SNAP_RAD,
+  normalizeRotation,
+  ROTATE_STRIDE_RAD,
+  rotateAbout,
+  rotationEngages,
+  unrotatePoint,
+  unrotateVector,
+} from '../core/rotation';
 import type { LocationFix } from '@/features/social/core/types';
 
 import type {
@@ -88,6 +99,7 @@ import { regionImageLayout } from './shader-uniforms';
 import { getRevealMaskEffect } from './reveal-mask-shader';
 import { prevRectUniform, REVEAL_TARGET } from './reveal-mask';
 import { useCameraAnimation } from './use-camera-animation';
+import { useMapRotation, useNorthAnimation } from './use-map-rotation';
 import { useRegionBundle, type RegionBundle } from './use-region-bundle';
 import { clipLatticeFor, hexClipInner, hexClipUniforms } from './hex-clip';
 import { HexClippedImage } from './hex-clipped-image';
@@ -172,6 +184,8 @@ const CLUSTER_ZOOM_MIN_FACTOR = 1.5;
 const CLUSTER_ZOOM_MAX_FACTOR = 8;
 /** Locate-me camera animation length. */
 const LOCATE_ME_MS = 360;
+/** Turning back to north, from the compass or on letting go close to it. */
+const NORTH_MS = 280;
 /** Camera easings, built once: worklets capture them rather than rebuilding one per animation. */
 const EASE_OUT_CUBIC = Easing.out(Easing.cubic);
 const EASE_IN_OUT_CUBIC = Easing.inOut(Easing.cubic);
@@ -261,7 +275,7 @@ function WorldLayers({
 
 /** The view a region was built around (its rect minus the pad), in anchor space. */
 function regionViewRect(
-  spec: { readonly rect: WorldRect; readonly zoom: number },
+  spec: { readonly rect: WorldRect; readonly zoom: number; readonly rotation?: number },
   anchor: CameraState,
   viewport: Viewport
 ): ScreenRect {
@@ -269,7 +283,8 @@ function regionViewRect(
     (spec.rect.minX + spec.rect.maxX) / 2,
     (spec.rect.minY + spec.rect.maxY) / 2,
   ];
-  return anchorRect(visibleWorldRect({ center, zoom: spec.zoom }, viewport), anchor, viewport);
+  const camera = { center, zoom: spec.zoom, rotation: spec.rotation };
+  return anchorRect(visibleWorldRect(camera, viewport), anchor, viewport);
 }
 
 /**
@@ -279,7 +294,8 @@ function regionViewRect(
  * static bitmap, drawn in one fixed session-anchor space. The whole visual state
  * is a single anchor-space transform p′ = k·p + t held in Reanimated shared
  * values and mutated ONLY on the UI thread: gestures compose into it exactly
- * (see core/gesture.ts), flings decay it, and double-taps animate it. React
+ * (see core/gesture.ts), flings decay it, and double-taps animate it. A second value turns
+ * that whole north-up picture about the middle of the viewport (see core/rotation.ts). React
  * never writes it back — commits flow one way (UI → JS) purely to decide which
  * data region to build. So a build landing, a prefetch swap, or any re-render
  * physically cannot move the map under the user's finger.
@@ -311,6 +327,8 @@ export function MapView({
   onInteraction = noInteraction,
   locateTarget = null,
   obscuredLeft = 0,
+  rotation: sharedRotation,
+  northRequestId = 0,
 }: {
   /**
    * Where the camera-centred readouts (coverage, place name, `sectorsVisible`) are written, live
@@ -360,6 +378,13 @@ export function MapView({
    * so the point in the middle of what you can see stays there.
    */
   obscuredLeft?: number;
+  /**
+   * The live rotation, radians clockwise, for chrome that follows it (the compass). The map owns
+   * the value and writes it on the UI thread; it is put back to north when the map unmounts.
+   */
+  rotation?: SharedValue<number>;
+  /** Bump to turn the map back to north. */
+  northRequestId?: number;
 }) {
   const [viewport, setViewport] = useState<Viewport | null>(null);
   const reducedMotion = useReducedMotion();
@@ -404,9 +429,9 @@ export function MapView({
   const drawAnchor = useMemo(() => drawAnchorFor(anchor, nextDrawOrigin), [anchor, nextDrawOrigin]);
   const [labelCamera, setLabelCamera] = useState<CameraState | null>(null);
   const commit = useCallback(
-    (t: ViewTransform) => {
-      if (viewport) setLabelCamera(applyViewTransform(anchor, viewport, t));
-      return commitCamera(t);
+    (t: ViewTransform, turned: number) => {
+      if (viewport) setLabelCamera(applyViewTransform(anchor, viewport, t, turned));
+      return commitCamera(t, turned);
     },
     [commitCamera, viewport, anchor]
   );
@@ -417,6 +442,21 @@ export function MapView({
   const k = useSharedValue(1);
   const tx = useSharedValue(0);
   const ty = useSharedValue(0);
+  // Outside (k, tx, ty): it turns the picture those make, about the middle of the viewport.
+  const ownRotation = useSharedValue(0);
+  const rotation = sharedRotation ?? ownRotation;
+  useEffect(
+    () => () => {
+      rotation.value = 0;
+    },
+    [rotation]
+  );
+  const mapRotation = useMapRotation(rotation, viewport);
+  const rotationTransform = useDerivedValue(() => [{ rotate: rotation.value }]);
+  const { animateNorth, stopNorth } = useNorthAnimation(k, tx, ty, rotation);
+  /** This two-finger gesture has turned far enough to be a rotation. */
+  const rotating = useSharedValue(false);
+  const scaleAtTouch = useSharedValue(1);
   const {
     animate: animateCamera,
     stop: stopCameraAnimation,
@@ -436,6 +476,7 @@ export function MapView({
   const quickZooming = useSharedValue(false);
   /** Transform at the last prefetch check, to gate by movement. */
   const lastPrefetch = useSharedValue<ViewTransform>({ k: 1, tx: 0, ty: 0 });
+  const lastPrefetchRotation = useSharedValue(0);
   /** Resets the pan stride origin on the first frame after scale motion ends. */
   const wasScaling = useSharedValue(false);
   /** UI-side backpressure: never enqueue a second JS prefetch behind a blocked build. */
@@ -489,13 +530,15 @@ export function MapView({
     [animateCamera]
   );
 
+  // The bench's flights are north-up.
+  const commitProfileCamera = useCallback((t: ViewTransform) => commit(t, 0), [commit]);
   useMapPerfRunner({
     viewport,
     dataZooms,
     anchor,
     current: curBundle,
     animate: animateProfileCamera,
-    commit,
+    commit: commitProfileCamera,
   });
 
   // Region transition (derive-state pattern): the new bitmap fades in over the
@@ -772,7 +815,7 @@ export function MapView({
     k.value = t.k;
     tx.value = t.tx;
     ty.value = t.ty;
-    commitCamera(t);
+    commitCamera(t, rotation.value);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [viewport, anchor]);
 
@@ -788,17 +831,18 @@ export function MapView({
     if (delta === 0) return;
     framedBesideRef.current = obscuredLeft;
     scheduleOnUI(stopCameraAnimation);
-    const current = applyViewTransform(anchor, viewport, {
-      k: k.value,
-      tx: tx.value,
-      ty: ty.value,
-    });
+    const current = applyViewTransform(
+      anchor,
+      viewport,
+      { k: k.value, tx: tx.value, ty: ty.value },
+      rotation.value
+    );
     const moved = viewTransformFor(anchor, viewport, centerBeside(current, delta));
-    const t = limits ? clampTranslation(moved, limits) : moved;
+    const t = limits ? clampTranslation(moved, turnedLimits(limits, rotation.value)) : moved;
     k.value = t.k;
     tx.value = t.tx;
     ty.value = t.ty;
-    commit(t);
+    commit(t, rotation.value);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [obscuredLeft, viewport, anchor]);
 
@@ -806,11 +850,13 @@ export function MapView({
     if (!viewport || !limits || !locateTarget) return;
     scheduleOnUI(stopMotion);
 
-    const current = applyViewTransform(anchor, viewport, {
-      k: k.value,
-      tx: tx.value,
-      ty: ty.value,
-    });
+    const turned = rotation.value;
+    const current = applyViewTransform(
+      anchor,
+      viewport,
+      { k: k.value, tx: tx.value, ty: ty.value },
+      turned
+    );
     // A floor on the fly-to, never a snap: someone looking at the whole region is taken in to
     // town-wide, and someone already closer than that keeps the zoom they chose. The dataset's
     // own limits still win — `limits` carries them as k, so they come back as zooms here.
@@ -832,20 +878,49 @@ export function MapView({
           framedBesideRef.current
         )
       ),
-      limits
+      turnedLimits(limits, turned)
     );
     const durationMs = reducedMotion ? 0 : LOCATE_ME_MS;
     // Start destination demand now, not after an animation callback crosses the bridge.
-    commitCamera(to);
+    commitCamera(to, turned);
     lastPrefetch.value = to;
     scheduleOnUI(() => {
       'worklet';
-      animateCamera(to, durationMs, EASE_OUT_CUBIC, () => runOnJS(commit)(to), true);
+      animateCamera(
+        to,
+        durationMs,
+        EASE_OUT_CUBIC,
+        () => runOnJS(commit)(to, rotation.value),
+        true
+      );
     });
     // Shared values are stable references; requestId intentionally retriggers
     // when the user taps locate again at the same coordinates.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [locateTarget?.requestId, viewport, anchor, limits, reducedMotion, commit]);
+
+  // Back to north, about the middle of the map you can see: beside a column that is not the middle
+  // of the viewport.
+  useEffect(() => {
+    if (!viewport || !limits || northRequestId === 0) return;
+    const pivotX = (viewport.width + framedBesideRef.current) / 2;
+    const durationMs = reducedMotion ? 0 : NORTH_MS;
+    scheduleOnUI(() => {
+      'worklet';
+      if (rotation.value === 0) return;
+      stopMotion();
+      animateNorth(
+        viewport,
+        pivotX,
+        durationMs,
+        EASE_OUT_CUBIC,
+        (t, angle) => clampTranslation(t, turnedLimits(limits, angle)),
+        () => runOnJS(commit)({ k: k.value, tx: tx.value, ty: ty.value }, 0)
+      );
+    });
+    // Only a new request turns the map.
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [northRequestId]);
 
   /**
    * Zoom in on a cluster until its members separate. Reuses the double-tap path
@@ -892,9 +967,9 @@ export function MapView({
           factor,
           centerX * from.k + from.tx,
           centerY * from.k + from.ty,
-          limits
+          turnedLimits(limits, rotation.value)
         );
-        animateCamera(to, durationMs, EASE_OUT_CUBIC, () => runOnJS(commit)(to));
+        animateCamera(to, durationMs, EASE_OUT_CUBIC, () => runOnJS(commit)(to, rotation.value));
       });
     },
     // Shared values are stable refs; `limits`/`commit` are the real inputs.
@@ -904,21 +979,21 @@ export function MapView({
 
   // A pending download must not stop the displayed camera advancing for labels.
   const requestPrefetch = useCallback(
-    (future: ViewTransform | null, current: ViewTransform) => {
-      if (viewport) setLabelCamera(applyViewTransform(anchor, viewport, current));
+    (future: ViewTransform | null, current: ViewTransform, turned: number) => {
+      if (viewport) setLabelCamera(applyViewTransform(anchor, viewport, current, turned));
       // The island's readouts ride the same throttled hop as the labels.
-      trackCamera(current);
+      trackCamera(current, turned);
       cameraUpdateInFlight.value = false;
       if (!future) return;
-      void prefetchAt(future).finally(() => {
+      void prefetchAt(future, turned).finally(() => {
         prefetchInFlight.value = false;
       });
     },
     [prefetchAt, prefetchInFlight, cameraUpdateInFlight, viewport, anchor, trackCamera]
   );
   const trackReadout = useCallback(
-    (t: ViewTransform) => {
-      trackCamera(t);
+    (t: ViewTransform, turned: number) => {
+      trackCamera(t, turned);
       trackInFlight.value = false;
     },
     [trackCamera, trackInFlight]
@@ -929,23 +1004,29 @@ export function MapView({
   // coalesces to one edge-coverage request plus the final commit; building at
   // every scale stride starved Hermes long after a pinch had visually ended.
   useAnimatedReaction(
-    () => ({ k: k.value, tx: tx.value, ty: ty.value }),
+    () => ({ k: k.value, tx: tx.value, ty: ty.value, rotation: rotation.value }),
     (t, prev) => {
       if (!limits || !prev || locating.value) return;
+      // A turn uncovers ground too, and is never quite free of scale motion.
+      const turnedFar =
+        Math.abs(normalizeRotation(t.rotation - lastPrefetchRotation.value)) >= ROTATE_STRIDE_RAD;
       if (hasScaleMotion(t, prev)) {
         wasScaling.value = true;
         if (!trackInFlight.value && shouldTrackScaleMotion(t, lastTracked.value)) {
           lastTracked.value = t;
           trackInFlight.value = true;
-          runOnJS(trackReadout)(t);
+          runOnJS(trackReadout)(t, t.rotation);
         }
-        if (shouldPrefetchScaleMotion(t, prev, lastPrefetch.value)) {
+        if (turnedFar || shouldPrefetchScaleMotion(t, prev, lastPrefetch.value)) {
           lastPrefetch.value = t;
+          lastPrefetchRotation.value = t.rotation;
           if (!cameraUpdateInFlight.value) {
             cameraUpdateInFlight.value = true;
-            const future = prefetchInFlight.value ? null : clampTranslation(t, limits);
+            const future = prefetchInFlight.value
+              ? null
+              : clampTranslation(t, turnedLimits(limits, t.rotation));
             if (future) prefetchInFlight.value = true;
-            runOnJS(requestPrefetch)(future, t);
+            runOnJS(requestPrefetch)(future, t, t.rotation);
           }
         } else if (t.k > prev.k) {
           // Zoom-in can never expose an outer edge; track it only to reset the
@@ -959,13 +1040,17 @@ export function MapView({
         lastPrefetch.value = t;
         return;
       }
-      if (transformDistanceSq(t, lastPrefetch.value) < PREFETCH_STRIDE_PX * PREFETCH_STRIDE_PX)
+      if (
+        !turnedFar &&
+        transformDistanceSq(t, lastPrefetch.value) < PREFETCH_STRIDE_PX * PREFETCH_STRIDE_PX
+      )
         return;
       lastPrefetch.value = t;
+      lastPrefetchRotation.value = t.rotation;
       if (cameraUpdateInFlight.value) return;
       cameraUpdateInFlight.value = true;
       if (prefetchInFlight.value) {
-        runOnJS(requestPrefetch)(null, t);
+        runOnJS(requestPrefetch)(null, t, t.rotation);
         return;
       }
       prefetchInFlight.value = true;
@@ -977,8 +1062,12 @@ export function MapView({
         dy *= PREFETCH_LEAD_MAX_PX / lead;
       }
       runOnJS(requestPrefetch)(
-        clampTranslation({ k: t.k, tx: t.tx + dx, ty: t.ty + dy }, limits),
-        t
+        clampTranslation(
+          { k: t.k, tx: t.tx + dx, ty: t.ty + dy },
+          turnedLimits(limits, t.rotation)
+        ),
+        t,
+        t.rotation
       );
     },
     [requestPrefetch, trackReadout, limits]
@@ -988,6 +1077,13 @@ export function MapView({
     if (!limits) return Gesture.Tap().enabled(false);
 
     const stopFling = stopMotion;
+    const centerX = limits.viewW / 2;
+    const centerY = limits.viewH / 2;
+    /** A touch in the north-up space the gesture math composes in. */
+    const northUp = (x: number, y: number) => {
+      'worklet';
+      return unrotatePoint(x, y, rotation.value, centerX, centerY);
+    };
 
     // Touch down, before activation: the map has not claimed the gesture yet, so a tap that only
     // dismisses a popover still reaches whatever it was meant for.
@@ -999,18 +1095,19 @@ export function MapView({
 
     const commitNow = () => {
       'worklet';
-      runOnJS(commit)({ k: k.value, tx: tx.value, ty: ty.value });
+      runOnJS(commit)({ k: k.value, tx: tx.value, ty: ty.value }, rotation.value);
     };
 
     const pan = Gesture.Pan()
       .maxPointers(2)
       .onBegin(beginTouch)
       .onChange((e) => {
+        const d = unrotateVector(e.changeX, e.changeY, rotation.value);
         const t = applyPan(
           { k: k.value, tx: tx.value, ty: ty.value },
-          e.changeX,
-          e.changeY,
-          limits
+          d.x,
+          d.y,
+          turnedLimits(limits, rotation.value)
         );
         tx.value = t.tx;
         ty.value = t.ty;
@@ -1021,34 +1118,99 @@ export function MapView({
           commitNow();
           return;
         }
+        const v = unrotateVector(e.velocityX, e.velocityY, rotation.value);
         const kNow = k.value;
-        const [txLo, txHi] = translationRange(kNow, limits.boundsX, limits.boundsW, limits.viewW);
-        const [tyLo, tyHi] = translationRange(kNow, limits.boundsY, limits.boundsH, limits.viewH);
+        const lim = turnedLimits(limits, rotation.value);
+        const [txLo, txHi] = translationRange(
+          kNow,
+          lim.boundsX,
+          lim.boundsW,
+          lim.viewW,
+          lim.insetX
+        );
+        const [tyLo, tyHi] = translationRange(
+          kNow,
+          lim.boundsY,
+          lim.boundsH,
+          lim.viewH,
+          lim.insetY
+        );
         const onDecayEnd = (finished?: boolean) => {
           'worklet';
           decaysLeft.value -= 1;
           if (finished && decaysLeft.value === 0) commitNow();
         };
         decaysLeft.value = 2;
-        tx.value = withDecay({ velocity: e.velocityX, clamp: [txLo, txHi] }, onDecayEnd);
-        ty.value = withDecay({ velocity: e.velocityY, clamp: [tyLo, tyHi] }, onDecayEnd);
+        tx.value = withDecay({ velocity: v.x, clamp: [txLo, txHi] }, onDecayEnd);
+        ty.value = withDecay({ velocity: v.y, clamp: [tyLo, tyHi] }, onDecayEnd);
       });
 
     const pinch = Gesture.Pinch()
       .onBegin(beginTouch)
       .onChange((e) => {
+        const focal = northUp(e.focalX, e.focalY);
         const t = applyPinch(
           { k: k.value, tx: tx.value, ty: ty.value },
           e.scaleChange,
-          e.focalX,
-          e.focalY,
-          limits
+          focal.x,
+          focal.y,
+          turnedLimits(limits, rotation.value)
         );
         k.value = t.k;
         tx.value = t.tx;
         ty.value = t.ty;
       })
       .onEnd(commitNow);
+
+    const rotate = Gesture.Rotation()
+      .onBegin(() => {
+        rotating.value = false;
+        scaleAtTouch.value = k.value;
+      })
+      .onChange((e) => {
+        if (!rotating.value) {
+          // The turn it took to get here is dropped, not caught up on: the map starts from still.
+          if (!rotationEngages(e.rotation, k.value / scaleAtTouch.value)) return;
+          rotating.value = true;
+          stopNorth();
+          return;
+        }
+        const from = rotation.value;
+        const to = normalizeRotation(from + e.rotationChange);
+        const t = clampTranslation(
+          rotateAbout(
+            { k: k.value, tx: tx.value, ty: ty.value },
+            from,
+            to,
+            e.anchorX,
+            e.anchorY,
+            centerX,
+            centerY
+          ),
+          turnedLimits(limits, to)
+        );
+        rotation.value = to;
+        tx.value = t.tx;
+        ty.value = t.ty;
+      })
+      .onEnd(() => {
+        if (!rotating.value) return;
+        rotating.value = false;
+        const off = Math.abs(rotation.value);
+        if (off > NORTH_SNAP_RAD) {
+          commitNow();
+          return;
+        }
+        // Nearly north is meant as north. About the middle, so a finger still panning is left be.
+        animateNorth(
+          { width: limits.viewW, height: limits.viewH },
+          centerX,
+          reducedMotion || off < NORTH_EPSILON_RAD ? 0 : NORTH_MS,
+          EASE_OUT_CUBIC,
+          (t, angle) => clampTranslation(t, turnedLimits(limits, angle)),
+          commitNow
+        );
+      });
 
     const doubleTap = Gesture.Tap()
       .numberOfTaps(2)
@@ -1057,12 +1219,19 @@ export function MapView({
         if (!success) return;
         stopFling();
         const from: ViewTransform = { k: k.value, tx: tx.value, ty: ty.value };
-        const to = applyPinch(from, DOUBLE_TAP_FACTOR, e.x, e.y, limits);
+        const focal = northUp(e.x, e.y);
+        const to = applyPinch(
+          from,
+          DOUBLE_TAP_FACTOR,
+          focal.x,
+          focal.y,
+          turnedLimits(limits, rotation.value)
+        );
         // Linear interpolation of (k, tx, ty) on ONE clock keeps the tapped point exactly fixed
         // for the whole animation (see `useCameraAnimation`). Reduced motion lands at once, as
         // `withTiming`'s system default did.
         animateCamera(to, reducedMotion ? 0 : DOUBLE_TAP_MS, EASE_OUT_CUBIC, () =>
-          runOnJS(commit)(to)
+          runOnJS(commit)(to, rotation.value)
         );
       });
 
@@ -1116,12 +1285,13 @@ export function MapView({
           manager.activate();
         }
         // Down zooms in, up zooms out, about where the second touch landed.
+        const focal = northUp(quickZoomX.value, quickZoomY.value);
         const t = applyPinch(
           quickZoomFrom.value,
           Math.pow(2, dy / QUICK_ZOOM_DOUBLING_PX),
-          quickZoomX.value,
-          quickZoomY.value,
-          limits
+          focal.x,
+          focal.y,
+          turnedLimits(limits, rotation.value)
         );
         k.value = t.k;
         tx.value = t.tx;
@@ -1145,9 +1315,20 @@ export function MapView({
       .onTouchesCancelled((_e, manager) => manager.fail())
       .onEnd(commitNow);
 
-    return Gesture.Race(quickZoom, doubleTap, Gesture.Simultaneous(pan, pinch));
+    return Gesture.Race(quickZoom, doubleTap, Gesture.Simultaneous(pan, pinch, rotate));
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [limits, commit, prefetchAt, onInteraction, stopMotion, animateCamera, reducedMotion]);
+  }, [
+    limits,
+    commit,
+    prefetchAt,
+    onInteraction,
+    stopMotion,
+    animateCamera,
+    animateNorth,
+    stopNorth,
+    rotation,
+    reducedMotion,
+  ]);
 
   // Desktop web: wheel / trackpad zoom at the cursor, like Google Maps. RN Web's
   // <View> doesn't forward an onWheel prop to the DOM node, so bind a non-passive
@@ -1164,23 +1345,30 @@ export function MapView({
       stopMotion();
       const rect = node.getBoundingClientRect();
       const factor = Math.pow(2, -e.deltaY / 480); // one notch (±100) ≈ ±15% scale
+      const focal = unrotatePoint(
+        e.clientX - rect.left,
+        e.clientY - rect.top,
+        rotation.value,
+        limits.viewW / 2,
+        limits.viewH / 2
+      );
       const t = applyPinch(
         { k: k.value, tx: tx.value, ty: ty.value },
         factor,
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        limits
+        focal.x,
+        focal.y,
+        turnedLimits(limits, rotation.value)
       );
       k.value = t.k;
       tx.value = t.tx;
       ty.value = t.ty;
       if (wheelCommitTimer.current) clearTimeout(wheelCommitTimer.current);
-      wheelCommitTimer.current = setTimeout(() => commit(t), 180);
+      wheelCommitTimer.current = setTimeout(() => commit(t, rotation.value), 180);
     };
     node.addEventListener('wheel', onWheel, { passive: false });
     return () => node.removeEventListener('wheel', onWheel);
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [limits, commit, stopMotion]);
+  }, [limits, commit, stopMotion, rotation]);
 
   // Derived (not the raw shared value): Skia's prop binding tracks derived
   // values reliably on every platform, including web.
@@ -1221,103 +1409,108 @@ export function MapView({
           >
             {viewport && (
               <Canvas style={styles.fill}>
-                <WorldLayers
-                  key={`${nextDrawOrigin.x},${nextDrawOrigin.y}`}
-                  origin={nextDrawOrigin}
-                  k={k}
-                  tx={tx}
-                  ty={ty}
+                <Group
+                  origin={{ x: viewport.width / 2, y: viewport.height / 2 }}
+                  transform={rotationTransform}
                 >
-                  {/* Under the region layers, always: the grid only shows where the map has
-                      nothing yet — and the reveal wipe uncovers the real tiles over it rather
-                      than flashing them onto bare background. The bitmaps are opaque, so it is
-                      cut around the one that is currently covering, and draws no pixel that
-                      something else is about to paint over. */}
-                  {loadingRect && loadingLattice && (
-                    <LoadingHexGrid
-                      rect={loadingRect}
-                      covered={revealing || !curImage ? null : curCovered}
-                      lattice={loadingLattice}
-                      loading={Boolean(pending) || revealing}
-                      reducedMotion={reducedMotion}
-                      ink={theme.canvas.streetLabel}
-                    />
-                  )}
-                  {/* Retained coverage layer — stays under the reveal now: the wipe
-                    swaps its pixels in instantly where prev already covered
-                    (uPrevRect), so only the newly-exposed ground hex-loads in. */}
-                  {prevImage && prevRect && prevImageRect && (
-                    <HexClippedImage
-                      image={prevImage}
-                      rect={prevRect}
-                      imageRect={prevImageRect}
-                      lattice={prevClipLattice}
-                    />
-                  )}
-                  {curImage &&
-                    curRect &&
-                    curImageRect &&
-                    (revealing && revealEffect && curCellImage && curRectSk && curImageRectSk ? (
-                      // Hex load-in: paint the finished bitmap through the reveal
-                      // wipe (one cheap GPU pass). Pixels prev already covered swap
-                      // in instantly; only new ground animates. Bounded to curRect;
-                      // hands back to <Image> the instant the wipe completes.
-                      <Rect
-                        x={curRect.x}
-                        y={curRect.y}
-                        width={curRect.width}
-                        height={curRect.height}
-                      >
-                        <Shader source={revealEffect} uniforms={revealUniforms}>
-                          <ImageShader image={curImage} rect={curImageRectSk} fit="fill" />
-                          <ImageShader image={curCellImage} rect={curRectSk} fit="fill" />
-                        </Shader>
-                      </Rect>
-                    ) : (
+                  <WorldLayers
+                    key={`${nextDrawOrigin.x},${nextDrawOrigin.y}`}
+                    origin={nextDrawOrigin}
+                    k={k}
+                    tx={tx}
+                    ty={ty}
+                  >
+                    {/* Under the region layers, always: the grid only shows where the map has
+                        nothing yet — and the reveal wipe uncovers the real tiles over it rather
+                        than flashing them onto bare background. The bitmaps are opaque, so it is
+                        cut around the one that is currently covering, and draws no pixel that
+                        something else is about to paint over. */}
+                    {loadingRect && loadingLattice && (
+                      <LoadingHexGrid
+                        rect={loadingRect}
+                        covered={revealing || !curImage ? null : curCovered}
+                        lattice={loadingLattice}
+                        loading={Boolean(pending) || revealing}
+                        reducedMotion={reducedMotion}
+                        ink={theme.canvas.streetLabel}
+                      />
+                    )}
+                    {/* Retained coverage layer — stays under the reveal now: the wipe
+                      swaps its pixels in instantly where prev already covered
+                      (uPrevRect), so only the newly-exposed ground hex-loads in. */}
+                    {prevImage && prevRect && prevImageRect && (
                       <HexClippedImage
-                        image={curImage}
-                        rect={curRect}
-                        imageRect={curImageRect}
-                        lattice={curClipLattice}
-                        opacity={curOpacityValue}
+                        image={prevImage}
+                        rect={prevRect}
+                        imageRect={prevImageRect}
+                        lattice={prevClipLattice}
                       />
-                    ))}
-                  {selectedTrail ? (
-                    <>
-                      <Path
-                        color={selectedTrail.color}
-                        opacity={0.72}
-                        path={selectedTrail.path}
-                        strokeCap="round"
-                        strokeJoin="round"
-                        strokeWidth={trailStrokeWidth}
-                        style="stroke"
-                      />
-                      {selectedTrail.points.map(({ id, screen }, index) => (
-                        <Circle
-                          color={selectedTrail.color}
-                          cx={screen[0]}
-                          cy={screen[1]}
-                          key={id}
-                          opacity={0.34 + (0.5 * (index + 1)) / selectedTrail.points.length}
-                          r={trailDotRadius}
+                    )}
+                    {curImage &&
+                      curRect &&
+                      curImageRect &&
+                      (revealing && revealEffect && curCellImage && curRectSk && curImageRectSk ? (
+                        // Hex load-in: paint the finished bitmap through the reveal
+                        // wipe (one cheap GPU pass). Pixels prev already covered swap
+                        // in instantly; only new ground animates. Bounded to curRect;
+                        // hands back to <Image> the instant the wipe completes.
+                        <Rect
+                          x={curRect.x}
+                          y={curRect.y}
+                          width={curRect.width}
+                          height={curRect.height}
+                        >
+                          <Shader source={revealEffect} uniforms={revealUniforms}>
+                            <ImageShader image={curImage} rect={curImageRectSk} fit="fill" />
+                            <ImageShader image={curCellImage} rect={curRectSk} fit="fill" />
+                          </Shader>
+                        </Rect>
+                      ) : (
+                        <HexClippedImage
+                          image={curImage}
+                          rect={curRect}
+                          imageRect={curImageRect}
+                          lattice={curClipLattice}
+                          opacity={curOpacityValue}
                         />
                       ))}
-                    </>
-                  ) : null}
-                </WorldLayers>
-                <SunlightLayer
-                  anchor={anchor}
-                  viewport={viewport}
-                  scale={k}
-                  translateX={tx}
-                  translateY={ty}
-                />
+                    {selectedTrail ? (
+                      <>
+                        <Path
+                          color={selectedTrail.color}
+                          opacity={0.72}
+                          path={selectedTrail.path}
+                          strokeCap="round"
+                          strokeJoin="round"
+                          strokeWidth={trailStrokeWidth}
+                          style="stroke"
+                        />
+                        {selectedTrail.points.map(({ id, screen }, index) => (
+                          <Circle
+                            color={selectedTrail.color}
+                            cx={screen[0]}
+                            cy={screen[1]}
+                            key={id}
+                            opacity={0.34 + (0.5 * (index + 1)) / selectedTrail.points.length}
+                            r={trailDotRadius}
+                          />
+                        ))}
+                      </>
+                    ) : null}
+                  </WorldLayers>
+                  <SunlightLayer
+                    anchor={anchor}
+                    viewport={viewport}
+                    scale={k}
+                    translateX={tx}
+                    translateY={ty}
+                  />
+                </Group>
               </Canvas>
             )}
           </View>
 
-          {viewport ? (
+          {viewport && mapRotation ? (
             <OceanCryptidLayer
               anchor={anchor}
               cryptids={PLACED_OCEAN_CRYPTIDS}
@@ -1326,11 +1519,12 @@ export function MapView({
               scale={k}
               translateX={tx}
               translateY={ty}
+              rotation={mapRotation}
               viewport={viewport}
             />
           ) : null}
 
-          {viewport && region ? (
+          {viewport && region && mapRotation ? (
             <MapLabelLayer
               anchor={anchor}
               chipColor={theme.chrome.island}
@@ -1339,11 +1533,12 @@ export function MapView({
               scale={k}
               translateX={tx}
               translateY={ty}
+              rotation={mapRotation}
               viewport={viewport}
             />
           ) : null}
 
-          {viewport
+          {mapRotation
             ? locatorClusters.map((cluster) => {
                 if (cluster.length === 1) {
                   const locator = cluster[0];
@@ -1358,6 +1553,7 @@ export function MapView({
                         selected={selfSelected}
                         translateX={tx}
                         translateY={ty}
+                        rotation={mapRotation}
                         x={locator.anchor[0]}
                         y={locator.anchor[1]}
                       />
@@ -1377,6 +1573,7 @@ export function MapView({
                       stale={locator.stale}
                       translateX={tx}
                       translateY={ty}
+                      rotation={mapRotation}
                       x={locator.anchor[0]}
                       y={locator.anchor[1]}
                     />
@@ -1408,6 +1605,7 @@ export function MapView({
                       scale={k}
                       translateX={tx}
                       translateY={ty}
+                      rotation={mapRotation}
                       x={anchorSum[0] / cluster.length}
                       y={anchorSum[1] / cluster.length}
                     />
@@ -1438,6 +1636,7 @@ export function MapView({
                     scale={k}
                     translateX={tx}
                     translateY={ty}
+                    rotation={mapRotation}
                     x={anchorSum[0] / cluster.length}
                     y={anchorSum[1] / cluster.length}
                   />

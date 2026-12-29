@@ -1,5 +1,5 @@
 import type { CameraConstraints, ViewTransform } from './camera';
-import { scaleFor, worldToScreen } from './camera';
+import { scaleFor, worldToScreen, viewExtent } from './camera';
 import type { CameraState, Viewport } from './types';
 
 /**
@@ -66,6 +66,12 @@ export interface ViewLimits {
   readonly boundsH: number;
   readonly viewW: number;
   readonly viewH: number;
+  /**
+   * How far inside the viewport's edges a turned view's north-up extent starts; negative where it
+   * reaches past them. Absent while the map is north-up. See {@link turnedLimits}.
+   */
+  readonly insetX?: number;
+  readonly insetY?: number;
 }
 
 /** Precompute {@link ViewLimits} (JS side, once per anchor/viewport/dataset). */
@@ -90,6 +96,21 @@ export function makeViewLimits(
 }
 
 /**
+ * The limits for a map turned `rotation`: its corners sweep outside the north-up viewport, so
+ * keeping only that inside the bounds would show the blank past the edge of the world.
+ */
+export function turnedLimits(limits: ViewLimits, rotation: number): ViewLimits {
+  'worklet';
+  if (rotation === 0) return limits;
+  const extent = viewExtent({ rotation }, { width: limits.viewW, height: limits.viewH });
+  return {
+    ...limits,
+    insetX: (limits.viewW - extent.width) / 2,
+    insetY: (limits.viewH - extent.height) / 2,
+  };
+}
+
+/**
  * Allowed translation range on one axis at composed scale `k`: the viewport
  * must stay inside the (scaled) bounds. When the bounds are narrower than the
  * viewport, both ends collapse to the centering translation.
@@ -98,11 +119,12 @@ export function translationRange(
   k: number,
   boundsMin: number,
   boundsSize: number,
-  viewSize: number
+  viewSize: number,
+  inset = 0
 ): readonly [number, number] {
   'worklet';
-  const lo = viewSize - k * (boundsMin + boundsSize);
-  const hi = -k * boundsMin;
+  const lo = viewSize - inset - k * (boundsMin + boundsSize);
+  const hi = inset - k * boundsMin;
   if (lo > hi) {
     const center = (lo + hi) / 2;
     return [center, center];
@@ -113,8 +135,20 @@ export function translationRange(
 /** Clamp a transform's translation so the view stays inside the bounds. */
 export function clampTranslation(t: ViewTransform, limits: ViewLimits): ViewTransform {
   'worklet';
-  const [txLo, txHi] = translationRange(t.k, limits.boundsX, limits.boundsW, limits.viewW);
-  const [tyLo, tyHi] = translationRange(t.k, limits.boundsY, limits.boundsH, limits.viewH);
+  const [txLo, txHi] = translationRange(
+    t.k,
+    limits.boundsX,
+    limits.boundsW,
+    limits.viewW,
+    limits.insetX
+  );
+  const [tyLo, tyHi] = translationRange(
+    t.k,
+    limits.boundsY,
+    limits.boundsH,
+    limits.viewH,
+    limits.insetY
+  );
   const tx = t.tx < txLo ? txLo : t.tx > txHi ? txHi : t.tx;
   const ty = t.ty < tyLo ? tyLo : t.ty > tyHi ? tyHi : t.ty;
   return tx === t.tx && ty === t.ty ? t : { k: t.k, tx, ty };

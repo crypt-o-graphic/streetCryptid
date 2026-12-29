@@ -18,6 +18,8 @@ const zero = { value: 0 } as SharedValue<number>;
 
 const member = (id: string, color = '#45d6bd') => ({ id, color });
 
+const NORTH_UP = { angle: { value: 0 } as SharedValue<number>, centerX: 195, centerY: 390 };
+
 function renderPuck(
   members: readonly { id: string; color: string; self?: boolean }[],
   onPress = jest.fn()
@@ -33,6 +35,7 @@ function renderPuck(
         scale={shared}
         translateX={zero}
         translateY={zero}
+        rotation={NORTH_UP}
         x={120}
         y={240}
       />

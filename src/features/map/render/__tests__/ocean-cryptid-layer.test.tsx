@@ -26,6 +26,8 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 
+const NORTH_UP = { angle: { value: 0 } as SharedValue<number>, centerX: 195, centerY: 390 };
+
 describe('OceanCryptidLayer', () => {
   const cryptid = PLACED_OCEAN_CRYPTIDS[0];
   const anchor = { center: cryptid.world, zoom: 15 };
@@ -48,6 +50,7 @@ describe('OceanCryptidLayer', () => {
           scale={shared(k)}
           translateX={shared((viewport.width / 2) * (1 - k))}
           translateY={shared((viewport.height / 2) * (1 - k))}
+          rotation={NORTH_UP}
           viewport={viewport}
         />
       );
