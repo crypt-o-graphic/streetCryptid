@@ -96,7 +96,8 @@ export function widgetCellField(request: WidgetMapRequest, spec: RegionSpec): Re
   const byId = new Map(cells.list.map((cell) => [cell.id, cell]));
   const known = (id: CellIndex): WidgetMapCell => {
     const cell = byId.get(id);
-    if (!cell) throw new Error(`widget map: hex ${id} was not listed`);
+    // The message reaches the device log, and a hex is a place: it does not name the hex.
+    if (!cell) throw new Error('widget map: a hex was not listed');
     return cell;
   };
   const unsupported = (): never => {

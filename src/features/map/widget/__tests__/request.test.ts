@@ -1,3 +1,6 @@
+import { readdirSync, readFileSync } from 'node:fs';
+import { join } from 'node:path';
+
 import { visibleWorldRect } from '../../core/camera';
 import { cellHash } from '../../core/cell-field';
 import { latLonToWorld } from '../../core/mercator';
@@ -122,5 +125,15 @@ describe('a widget map request', () => {
     expect(field.cells[0].jitter).toBe(cellHash('a'));
     // Without the fog there is no field to draw.
     expect(widgetCellField(request(), widgetRegionSpec(request())).cells).toEqual([]);
+  });
+
+  it('puts no value into an error, because a widget logs its errors', () => {
+    // A failed draw's message goes to the device log. A hex, a tile or a centre in it
+    // would say where somebody is, so the messages here are fixed text.
+    const dir = join(__dirname, '..');
+    for (const file of readdirSync(dir).filter((name) => name.endsWith('.ts'))) {
+      const source = readFileSync(join(dir, file), 'utf8');
+      expect([file, source.match(/new Error\(\s*`[^`]*\$\{/g)]).toEqual([file, null]);
+    }
   });
 });
