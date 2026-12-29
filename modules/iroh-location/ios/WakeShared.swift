@@ -341,7 +341,7 @@ enum WidgetRoster {
   }
 
   /// Replace the file with `json`: `{tileUrl, friends: {endpoint id: {name, sigil, color}},
-  /// explored, week}`. Returns whether it was written. Refused when it has no `friends`.
+  /// explored, week, theme}`. Returns whether it was written. Refused when it has no `friends`.
   static func save(json: String) -> Bool {
     guard let file, let data = json.data(using: .utf8),
       (try? JSONDecoder().decode(Contents.self, from: data)) != nil

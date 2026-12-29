@@ -6,9 +6,10 @@ import WidgetKit
 ///
 /// Every widget here is one call into the Rust core (`widgetScene`, `widget_scene.rs`): pull
 /// friends' newest envelopes, open them against the sessions in the App Group with the app's
-/// own receive, name where each friend is, and draw the maps. This file lays those pictures
-/// out and draws text and markers over them. The Android widgets make the same call and get
-/// the same pictures.
+/// own receive, name where each friend is, and say what each map shows. The maps are then
+/// drawn by the app's own map code (`WidgetMapBridge`, `cpp/widget-map`,
+/// `src/features/map/widget`), in the colours the app is set to. This file lays those
+/// pictures out and draws text and markers over them.
 ///
 /// The widgets need iOS 17 (the target says so; the app itself still runs on 16.4, where
 /// they are simply not offered).
@@ -35,7 +36,8 @@ struct Friend: Identifiable {
 }
 
 struct MapPicture {
-  let image: UIImage
+  /// Nil for a map asked for without a picture.
+  let image: UIImage?
   /// In points.
   let size: CGSize
   let place: String?
@@ -49,10 +51,38 @@ struct Scene {
   var ownPlace: String?
   var maps: [MapPicture] = []
   var week: [Int] = []
+  /// The app's chrome colours for the scheme it is set to, by token name; empty until the
+  /// app has written them.
+  var chrome: (light: [String: String], dark: [String: String]) = ([:], [:])
   /// Shown in place of content: the app has not run yet, or there is nobody to show.
   var note: String?
 
   func friend(_ id: String) -> Friend? { friends.first { $0.id == id } }
+
+  /// A widget's own colours: the app's chrome for its scheme, and the default scheme's
+  /// before the app has said.
+  func tone(_ dark: Bool) -> Tone {
+    let tokens = dark ? chrome.dark : chrome.light
+    let color = { (token: String, fallback: Color) in tokens[token].map(Color.init(hex:)) ?? fallback }
+    return Tone(
+      ink: color("ink", dark ? Palette.darkInk : Palette.ink),
+      steel: color("steel", dark ? Palette.darkSteel : Palette.steel),
+      panel: color("panel", dark ? Palette.darkPanel : Palette.panel),
+      ground: color("bg", dark ? Palette.darkGround : Palette.ground),
+      seg: color("seg", dark ? Palette.darkSeg : Palette.seg),
+      line: dark ? color("ink", Palette.darkInk) : Palette.navy)
+  }
+}
+
+struct Tone {
+  let ink: Color
+  let steel: Color
+  let panel: Color
+  let ground: Color
+  /// A coverage segment or a day's bar with nothing in it.
+  let seg: Color
+  /// The dashed edge of a parked friend's card.
+  let line: Color
 }
 
 struct Entry: TimelineEntry {
@@ -78,16 +108,20 @@ enum Palette {
   static let darkSteel = Color(hex: "#8AA6B2")
   static let darkPanel = Color(hex: "#0B1826")
   static let darkGround = Color(hex: "#09121E")
+  static let darkSeg = Color(hex: "#1F3A4F")
 }
 
 extension Color {
   init(hex: String) {
+    // `#rrggbb`, or `#rrggbbaa` as the app writes its chrome.
+    let digits = hex.trimmingCharacters(in: CharacterSet(charactersIn: "#"))
     var value: UInt64 = 0
-    Scanner(string: hex.trimmingCharacters(in: CharacterSet(charactersIn: "#")))
-      .scanHexInt64(&value)
+    Scanner(string: digits).scanHexInt64(&value)
+    let alpha = digits.count == 8 ? Double(value & 0xff) / 255 : 1
+    if digits.count == 8 { value >>= 8 }
     self.init(
       red: Double((value >> 16) & 0xff) / 255, green: Double((value >> 8) & 0xff) / 255,
-      blue: Double(value & 0xff) / 255)
+      blue: Double(value & 0xff) / 255, opacity: alpha)
   }
 }
 
@@ -119,15 +153,45 @@ enum Loader {
       NSLog("[sc-widget] not_ready keychain=\(status) state=\(WakeShared.movedStateRoot != nil)")
       return Scene(note: "Open streetCryptid")
     }
-    let scene = await widgetScene(
+    var scene = await widgetScene(
       stateRoot: root.path, identitySeed: seed, dataPath: data.path, cacheDir: cache.path,
       pull: pull, budgetMs: pullBudgetMs, asks: asks)
     let read = scene.read
+    guard read.outcome != "not_ready" else {
+      NSLog("[sc-widget] not_ready friends=\(scene.friends.count)")
+      return Scene(note: "Open streetCryptid")
+    }
+    // The maps leave the scene here, so that each one's tiles go as soon as it is drawn.
+    var maps = scene.maps
+    scene.maps = []
+    let (count, afterCore) = (maps.count, SCWidgetMapRenderer.footprint())
+    let corePeak = SCWidgetMapRenderer.footprintPeak()
+    let megabytes = { (bytes: UInt64) in String(format: "%.1f", Double(bytes) / 1_048_576) }
+    var pictures: [MapPicture] = []
+    var (drawMs, engineMs, tileBytes, drawn) = (0.0, 0.0, 0, 0)
+    while !maps.isEmpty {
+      let map = maps.removeFirst()
+      tileBytes += map.tiles.reduce(0) { $0 + $1.count }
+      // One map at a time, each in a pool of its own: nothing of one is still held while the
+      // next is drawn except its finished picture.
+      autoreleasepool {
+        guard let picture = picture(map) else { return }
+        pictures.append(picture.shown)
+        drawMs += picture.drawMs
+        engineMs += picture.engineMs
+        drawn += picture.drawMs > 0 ? 1 : 0
+      }
+    }
+    // The engine is a JavaScript heap of several megabytes that a widget has no use for
+    // between passes, and starting another costs a few milliseconds.
+    SCWidgetMapRenderer.endEngine()
     NSLog(
       "[sc-widget] \(read.outcome) friends=\(scene.friends.count) opened=\(read.opened) "
-        + "answered=\(read.answered)/\(read.namespaces) maps=\(scene.maps.count) "
-        + "streets=\(scene.maps.filter(\.streets).count) ms=\(read.totalMs)+\(scene.totalMs)")
-    guard read.outcome != "not_ready" else { return Scene(note: "Open streetCryptid") }
+        + "answered=\(read.answered)/\(read.namespaces) maps=\(count) drawn=\(drawn) "
+        + "tile_kb=\(tileBytes / 1024) ms=\(read.totalMs)+\(scene.totalMs)"
+        + "+\(Int(engineMs))+\(Int(drawMs)) "
+        + "core_mb=\(megabytes(afterCore)) core_peak_mb=\(megabytes(corePeak)) end_mb=\(megabytes(SCWidgetMapRenderer.footprint())) "
+        + "peak_mb=\(megabytes(SCWidgetMapRenderer.footprintPeak())) pid=\(getpid())")
     return Scene(
       friends: scene.friends.map { friend in
         Friend(
@@ -141,31 +205,49 @@ enum Loader {
           distanceM: friend.distanceM)
       },
       ownPlace: scene.ownPlace,
-      maps: scene.maps.compactMap(picture),
+      maps: pictures,
       week: scene.week.map(Int.init),
+      chrome: (scene.chrome.light, scene.chrome.dark),
       note: nil)
   }
 
-  private static func picture(_ map: WidgetMap) -> MapPicture? {
-    let (width, height) = (Int(map.width), Int(map.height))
-    guard map.rgba.count == width * height * 4,
-      let provider = CGDataProvider(data: map.rgba as CFData),
-      let image = CGImage(
-        width: width, height: height, bitsPerComponent: 8, bitsPerPixel: 32,
-        bytesPerRow: width * 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    else { return nil }
+  /// The compiled map code (`scripts/build-widget-map.sh`, a build phase of this target).
+  private static let bytecode = Bundle.main.path(forResource: "widget-map", ofType: "hbc")
+
+  /// One map, drawn. A map asked for without a picture (a Lock Screen gauge) has none, and
+  /// one that cannot be drawn is left out: the widget then says it is waiting.
+  private static func picture(_ map: WidgetMap) -> (shown: MapPicture, drawMs: Double, engineMs: Double)? {
     let point = { (x: Float, y: Float) in
       CGPoint(x: CGFloat(x) / mapScale, y: CGFloat(y) / mapScale)
     }
-    return MapPicture(
-      image: UIImage(cgImage: image, scale: mapScale, orientation: .up),
-      size: CGSize(width: CGFloat(width) / mapScale, height: CGFloat(height) / mapScale),
-      place: map.place,
-      pins: map.pins.map { (id: $0.endpoint, at: point($0.x, $0.y)) },
-      you: map.you.flatMap { $0.count == 2 ? point($0[0], $0[1]) : nil },
-      exploredPct: Int(map.exploredPct))
+    let shown = { (image: UIImage?, size: CGSize) in
+      MapPicture(
+        image: image, size: size, place: map.place,
+        pins: map.pins.map { (id: $0.endpoint, at: point($0.x, $0.y)) },
+        you: map.you.flatMap { $0.count == 2 ? point($0[0], $0[1]) : nil },
+        exploredPct: Int(map.exploredPct))
+    }
+    guard map.width > 0, map.height > 0 else { return (shown(nil, .zero), 0, 0) }
+    guard let bytecode,
+      let drawn = SCWidgetMapRenderer.draw(map.request, tiles: map.tiles, bytecode: bytecode),
+      drawn.rgba.count == drawn.width * drawn.height * 4,
+      let provider = CGDataProvider(data: drawn.rgba as CFData),
+      let image = CGImage(
+        width: drawn.width, height: drawn.height, bitsPerComponent: 8, bitsPerPixel: 32,
+        bytesPerRow: drawn.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
+        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
+    else {
+      NSLog("[sc-widget] map not_drawn \(map.width)x\(map.height) bundle=\(bytecode != nil)")
+      return nil
+    }
+    return (
+      shown(
+        UIImage(cgImage: image, scale: mapScale, orientation: .up),
+        // The size asked for, which the picture is unless the renderer had less to give.
+        CGSize(width: CGFloat(map.width) / mapScale, height: CGFloat(map.height) / mapScale)),
+      drawn.drawMs, drawn.engineMs
+    )
   }
 }
 
@@ -292,7 +374,9 @@ struct MapView: View {
 
   var body: some View {
     ZStack(alignment: .topLeading) {
-      Image(uiImage: map.image).resizable().frame(width: map.size.width, height: map.size.height)
+      if let image = map.image {
+        Image(uiImage: image).resizable().frame(width: map.size.width, height: map.size.height)
+      }
       if let you = map.you {
         Ring(color: Palette.fern).position(you)
       }
@@ -338,10 +422,10 @@ struct MapView: View {
 
 struct Note: View {
   let text: String
-  var dark = false
+  let tone: Tone
 
   var body: some View {
-    Mono(text: text, size: 12, color: dark ? Palette.darkSteel : Palette.steel)
+    Mono(text: text, size: 12, color: tone.steel)
       .frame(maxWidth: .infinity, maxHeight: .infinity)
   }
 }
@@ -373,14 +457,14 @@ struct GroundView: View {
     case .systemMedium:
       return [Loader.ask("ground", CGSize(width: size.height, height: size.height), dark: dark)]
     default:
-      // The Lock Screen draws no map; the smallest picture still counts the hexes.
-      return [Loader.ask("ground", CGSize(width: 158, height: 106), dark: true)]
+      // The Lock Screen draws no map: asked for no picture, the core still counts the hexes.
+      return [Loader.ask("ground", .zero, dark: true)]
     }
   }
 
   var body: some View {
-    let dark = scheme == .dark
-    let ink = dark ? Palette.darkInk : Palette.ink
+    let tone = entry.scene.tone(scheme == .dark)
+    let ink = tone.ink
     let map = entry.scene.maps.first
     Group {
       switch family {
@@ -400,9 +484,9 @@ struct GroundView: View {
             MapView(map: map, scene: entry.scene, names: true, cards: false, now: entry.date)
             VStack(alignment: .leading, spacing: 0) {
               Display(text: entry.scene.ownPlace ?? "Here", size: 18, color: ink)
-              Mono(text: "\(map.exploredPct)% explored", color: dark ? Palette.darkSteel : Palette.steel)
+              Mono(text: "\(map.exploredPct)% explored", color: tone.steel)
               Spacer(minLength: 6)
-              WeekBars(week: entry.scene.week, dark: dark)
+              WeekBars(week: entry.scene.week, tone: tone)
               Spacer(minLength: 6)
               Display(
                 text: "\(entry.scene.week.reduce(0, +)) new this week", size: 16, color: ink)
@@ -411,7 +495,7 @@ struct GroundView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
           }
         } else {
-          Note(text: entry.scene.note ?? "Waiting for location", dark: dark)
+          Note(text: entry.scene.note ?? "Waiting for location", tone: tone)
         }
       default:
         if let map {
@@ -423,18 +507,18 @@ struct GroundView: View {
                 Spacer(minLength: 4)
                 Display(text: "\(map.exploredPct)%", size: 18, color: ink).fixedSize()
               }
-              Segments(percent: map.exploredPct, off: dark ? Color(hex: "#1F3A4F") : Palette.seg)
+              Segments(percent: map.exploredPct, off: tone.seg)
             }
             .padding(.horizontal, 14)
             .frame(maxHeight: .infinity)
-            .background(dark ? Palette.darkPanel : Palette.panel)
+            .background(tone.panel)
           }
         } else {
-          Note(text: entry.scene.note ?? "Waiting for location", dark: dark)
+          Note(text: entry.scene.note ?? "Waiting for location", tone: tone)
         }
       }
     }
-    .widgetBackground(dark ? Palette.darkGround : Palette.ground)
+    .widgetBackground(tone.ground)
   }
 }
 
@@ -455,7 +539,7 @@ struct Segments: View {
 
 struct WeekBars: View {
   let week: [Int]
-  let dark: Bool
+  let tone: Tone
 
   var body: some View {
     let days = Array("MTWTFSS")
@@ -465,9 +549,9 @@ struct WeekBars: View {
         let count = day < week.count ? week[day] : 0
         VStack(spacing: 2) {
           RoundedRectangle(cornerRadius: 1.5)
-            .fill(count > 0 ? Palette.fern : (dark ? Color(hex: "#1F3A4F") : Palette.seg))
+            .fill(count > 0 ? Palette.fern : (tone.seg))
             .frame(width: 11, height: max(3, 44 * CGFloat(count) / CGFloat(most)))
-          Mono(text: String(days[day]), size: 10, color: dark ? Palette.darkSteel : Palette.steel)
+          Mono(text: String(days[day]), size: 10, color: tone.steel)
         }
       }
     }
@@ -500,7 +584,7 @@ struct FriendsView: View {
   let entry: Entry
 
   var body: some View {
-    let dark = scheme == .dark
+    let tone = entry.scene.tone(scheme == .dark)
     let friends = Chosen.row(entry.picked, among: entry.scene.friends, roster: WidgetRoster.load())
     Group {
       // A widget that cannot read yet says so, whoever it was set to show.
@@ -519,14 +603,14 @@ struct FriendsView: View {
                   )
                   .overlay(
                     RoundedRectangle(cornerRadius: 14).stroke(
-                      dark ? Palette.darkInk : Palette.navy,
+                      tone.line,
                       style: StrokeStyle(lineWidth: 2, dash: [5, 4])
                     ).opacity(friend.parked ? 1 : 0))
                 VStack(alignment: .leading, spacing: 1) {
-                  Display(text: friend.name, size: 16, color: dark ? Palette.darkInk : Palette.ink)
+                  Display(text: friend.name, size: 16, color: tone.ink)
                   Mono(
                     text: friend.place ?? "Somewhere",
-                    color: dark ? Palette.darkSteel : Palette.steel)
+                    color: tone.steel)
                 }
               }
               .frame(maxWidth: .infinity)
@@ -539,10 +623,10 @@ struct FriendsView: View {
           .padding(14)
         }
       } else {
-        Note(text: entry.scene.note ?? "No friends to show", dark: dark)
+        Note(text: entry.scene.note ?? "No friends to show", tone: tone)
       }
     }
-    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
+    .widgetBackground(tone.panel)
   }
 }
 
@@ -605,9 +689,10 @@ struct FriendsMapView: View {
 
   var body: some View {
     let maps = entry.scene.maps
+    let tone = entry.scene.tone(dark)
     Group {
       if maps.isEmpty {
-        Note(text: entry.scene.note ?? "No friends to show", dark: dark)
+        Note(text: entry.scene.note ?? "No friends to show", tone: tone)
       } else {
         let map = maps[min(entry.stop, maps.count - 1)]
         VStack(spacing: 0) {
@@ -636,11 +721,11 @@ struct FriendsMapView: View {
                   HStack(spacing: 9) {
                     Circle().fill(friend.color).frame(width: 12, height: 12)
                     Display(
-                      text: friend.name, size: 18, color: dark ? Palette.darkInk : Palette.ink)
+                      text: friend.name, size: 18, color: tone.ink)
                     Spacer(minLength: 4)
                     Mono(
                       text: friend.place ?? "Somewhere", size: 11.5,
-                      color: dark ? Palette.darkSteel : Palette.steel)
+                      color: tone.steel)
                   }
                   .frame(height: Self.list.row)
                 }
@@ -649,7 +734,7 @@ struct FriendsMapView: View {
             .padding(.horizontal, 14)
             .frame(height: Self.list.row * CGFloat(rows) + 8)
             .background(
-              RoundedRectangle(cornerRadius: 16).fill(dark ? Palette.darkPanel : Palette.panel)
+              RoundedRectangle(cornerRadius: 16).fill(tone.panel)
             )
             .padding(.horizontal, 8)
             .padding(.bottom, 8)
@@ -657,7 +742,7 @@ struct FriendsMapView: View {
         }
       }
     }
-    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
+    .widgetBackground(tone.panel)
   }
 }
 
@@ -697,11 +782,11 @@ struct FriendMapView: View {
   var body: some View {
     let map = entry.scene.maps.first
     let friend = map?.pins.first.flatMap { entry.scene.friend($0.id) }
-    let ink = dark ? Palette.darkInk : Palette.ink
-    let steel = dark ? Palette.darkSteel : Palette.steel
+    let tone = entry.scene.tone(dark)
+    let ink = tone.ink
+    let steel = tone.steel
     // A friend's colour is chosen to read on the dark panel, not on white.
     let title = dark ? friend?.color ?? ink : ink
-    let _ = AppMapSpike.mark("view_body", "friend-map family=\(family) dark=\(dark)")
     Group {
       if let map, let friend {
         let picture = MapView(map: map, scene: entry.scene, now: entry.date)
@@ -749,10 +834,10 @@ struct FriendMapView: View {
         Note(
           text: entry.scene.note
             ?? (entry.scene.friends.isEmpty ? "No friends to show" : "Waiting for location"),
-          dark: dark)
+          tone: tone)
       }
     }
-    .widgetBackground(dark ? Palette.darkPanel : Palette.panel)
+    .widgetBackground(tone.panel)
   }
 }
 
@@ -798,89 +883,11 @@ struct ChosenFriendProvider: AppIntentTimelineProvider {
   }
 
   private func scene(_ intent: ChooseFriend, _ context: Context, pull: Bool) async -> Scene {
-    let dark = Appearance.isDark
-    let tag = "friend-map family=\(context.family) pull=\(pull) dark=\(dark)"
-    AppMapSpike.mark("start", tag)
-    let scene = await Loader.load(
+    await Loader.load(
       FriendMapView.asks(
-        context.family, context.displaySize, friend: intent.friend?.id, dark: dark),
+        context.family, context.displaySize, friend: intent.friend?.id,
+        dark: Appearance.isDark),
       pull: pull)
-    AppMapSpike.mark("after_load", tag)
-    guard AppMapSpike.enabled, context.family == .systemMedium else { return scene }
-    return AppMapSpike.apply(scene, dark: dark, tag: tag)
-  }
-}
-
-// MARK: - SPIKE: the app's own map raster in the widget (branch spike/widget-app-render)
-
-/// A measurement, not the product. The medium one-friend map shows a picture drawn by the
-/// app's own region raster (bare Hermes + RN Skia on CPU, `spike/AppMapRenderer.mm`) from
-/// FIXED inputs (Seattle, 338x158 pt at 3x), in place of the map the Rust core drew, and
-/// logs what the process weighs at each step.
-enum AppMapSpike {
-  /// Off is the old path: the Rust-drawn map, with the same `start` / `after_load` marks.
-  static let enabled = true
-  /// Renders per pass: more than one shows whether a later render grows the process.
-  static let rounds = 2
-  private static var passes = 0
-
-  private static func mb(_ bytes: UInt64) -> String {
-    String(format: "%.2f", Double(bytes) / 1_048_576)
-  }
-
-  static func mark(_ stage: String, _ tag: String, footprint: UInt64? = nil) {
-    NSLog(
-      "[sc-widget] spike \(stage) pid=\(getpid()) footprint_mb=\(mb(footprint ?? SCAppMapRenderer.footprint())) "
-        + "peak_mb=\(mb(SCAppMapRenderer.footprintPeak())) \(tag)")
-  }
-
-  static func apply(_ scene: Scene, dark: Bool, tag: String) -> Scene {
-    passes += 1
-    guard let dir = Bundle.main.resourcePath else { return scene }
-    var picture: SCAppMapPicture?
-    for round in 1...rounds {
-      // The renderer's result is autoreleased; without a pool each round's pixels would
-      // stay until the timeline call returns.
-      let drawn: SCAppMapPicture? = autoreleasepool {
-        SCAppMapRenderer.render(from: dir, dark: dark)
-      }
-      guard let drawn else {
-        NSLog("[sc-widget] spike render_failed \(tag)")
-        return scene
-      }
-      picture = nil
-      let which = "pass=\(passes) round=\(round) reused=\(drawn.engineReused) \(tag)"
-      mark("after_engine", which, footprint: drawn.footprintAfterInit)
-      mark("after_render", which, footprint: drawn.footprintAfterRender)
-      NSLog(
-        "[sc-widget] spike timing \(drawn.width)x\(drawn.height) "
-          + "engine_ms=\(String(format: "%.1f", drawn.engineInitMs)) "
-          + "render_ms=\(String(format: "%.1f", drawn.renderMs)) \(which)")
-      picture = drawn
-    }
-    guard let picture, let old = scene.maps.first,
-      let provider = CGDataProvider(data: picture.rgba as CFData),
-      let whole = CGImage(
-        width: picture.width, height: picture.height, bitsPerComponent: 8, bitsPerPixel: 32,
-        bytesPerRow: picture.width * 4, space: CGColorSpaceCreateDeviceRGB(),
-        bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
-        provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
-    else {
-      mark("no_map_slot", tag)
-      return scene
-    }
-    // The fixed picture is the whole medium widget; the slot is 56% of it. Crop, don't squash.
-    let slot = old.size.width / old.size.height
-    let width = min(CGFloat(picture.width), CGFloat(picture.height) * slot)
-    let crop = CGRect(
-      x: (CGFloat(picture.width) - width) / 2, y: 0, width: width, height: CGFloat(picture.height))
-    let image = whole.cropping(to: crop.integral) ?? whole
-    var shown = scene
-    shown.maps[0] = MapPicture(
-      image: UIImage(cgImage: image, scale: 3, orientation: .up), size: old.size,
-      place: old.place, pins: old.pins, you: old.you, exploredPct: old.exploredPct)
-    mark("after_image", tag)
-    return shown
   }
 }
 
@@ -972,10 +979,11 @@ struct FriendTileView: View {
           .padding(14)
         }
       } else {
-        Note(text: entry.scene.note ?? "No friends to show")
+        // Always on the light panel: a tile with a friend is their colour, whatever the hour.
+        Note(text: entry.scene.note ?? "No friends to show", tone: entry.scene.tone(false))
       }
     }
-    .widgetBackground(shown?.color ?? Palette.panel)
+    .widgetBackground(shown?.color ?? entry.scene.tone(false).panel)
   }
 }
 

@@ -284,19 +284,34 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
     stores per wake and never keep one across wakes: iOS reuses the process, and only the app
     writes the recipients, the carriers and the relay settings.
-  - **A widget receives the same way, and the core draws it** (`widget_receive.rs`,
-    `widget_scene.rs`, `widget_map.rs`; `ios/widget/FriendsWidget.swift`, Android's
+  - **A widget receives the same way, and the app's own map code draws it**
+    (`widget_receive.rs`, `widget_scene.rs`, `widget_map.rs`, `widget_tiles.rs`;
+    `cpp/widget-map`, `src/features/map/widget`; `ios/widget/FriendsWidget.swift`, Android's
     `widget/`): the sessions in the group, a pull into memory, `receive_into`, then place
-    names and maps returned as pixels, so both platforms show the same thing. The iOS target
-    is in every build (iOS 17 and later) and has not run on a physical phone yet. It must
+    names and, for each map, a request and the tiles it shows. There is ONE map renderer.
+    The core drew maps itself until 2026-12-28, which was a second look that followed neither
+    the app's rendering nor its colour scheme; do not add a drawer back. `cpp/widget-map`
+    runs a bare Hermes runtime with RN Skia's bindings on CPU Skia and, in it, a bundle of
+    the app's `renderRegionImage` (`scripts/build-widget-map.sh`, compiled by a build phase
+    with the `hermesc` of the Hermes the target links; never commit the bytecode). The
+    bundle may import nothing of React, React Native or Expo (the build fails if it does),
+    and the raster draws no text. Memory is the constraint, about 30 MB on a phone: maps are
+    drawn at 2 px a point (3 peaked at 29 MB on the simulator), frame only, one at a time,
+    and the runtime is ended after each pass (kept, the process rests 6 MB higher). Every
+    pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`. The iOS target is in every build
+    (iOS 17 and later) and has not run on a physical phone yet; Android has the core's new
+    shape and no renderer yet (`WidgetMapPicture.kt`), so its maps have no picture. It must
     never write a friend's position anywhere, monitor a region for anyone, or send a
     coordinate to a geocoder: one position per friend, in the session store, is all there is.
-    Place names come out of map tiles, tiles are fetched as whole z10 bundles like the app's,
-    and the tile cache drops every bundle the current positions do not need (`keep_only`), or
-    it would say where friends have been. The friends map's stops are worked out from the
+    Place names come out of map tiles, tiles are fetched as whole z10 bundle streams like the
+    app's (to disk, stopped before the labels stage, read out a tile at a time), and the
+    tile cache drops every bundle the current positions do not need (`keep_only`), or it
+    would say where friends have been. The friends map's stops are worked out from the
     positions in hand on each refresh and never stored. What the app hands over
-    (`setWidgetRoster`, `widget-data.ts`) is names, sigils, the tile address and our own
-    explored hexes. `just widget-shot` draws the maps to PNG without a phone. On Android the
+    (`setWidgetRoster`, `widget-data.ts`) is names, sigils, the tile address, our own
+    explored hexes and the colour scheme in use, light and dark, with the chrome derived
+    from it; it is written again when the scheme changes. `just widget-shot` writes each
+    map's request and tiles without a phone. On Android the
     widget shares the app's process: with a node alive it must ask the node
     (`LocationNode::widget_scene`), because the node holds the session store and a second
     open is refused; only with none does it call the free `widgetScene`, which pulls before

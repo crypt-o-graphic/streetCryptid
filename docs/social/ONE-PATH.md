@@ -160,14 +160,31 @@ Each step ships alone and leaves the app working.
    (`friend_peek::pull_sealed`), open with `receive_into` (the node's receive, now a function),
    return each friend's newest position. `tests/widget_receive.rs` runs it as a second process
    beside a live node. `widget_scene.rs` is what a widget calls: that receive, then the place
-   name of each friend and the maps, drawn (`widget_map.rs`) and returned as pixels, so the
-   iOS extension and the Android widget show the same thing and only lay it out
+   name of each friend and what each map shows (`widget_map.rs`): a request and the map tiles
+   it needs. The picture is drawn from those by the app's own map code (below), so a widget's
+   map is the app's map, and the platforms only lay it out
    (`ios/widget/FriendsWidget.swift`, `android/.../widget/`). The iOS target
    (`plugins/withFriendsWidgetExtension.js`) is the push extension's target with another
    extension point, in the same group, and is in every build (iOS 17 and later;
    decided 2026-12-28). How it draws:
-   - **Tiles come the way the app's do**: one whole z10-anchored bundle per request
-     (`/bundle/v1`), never a fine tile coordinate, at z13 for a frame under 6 km and z12 above.
+   - **One renderer, the app's** (decided 2026-12-28). The core used to draw maps itself, a
+     second drawer that followed neither the app's look nor its colour scheme. Now
+     `cpp/widget-map` runs a Hermes runtime with React Native Skia's bindings on CPU Skia (no
+     GPU, no React, no React Native), and in it a bundle of `src/features/map/widget`: the
+     app's `renderRegionImage` over the app's geometry, palette, fog and hex rims. The bundle
+     is built and compiled to bytecode by a build phase of the widget target
+     (`scripts/build-widget-map.sh`, with the `hermesc` of the Hermes it links), never
+     committed. The colours are the scheme chosen in the app, light and dark, written to the
+     widget file with the chrome the app derives from it (`widgetTheme`), and written again
+     when the scheme changes. Android does not run the renderer yet
+     (`widget/WidgetMapPicture.kt`).
+   - **Tiles come the way the app's do**: the z10-anchored bundle stream (`/bundle/v3`), never
+     a fine tile coordinate, at the tile zoom the app uses for that view (buildings are z14
+     only, so a near frame is held to camera zoom 14 or more; z11 at the widest). The stream
+     is written to disk as it arrives, checked stage by stage, stopped once the stages a
+     picture needs are in (the labels stage is never fetched), and resumed by range. Tiles
+     are read out of the file one at a time and cut to the frame, so a 25 MB bundle costs a
+     widget a few hundred kilobytes of memory (`widget_tiles.rs`).
      The cache (`Library/Caches/widget-tiles` in the group) is emptied after every refresh of
      every bundle the positions in hand did not need, so it is not a record of where anyone
      has been. It does not read the app's own tile cache yet: that is an expo-sqlite database
@@ -188,8 +205,8 @@ Each step ships alone and leaves the app working.
      the length of a dial. A start that lands inside that receive (milliseconds) is still
      refused once and retried by the app; nothing serialises the two yet.
    - **What the app hands over** (`setWidgetRoster`, `social/net/widget-data.ts`): friends'
-     names, sigils and colours, the tile server's address, our own explored hexes and this
-     week's counts. Never a position.
+     names, sigils and colours, the tile server's address, our own explored hexes, this
+     week's counts and the colour scheme. Never a position.
 
 Steps 1 and 2 are worth having even if the rest is dropped.
 
@@ -200,8 +217,12 @@ Steps 1 and 2 are worth having even if the rest is dropped.
   phone.
 - **Does the real drain fit the push extension?** It ran in about 5 MB with the kit. The drain
   adds session recovery; it should be measured, not assumed.
-- **Does the widget fit its memory?** A map is drawn at two pixels a point and a z13 bundle is
-  3 MB; unmeasured on a phone, where a widget has about 30 MB.
+- **Does the widget fit its memory?** On the simulator, yes (2026-12-28): with every map
+  widget placed and three stops on the large Friends map, the extension's footprint peaked at
+  21.8 MB and rested at 15.2 MB. Two pixels a point is what makes it fit (three peaked at
+  29.3 MB), and so is ending the Hermes runtime after each pass (kept, the process rests at
+  21 MB). Unmeasured on a phone, where a widget has about 30 MB; that run gates merging. Each
+  pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`.
 - **Does the lock need to cover the outbox across a push?** Settled without one: the outbox
   commits only the fix it peeked, so two processes that both send the head produce a duplicate
   envelope (harmless, the slot is last-write-wins) and never remove a fix nobody sent.
