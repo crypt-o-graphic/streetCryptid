@@ -10229,7 +10229,7 @@ public func FfiConverterTypeWakeReport_lower(_ value: WakeReport) -> RustBuffer 
  */
 public struct WidgetAsk: Equatable, Hashable {
     /**
-     * `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+     * `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
      * friends map: one picture per stop).
      */
     public var kind: String
@@ -10266,7 +10266,7 @@ public struct WidgetAsk: Equatable, Hashable {
     // declare one manually.
     public init(
         /**
-         * `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+         * `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
          * friends map: one picture per stop).
          */kind: String, 
         /**
@@ -10533,9 +10533,8 @@ public struct WidgetMap: Equatable, Hashable {
     /**
      * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
      * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
-     * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
-     * the picture when it is fogged, and the app's `palette` and `layers` when the app
-     * has written them.
+     * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+     * and `layers` when the app has written them. No map is fogged.
      */
     public var request: String
     /**
@@ -10568,9 +10567,8 @@ public struct WidgetMap: Equatable, Hashable {
         /**
          * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
          * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
-         * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
-         * the picture when it is fogged, and the app's `palette` and `layers` when the app
-         * has written them.
+         * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+         * and `layers` when the app has written them. No map is fogged.
          */request: String, 
         /**
          * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture

@@ -36,7 +36,7 @@ const UNPICTURED: (f64, f64) = (158.0, 106.0);
 /// One picture a widget wants.
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct WidgetAsk {
-    /// `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+    /// `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
     /// friends map: one picture per stop).
     pub kind: String,
     /// For `friend`: whose map. `None` is the friend heard from most recently.
@@ -79,9 +79,8 @@ pub struct WidgetMap {
     pub height: u32,
     /// What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
     /// camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
-    /// `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
-    /// the picture when it is fogged, and the app's `palette` and `layers` when the app
-    /// has written them.
+    /// `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+    /// and `layers` when the app has written them. No map is fogged.
     pub request: String,
     /// The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
     /// draws. Empty when no tile could be had: the picture is then the bare ground.
@@ -286,9 +285,6 @@ async fn scene_from(
 
     for (index, ask) in asks.iter().enumerate() {
         let scale = ask.scale.max(1.0);
-        // The ground is fogged where we have not walked. A friend's map is not: the fog is
-        // about our own ground.
-        let fog = ask.kind == "ground";
         // An ask for no picture is still about somewhere: the ground a small widget shows.
         let pictured = ask.width > 0 && ask.height > 0;
         let (width, height) = if pictured {
@@ -352,7 +348,9 @@ async fn scene_from(
                 Depth::Places
             };
             let tiles = frame.tiles(&mut cache, depth, BUNDLE_WAIT).await;
-            let hexes = fog.then(|| frame.hexes(&explored));
+            // No map is fogged: a widget shows the whole map. The ground still says how much
+            // of it we have walked, as a number.
+            let walked = (ask.kind == "ground").then(|| frame.walked(&explored));
             let within = |p: [f32; 2]| {
                 p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= width as f32 && p[1] <= height as f32
             };
@@ -389,18 +387,7 @@ async fn scene_from(
                 "height": f64::from(height) / f64::from(scale),
                 "scale": scale,
                 "dark": ask.dark,
-                "fog": fog,
                 "tiles": tiles.picture.iter().map(|t| [t.z, t.x, t.y]).collect::<Vec<_>>(),
-                "cells": hexes.as_ref().map(|hexes| serde_json::json!({
-                    "res": 9,
-                    "list": hexes.cells.iter().map(|hex| serde_json::json!({
-                        "id": hex.cell.to_string(),
-                        "center": hex.centre,
-                        "boundary": hex.boundary,
-                        "neighbors": hex.neighbours.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                    })).collect::<Vec<_>>(),
-                    "walked": hexes.walked.iter().map(ToString::to_string).collect::<Vec<_>>(),
-                })),
                 "palette": theme.map(|theme| if ask.dark { &theme.dark } else { &theme.light }),
                 "layers": theme.map(|theme| &theme.layers),
             });
@@ -417,8 +404,8 @@ async fn scene_from(
                 tiles: tiles.picture.into_iter().map(|tile| tile.scg1).collect(),
                 pins,
                 you: you.map(|p| vec![p[0], p[1]]),
-                explored_pct: hexes
-                    .and_then(|hexes| (hexes.inside_walked * 100).checked_div(hexes.inside))
+                explored_pct: walked
+                    .and_then(|walked| (walked.inside_walked * 100).checked_div(walked.inside))
                     .unwrap_or(0),
             });
         }
@@ -596,8 +583,7 @@ mod tests {
             assert!(map.tiles.is_empty());
             let request: serde_json::Value = serde_json::from_str(&map.request).unwrap();
             assert_eq!(request["width"], 100.0);
-            assert_eq!(request["fog"], false);
-            assert!(request["cells"].is_null() && request["palette"].is_null());
+            assert!(request.get("cells").is_none() && request["palette"].is_null());
             for pin in &map.pins {
                 assert!((0.0..=200.0).contains(&pin.x) && (0.0..=120.0).contains(&pin.y));
             }
@@ -652,16 +638,10 @@ mod tests {
             map.explored_pct
         );
         assert_eq!(scene.week, [0, 2, 0, 0, 0, 0, 0]);
-        // The fog is drawn by the app's raster from the hexes under the picture.
+        // No fog: the request names no hex, walked or not.
         let request: serde_json::Value = serde_json::from_str(&map.request).unwrap();
-        assert_eq!(request["fog"], true);
-        assert_eq!(
-            request["cells"]["walked"],
-            serde_json::json!([here.to_string()])
-        );
-        let listed = request["cells"]["list"].as_array().unwrap();
-        assert!(listed.len() > 6 && listed.len() < 120, "{}", listed.len());
-        assert_eq!(listed[0]["boundary"].as_array().unwrap().len(), 6);
+        assert!(request.get("fog").is_none() && request.get("cells").is_none());
+        assert!(!map.request.contains(&here.to_string()));
         // The camera is on us, at a zoom the app draws buildings at.
         let centre = widget_map::world_of(SEATTLE.0, SEATTLE.1);
         assert_eq!(request["center"], serde_json::json!(centre));

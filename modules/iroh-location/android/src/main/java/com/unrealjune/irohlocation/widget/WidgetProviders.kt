@@ -51,7 +51,7 @@ internal abstract class ScWidgetProvider : AppWidgetProvider() {
   }
 }
 
-/** Where we are, fogged, and how much of it we have walked. */
+/** Where we are, and how much of it we have walked. */
 internal class GroundWidget : ScWidgetProvider()
 
 /** Up to three friends, the latest or the ones chosen; each one's shape is their status. */

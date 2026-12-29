@@ -5,7 +5,8 @@
 //! app's own map raster, run on its own in the widget (`cpp/widget-map`,
 //! `src/features/map/widget`). This module decides what each picture looks at (a
 //! [`Frame`]), reads the tiles it covers out of the bundle streams (`widget_tiles.rs`),
-//! cuts them down to what a picture that size draws, and lists the hexes under it. The
+//! cuts them down to what a picture that size draws, and counts how much of it we have
+//! walked. The
 //! platform draws text and markers over the result.
 //!
 //! Three rules, all about where a friend is:
@@ -238,37 +239,20 @@ impl Frame {
     }
 }
 
-/// A hex under a picture, in world coordinates, as the app's cell field wants it.
-pub(crate) struct Hex {
-    pub cell: CellIndex,
-    pub centre: [f64; 2],
-    pub boundary: Vec<[f64; 2]>,
-    pub neighbours: Vec<CellIndex>,
-}
-
-/// The hexes under a frame, for the fog of the ground we have not walked.
-pub(crate) struct Hexes {
-    pub cells: Vec<Hex>,
-    /// Of the cells and their neighbours, the ones we have walked.
-    pub walked: Vec<CellIndex>,
-    /// Hexes whose centre is in the frame, and how many of them we have walked.
+/// How much of a frame we have walked: the display hexes whose centre is in it, and how
+/// many of those are ours. A widget draws no fog; this is only the number beside the map.
+pub(crate) struct Walked {
     pub inside: u32,
     pub inside_walked: u32,
 }
 
 impl Frame {
-    /// Every display hex that reaches into the frame, the way the app lists them for a
-    /// region (`cellsInRect` in `h3-grid.ts`): centres within a hex and a half of it.
-    pub(crate) fn hexes(&self, explored: &HashSet<CellIndex>) -> Hexes {
-        let mut out = Hexes {
-            cells: Vec::new(),
-            walked: Vec::new(),
+    pub(crate) fn walked(&self, explored: &HashSet<CellIndex>) -> Walked {
+        let mut out = Walked {
             inside: 0,
             inside_walked: 0,
         };
-        // 1.5 hex edges (about 174 m each at this resolution), in points.
-        let edge_points = 1.5 * 174.4 / self.meters * f64::from(self.width) / f64::from(self.scale);
-        let rect = self.world_rect(edge_points + 4.0);
+        let rect = self.world_rect(0.0);
         let corner = |x: f64, y: f64| {
             let (lat, lon) = lat_lon_of([x, y]);
             Coord { x: lon, y: lat }
@@ -290,50 +274,15 @@ impl Frame {
         let mut cells: Vec<CellIndex> = tiler.into_coverage().collect();
         cells.sort_unstable();
         cells.dedup();
-        let mut walked: HashSet<CellIndex> = HashSet::new();
         for cell in cells {
             let at = LatLng::from(cell);
             let p = self.px_of(at.lat(), at.lng());
-            let on = explored.contains(&cell);
             if p[0] >= 0.0 && p[1] >= 0.0 && p[0] <= self.width as f32 && p[1] <= self.height as f32
             {
                 out.inside += 1;
-                out.inside_walked += u32::from(on);
+                out.inside_walked += u32::from(explored.contains(&cell));
             }
-            let neighbours: Vec<CellIndex> = cell
-                .grid_disk::<Vec<_>>(1)
-                .into_iter()
-                .filter(|other| *other != cell)
-                .collect();
-            walked.extend(
-                neighbours
-                    .iter()
-                    .chain(std::iter::once(&cell))
-                    .filter(|c| explored.contains(c)),
-            );
-            out.cells.push(Hex {
-                cell,
-                centre: world_of(at.lat(), at.lng()),
-                boundary: cell
-                    .boundary()
-                    .iter()
-                    .map(|v| {
-                        // One outline, even across the antimeridian.
-                        let mut lon = v.lng();
-                        while lon - at.lng() > 180.0 {
-                            lon -= 360.0;
-                        }
-                        while lon - at.lng() < -180.0 {
-                            lon += 360.0;
-                        }
-                        world_of(v.lat(), lon)
-                    })
-                    .collect(),
-                neighbours,
-            });
         }
-        out.walked = walked.into_iter().collect();
-        out.walked.sort_unstable();
         out
     }
 }
@@ -570,32 +519,21 @@ mod tests {
     }
 
     #[test]
-    fn the_hexes_under_a_frame_reach_past_its_edges_and_know_what_was_walked() {
+    fn a_frame_counts_the_hexes_in_it_and_the_ones_we_walked() {
         let f = frame();
         let here = LatLng::new(f.lat, f.lon).unwrap().to_cell(HEX_RES);
         let beside = here.grid_disk::<Vec<_>>(1)[1];
         // Walked: the hex we are in, one beside it, and one in Kyoto.
         let kyoto = LatLng::new(35.0116, 135.7681).unwrap().to_cell(HEX_RES);
-        let walked: HashSet<CellIndex> = [here, beside, kyoto].into_iter().collect();
-        let hexes = f.hexes(&walked);
-        // A kilometre by 670 m is about seven hexes; with the margin, a few dozen.
-        assert!(hexes.inside >= 4 && hexes.inside <= 12, "{}", hexes.inside);
-        assert!(hexes.cells.len() > hexes.inside as usize * 2);
-        assert!(hexes.cells.len() < 120, "{}", hexes.cells.len());
-        assert_eq!(hexes.inside_walked, 2);
-        assert_eq!(hexes.walked.len(), 2);
-        let centre = hexes.cells.iter().find(|hex| hex.cell == here).unwrap();
-        assert_eq!(centre.boundary.len(), 6);
-        assert_eq!(centre.neighbours.len(), 6);
-        // The outline is around the centre, in world coordinates.
-        let p = f.px(centre.centre);
+        let ours: HashSet<CellIndex> = [here, beside, kyoto].into_iter().collect();
+        let walked = f.walked(&ours);
+        // A kilometre by 670 m is about seven hexes.
         assert!(
-            (p[0] - 158.0).abs() < 60.0 && (p[1] - 106.0).abs() < 60.0,
-            "{p:?}"
+            walked.inside >= 4 && walked.inside <= 12,
+            "{}",
+            walked.inside
         );
-        // Every neighbour of a hex inside the frame is listed, so its rim can be judged.
-        let listed: HashSet<CellIndex> = hexes.cells.iter().map(|hex| hex.cell).collect();
-        assert!(centre.neighbours.iter().all(|n| listed.contains(n)));
+        assert_eq!(walked.inside_walked, 2);
     }
 
     #[test]

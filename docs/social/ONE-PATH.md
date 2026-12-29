@@ -171,7 +171,7 @@ Each step ships alone and leaves the app working.
      second drawer that followed neither the app's look nor its colour scheme. Now
      `cpp/widget-map` runs a Hermes runtime with React Native Skia's bindings on CPU Skia (no
      GPU, no React, no React Native), and in it a bundle of `src/features/map/widget`: the
-     app's `renderRegionImage` over the app's geometry, palette, fog and hex rims. The bundle
+     app's `renderRegionImage` over the app's geometry and palette, with no fog. The bundle
      is built and compiled to bytecode by a build phase of the widget target
      (`scripts/build-widget-map.sh`, with the `hermesc` of the Hermes it links), never
      committed. The colours are the scheme chosen in the app, light and dark, written to the

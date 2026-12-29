@@ -2,7 +2,6 @@ import { readdirSync, readFileSync } from 'node:fs';
 import { join } from 'node:path';
 
 import { visibleWorldRect } from '../../core/camera';
-import { cellHash } from '../../core/cell-field';
 import { latLonToWorld } from '../../core/mercator';
 import { regionImageLayout } from '../../render/shader-uniforms';
 import {
@@ -10,7 +9,6 @@ import {
   DEFAULT_MAP_COLOR_SCHEME_ID,
 } from '../../theme/map-color-schemes';
 import {
-  widgetCellField,
   widgetCrop,
   widgetLayers,
   widgetPalette,
@@ -28,7 +26,6 @@ function request(over: Partial<WidgetMapRequest> = {}): WidgetMapRequest {
     height: 106,
     scale: 2,
     dark: false,
-    fog: false,
     tiles: [[14, 2624, 5720]],
     ...over,
   };
@@ -92,39 +89,6 @@ describe('a widget map request', () => {
       structures: true,
     });
     expect(widgetLayers(request({ layers: { transit: true } })).transit).toBe(true);
-  });
-
-  it('builds the fog from the hexes the core listed', () => {
-    const hex = (id: string, dx: number, neighbors: string[]) => ({
-      id,
-      center: [center[0] + dx, center[1]] as [number, number],
-      boundary: Array.from({ length: 6 }, (_, i) => [
-        center[0] + dx + Math.cos((i * Math.PI) / 3) * 1e-6,
-        center[1] + Math.sin((i * Math.PI) / 3) * 1e-6,
-      ]) as [number, number][],
-      neighbors,
-    });
-    const req = request({
-      fog: true,
-      cells: {
-        res: 9,
-        list: [hex('a', 0, ['b', 'c']), hex('b', 2e-6, ['a', 'c']), hex('c', 4e-6, ['a', 'b'])],
-        walked: ['a', 'b'],
-      },
-    });
-    const spec = widgetRegionSpec(req);
-    expect(spec.cellRes).toBe(9);
-    const field = widgetCellField(req, spec);
-    expect(field.res).toBe(9);
-    expect(field.cells.map((cell) => [cell.cell, cell.fraction, cell.frontier])).toEqual([
-      ['a', 1, true],
-      ['b', 1, true],
-      ['c', 0, false],
-    ]);
-    expect(field.cells[0].boundary).toHaveLength(6);
-    expect(field.cells[0].jitter).toBe(cellHash('a'));
-    // Without the fog there is no field to draw.
-    expect(widgetCellField(request(), widgetRegionSpec(request())).cells).toEqual([]);
   });
 
   it('puts no value into an error, because a widget logs its errors', () => {

@@ -29,7 +29,6 @@ import {
 import { wrapScg1 } from '../tiles/scg1';
 import { tileWorldRect } from '../tiles/tile-math';
 import {
-  widgetCellField,
   widgetCrop,
   widgetLayers,
   widgetPalette,
@@ -70,7 +69,8 @@ export function renderWidgetMap(
     publication: 1,
     spec,
     geometry,
-    cellField: widgetCellField(request, spec),
+    // No fog: a widget shows the whole map, so there is no hex to draw.
+    cellField: { res: spec.cellRes ?? 0, cells: [] },
     places: geometry.places,
     elevation: null,
     explorationVersion: 0,
@@ -110,7 +110,7 @@ export function renderWidgetMap(
       hasElevation: textures.hasElevation,
       cellImage,
       lutImage,
-      explorationEnabled: request.fog && layers.exploration,
+      explorationEnabled: false,
       transitEnabled: layers.transit,
       structuresEnabled: layers.structures,
       quality,

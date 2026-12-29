@@ -11999,7 +11999,7 @@ public object FfiConverterTypeWakeReport: FfiConverterRustBuffer<WakeReport> {
  */
 data class WidgetAsk (
     /**
-     * `ground` (centred on us, fogged), `friend` (centred on one friend) or `stops` (the
+     * `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
      * friends map: one picture per stop).
      */
     var `kind`: kotlin.String
@@ -12240,9 +12240,8 @@ data class WidgetMap (
     /**
      * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
      * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
-     * `dark`, `fog`, each tile's `[z, x, y]` in the order of `tiles`, the hexes under
-     * the picture when it is fogged, and the app's `palette` and `layers` when the app
-     * has written them.
+     * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+     * and `layers` when the app has written them. No map is fogged.
      */
     var `request`: kotlin.String
     , 
