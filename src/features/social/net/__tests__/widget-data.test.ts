@@ -1,4 +1,17 @@
-import { buildWidgetData, weekCounts, weekStart } from '../widget-data';
+import { CryptidThemes } from '@/constants/cryptid-theme';
+import {
+  BUILT_IN_MAP_COLOR_SCHEMES,
+  DEFAULT_MAP_COLOR_SCHEME_ID,
+} from '@/features/map/theme/map-color-schemes';
+
+import { buildWidgetData, weekCounts, weekStart, widgetTheme } from '../widget-data';
+
+const scheme = (id: string) => {
+  const found = BUILT_IN_MAP_COLOR_SCHEMES.find((s) => s.id === id);
+  if (!found) throw new Error(`no scheme ${id}`);
+  return found;
+};
+const seattle = scheme(DEFAULT_MAP_COLOR_SCHEME_ID);
 
 describe('what the app hands its widgets', () => {
   // A Wednesday.
@@ -28,9 +41,11 @@ describe('what the app hands its widgets', () => {
         firstSeenSince: async () => [new Date(2026, 11, 29, 12).getTime()],
       },
       'https://tiles.example',
+      seattle,
       now
     );
     expect(JSON.parse(json)).toEqual({
+      theme: JSON.parse(JSON.stringify(widgetTheme(seattle))),
       tileUrl: 'https://tiles.example',
       friends: { ab12: { name: '@moth', sigil: '/\\', color: '#4CFFAB' } },
       explored: ['8928d54d6cfffff'],
@@ -47,13 +62,46 @@ describe('what the app hands its widgets', () => {
         firstSeenSince: () => Promise.reject(new Error('no db')),
       },
       undefined,
+      seattle,
       now
     );
-    expect(JSON.parse(json)).toEqual({
+    expect(JSON.parse(json)).toMatchObject({
       tileUrl: '',
       friends: {},
       explored: [],
       week: Array(7).fill(0),
     });
+  });
+
+  it('hands over the chosen scheme, light and dark, with the chrome the app derives from it', () => {
+    const theme = widgetTheme(seattle);
+    expect(theme.light).toBe(seattle.light);
+    expect(theme.dark).toBe(seattle.dark);
+    // The default scheme leaves the app's chrome as it was authored.
+    expect(theme.chrome.light.panel).toBe('#ffffffff');
+    expect(theme.chrome.light.ink).toBe('#152633ff');
+    expect(theme.chrome.light.amber.toLowerCase()).toBe('#c6791aff');
+    expect(theme.chrome.dark.panel.slice(0, 7)).toBe(
+      CryptidThemes.deepsea.chrome.panel.toLowerCase()
+    );
+    // Translucent tokens keep their alpha: `rgba(255,255,255,.9)`.
+    expect(theme.chrome.light.island).toBe('#ffffffe6');
+    // Every token is there, in one spelling.
+    for (const tokens of [theme.chrome.light, theme.chrome.dark]) {
+      expect(Object.keys(tokens).sort()).toEqual(Object.keys(CryptidThemes.daybreak.chrome).sort());
+      for (const value of Object.values(tokens)) expect(value).toMatch(/^#[0-9a-f]{8}$/);
+    }
+    // The layers are the ones the map opens with.
+    expect(theme.layers).toEqual({ highways: true, transit: false, structures: true });
+  });
+
+  it('follows another scheme: its palettes, and chrome moved to its hues', () => {
+    const other = BUILT_IN_MAP_COLOR_SCHEMES.find((s) => s.id !== DEFAULT_MAP_COLOR_SCHEME_ID);
+    if (!other) throw new Error('only one scheme');
+    const theme = widgetTheme(other);
+    expect(theme.light).toBe(other.light);
+    expect(theme.chrome.light.amber).not.toBe(widgetTheme(seattle).chrome.light.amber);
+    // Lightness is the app's own and does not move with the scheme: a panel stays white.
+    expect(theme.chrome.light.panel).toBe('#ffffffff');
   });
 });

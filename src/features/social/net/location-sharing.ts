@@ -64,6 +64,10 @@ import { BUMP_SEARCH_DURATION_MS } from '../core/pairing-countdown';
 import { hasVerifiedProfile } from '../core/persona-reveal';
 import * as pool from '../core/pool';
 import { buildWidgetData } from './widget-data';
+import {
+  selectedMapColorScheme,
+  subscribeToMapColorScheme,
+} from '@/features/map/theme/map-color-scheme-store';
 import { mergeProfileIntoFriend } from '../core/profile';
 import type {
   ContactCard,
@@ -679,6 +683,7 @@ export class LocationSharingService {
    * rather than remembered.
    */
   private poolRestored = false;
+  private widgetThemeUnsub: (() => void) | null = null;
   private status = 'idle';
   /**
    * Friends the last native seal could not reach, and the human-actionable reason (§4.5).
@@ -3808,6 +3813,8 @@ export class LocationSharingService {
   private async performShutdown(): Promise<void> {
     this.telemetryConsentUnsub?.();
     this.telemetryConsentUnsub = null;
+    this.widgetThemeUnsub?.();
+    this.widgetThemeUnsub = null;
     // FIRST and synchronously: from here no poll starts, no post-ready step reports or applies,
     // and nobody is left waiting on either — including an init that lands after this.
     this.pairingPoll.stop();
@@ -3921,6 +3928,8 @@ export class LocationSharingService {
     // is the pool we have not looked at yet — which is indistinguishable from it by value alone,
     // and is why the ordering bug above was invisible to every check that only saw the list.
     this.poolRestored = true;
+    // A widget is drawn in the colours the app is set to, so it hears of a change of scheme.
+    this.widgetThemeUnsub ??= subscribeToMapColorScheme(() => void this.pushWidgetData());
     if (!persisted) return;
     this.state = persisted;
     if (interactive) {
@@ -5034,7 +5043,8 @@ export class LocationSharingService {
         pool.friendList(this.state),
         // An injected sink (tests) records visits and holds nothing to read.
         this.explorationSink ? NO_EXPLORATION : sharedExplorationStore(),
-        process.env.EXPO_PUBLIC_TILE_URL
+        process.env.EXPO_PUBLIC_TILE_URL,
+        await selectedMapColorScheme()
       );
       await mod.setWidgetRoster(json);
     } catch {
