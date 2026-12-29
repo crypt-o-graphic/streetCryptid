@@ -74,6 +74,7 @@ modules/iroh-location/web/
 modules/iroh-location/android/.gradle/
 modules/iroh-location/android/build/
 modules/iroh-location/android/src/main/jniLibs/
+modules/iroh-location/android/.cxx/
 modules/iroh-location/ios/headers/
 modules/iroh-location/ios/IrohLocationFFI.xcframework/
 

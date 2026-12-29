@@ -12,74 +12,66 @@ import android.graphics.Typeface
 import android.os.Build
 import android.text.TextPaint
 import android.text.TextUtils
-import java.nio.ByteBuffer
 import kotlin.math.PI
 import kotlin.math.cos
 import kotlin.math.min
 import kotlin.math.roundToInt
 import kotlin.math.sin
 import uniffi.iroh_location.FriendPosition
+import uniffi.iroh_location.WidgetChrome
 import uniffi.iroh_location.WidgetFriend
 import uniffi.iroh_location.WidgetMap
 
 /**
- * The colours a widget is drawn in: Material You from the wallpaper on Android 12+, a fixed
- * lavender before it.
+ * The colours a widget's own panel and words are drawn in: the app's chrome for the colour
+ * scheme it is set to (`WidgetScene.chrome`, written by the app with the roster), and the
+ * default scheme's before the app has said. iOS reads the same tokens.
  */
 internal class WidgetPalette(
   val dark: Boolean,
-  val surface: Int,
-  val onSurface: Int,
-  val secondary: Int,
-  val primary: Int,
-  val primaryContainer: Int,
+  /** The widget's own surface. */
+  val panel: Int,
+  val ink: Int,
+  /** Secondary words. */
+  val steel: Int,
+  /** A coverage segment with nothing in it, and the shape behind a message. */
+  val seg: Int,
 ) {
   companion object {
     fun isNight(context: Context): Boolean =
       (context.resources.configuration.uiMode and Configuration.UI_MODE_NIGHT_MASK) ==
         Configuration.UI_MODE_NIGHT_YES
 
-    fun of(context: Context, dark: Boolean): WidgetPalette {
-      if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
-        fun c(id: Int) = context.getColor(id)
-        return if (dark) {
-          WidgetPalette(
-            dark = true,
-            surface = c(android.R.color.system_neutral1_900),
-            onSurface = c(android.R.color.system_neutral1_50),
-            secondary = c(android.R.color.system_neutral2_200),
-            primary = c(android.R.color.system_accent1_200),
-            primaryContainer = c(android.R.color.system_accent1_700),
-          )
-        } else {
-          WidgetPalette(
-            dark = false,
-            surface = c(android.R.color.system_neutral1_50),
-            onSurface = c(android.R.color.system_neutral1_900),
-            secondary = c(android.R.color.system_neutral2_700),
-            primary = c(android.R.color.system_accent1_600),
-            primaryContainer = c(android.R.color.system_accent1_100),
-          )
-        }
-      }
+    fun of(chrome: WidgetChrome?, dark: Boolean): WidgetPalette {
+      val tokens = (if (dark) chrome?.dark else chrome?.light).orEmpty()
+      fun color(token: String, fallback: Long): Int = tokens[token]?.let(::parse) ?: fallback.toInt()
       return if (dark) {
         WidgetPalette(
           true,
-          0xFF1E1730.toInt(),
-          0xFFEDE5FF.toInt(),
-          0xFFB7AAD3.toInt(),
-          0xFFC9B8FF.toInt(),
-          0xFF4A3A8A.toInt(),
+          panel = color("panel", 0xFF0B1826),
+          ink = color("ink", 0xFFDCEBF0),
+          steel = color("steel", 0xFF8AA6B2),
+          seg = color("seg", 0xFF1F3A4F),
         )
       } else {
         WidgetPalette(
           false,
-          0xFFF6F0FF.toInt(),
-          0xFF1D1533.toInt(),
-          0xFF55496F.toInt(),
-          0xFF6B4FC8.toInt(),
-          0xFFDDD0FF.toInt(),
+          panel = color("panel", 0xFFFFFFFF),
+          ink = color("ink", 0xFF152633),
+          steel = color("steel", 0xFF4D6675),
+          seg = color("seg", 0xFFD3DDE3),
         )
+      }
+    }
+
+    /** `#rrggbbaa`, as the app writes its chrome, or `#rrggbb`. */
+    private fun parse(hex: String): Int? {
+      val digits = hex.removePrefix("#")
+      val value = digits.toLongOrNull(16) ?: return null
+      return when (digits.length) {
+        8 -> (((value and 0xFF) shl 24) or (value ushr 8)).toInt()
+        6 -> (0xFF000000L or value).toInt()
+        else -> null
       }
     }
   }
@@ -204,7 +196,7 @@ internal class WidgetPainter(
 
   /** The map's picture, top-left at ([x], [y]) in dp; nothing when there is none to draw. */
   fun map(map: WidgetMap, x: Float, y: Float) {
-    val picture = WidgetMapPicture.draw(map) ?: return
+    val picture = WidgetMapPicture.draw(context, map) ?: return
     canvas.save()
     canvas.scale(1f / scale, 1f / scale)
     canvas.drawBitmap(picture, x * scale, y * scale, null)
@@ -430,11 +422,11 @@ internal class WidgetPainter(
 
   /** [clear]: no panel behind it, for the widgets that sit on the wallpaper. */
   fun message(palette: WidgetPalette, title: String, clear: Boolean = false) {
-    if (!clear) background(palette.surface)
-    fill.color = palette.primaryContainer
+    if (!clear) background(palette.panel)
+    fill.color = palette.seg
     val r = min(widthDp, heightDp) * 0.2f
     canvas.drawPath(wobble(widthDp / 2f, heightDp / 2f - 12f, r, 8, 0.085f), fill)
-    val paint = display(min(16f, widthDp / 9f), palette.onSurface)
+    val paint = display(min(16f, widthDp / 9f), palette.ink)
     if (clear) onWallpaper(paint)
     textCentered(title, widthDp / 2f, heightDp / 2f + r + 12f, paint, widthDp - 24f)
   }
@@ -453,7 +445,7 @@ internal class WidgetPainter(
   }
 
   fun ground(palette: WidgetPalette, map: WidgetMap?, place: String?, friends: Map<String, WidgetFriend>) {
-    background(palette.surface)
+    background(palette.panel)
     val panel = groundPanelDp(heightDp)
     val mapH = heightDp - panel
     if (map != null) {
@@ -469,7 +461,7 @@ internal class WidgetPainter(
     }
     val pad = 14f
     val pct = map?.exploredPct?.toInt() ?: 0
-    val pctPaint = display(15f, palette.onSurface)
+    val pctPaint = display(15f, palette.ink)
     val pctText = "$pct%"
     val pctW = pctPaint.measureText(pctText)
     val titleY = mapH + 24f
@@ -478,7 +470,7 @@ internal class WidgetPainter(
       place ?: "Here",
       pad,
       titleY,
-      display(15f, palette.onSurface),
+      display(15f, palette.ink),
       widthDp - 2f * pad - pctW - 8f,
     )
     // Sixteen segments, filled in proportion.
@@ -489,7 +481,7 @@ internal class WidgetPainter(
     val segW = (widthDp - 2f * pad - gap * (segments - 1)) / segments
     val lit = if (pct <= 0) 0 else ((pct * segments + 99) / 100).coerceIn(1, segments)
     for (i in 0 until segments) {
-      fill.color = if (i < lit) FERN_DEEP.takeUnless { palette.dark } ?: FERN else withAlpha(palette.onSurface, 0.14f)
+      fill.color = if (i < lit) FERN_DEEP.takeUnless { palette.dark } ?: FERN else palette.seg
       val x = pad + i * (segW + gap)
       canvas.drawRoundRect(RectF(x, barTop, x + segW, barTop + barH), 2f, 2f, fill)
     }
@@ -506,7 +498,7 @@ internal class WidgetPainter(
     clear: Boolean = false,
     most: Int = 3,
   ) {
-    if (!clear) background(palette.surface)
+    if (!clear) background(palette.panel)
     val shown = friends.take(if (widthDp < 220f) min(most, 2) else most)
     if (shown.isEmpty()) return
     val pad = if (clear) 2f else 10f
@@ -524,8 +516,8 @@ internal class WidgetPainter(
       statusShape(presence ?: WidgetPresence.UNKNOWN, cx, cy, r, colorOf(friend.color))
       val inner = r * 0.6f
       sigil(friend.sigil, RectF(cx - inner, cy - inner * 0.8f, cx + inner, cy + inner * 0.8f), NAVY)
-      val name = display(13.5f, palette.onSurface)
-      val place = body(11.5f, palette.secondary, bold = clear)
+      val name = display(13.5f, palette.ink)
+      val place = body(11.5f, palette.steel, bold = clear)
       val nameText = friend.name.ifBlank { "Friend" }
       val placeText = if (presence == null) WAITING else friend.place ?: presence.label
       if (clear) {
@@ -552,7 +544,7 @@ internal class WidgetPainter(
   }
 
   fun friendMap(palette: WidgetPalette, map: WidgetMap?, friend: WidgetFriend?, friends: Map<String, WidgetFriend>) {
-    background(palette.surface)
+    background(palette.panel)
     val panel = FRIEND_PANEL_DP
     val mapH = heightDp - panel
     if (map != null) {
@@ -577,14 +569,14 @@ internal class WidgetPainter(
       friend?.name?.ifBlank { "Friend" } ?: "Friend",
       nameX,
       mapH + 23f,
-      display(15.5f, if (palette.dark) friendColor(friend) else palette.onSurface),
+      display(15.5f, if (palette.dark) friendColor(friend) else palette.ink),
       widthDp - pad - nameX,
     )
     text(
       friend?.place ?: map?.place ?: "",
       pad,
       mapH + 40f,
-      body(12f, palette.secondary),
+      body(12f, palette.steel),
       widthDp - 2f * pad,
     )
   }
@@ -595,7 +587,7 @@ internal class WidgetPainter(
    * asked to keep that much of the picture clear of markers ([stopListClearDp]).
    */
   fun stop(palette: WidgetPalette, map: WidgetMap, friends: Map<String, WidgetFriend>) {
-    background(palette.surface)
+    background(palette.panel)
     map(map, 0f, 0f)
     val here = map.pins.mapNotNull { friends[it.endpoint] }
     val rows = if (stopHasList(heightDp)) min(here.size, STOP_LIST_ROWS) else 0
@@ -636,16 +628,16 @@ internal class WidgetPainter(
         widthDp - STOP_CARD_MARGIN,
         heightDp - STOP_CARD_MARGIN,
       )
-    fill.color = palette.surface
+    fill.color = palette.panel
     canvas.drawRoundRect(card, 18f, 18f, fill)
     here.take(rows).forEachIndexed { i, friend ->
       val mid = card.top + STOP_CARD_PAD + (i + 0.5f) * STOP_ROW_DP
       fill.color = friendColor(friend)
       canvas.drawCircle(card.left + 16f, mid, 5f, fill)
-      val name = display(13.5f, palette.onSurface)
+      val name = display(13.5f, palette.ink)
       val fitted = fit(friend.name.ifBlank { "Friend" }, name, card.width() * 0.5f)
       canvas.drawText(fitted, card.left + 30f, mid + 5f, name)
-      val place = body(12f, palette.secondary)
+      val place = body(12f, palette.steel)
       val placeText =
         fit(friend.place ?: map.place ?: "", place, card.width() - 30f - name.measureText(fitted) - 26f)
       canvas.drawText(placeText, card.right - 14f - place.measureText(placeText), mid + 4.5f, place)

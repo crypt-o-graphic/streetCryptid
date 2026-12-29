@@ -1,0 +1,9 @@
+# The library's whole surface is its two JNI functions. Everything else (RN Skia's inline
+# wrappers, compiled into this library a second time) stays local, so the linker can drop
+# what the map never reaches and nothing here can be bound from another library.
+{
+  global:
+    Java_com_unrealjune_irohlocation_widget_WidgetMapPicture_*;
+  local:
+    *;
+};

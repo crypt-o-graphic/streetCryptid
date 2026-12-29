@@ -13,6 +13,47 @@ applyKotlinExpoModulesCorePlugin()
 useCoreDependencies()
 useExpoPublishing()
 
+// ---- The widget map renderer (src/main/cpp, ../cpp/widget-map) ----
+//
+// A home screen widget's map is drawn by the app's own map raster on a bare Hermes runtime
+// with RN Skia's bindings over CPU Skia. `libscwidgetmap.so` links the app's own Hermes and
+// JSI (prefab), and Skia statically from the package RN Skia builds from.
+def repoRoot = file("$projectDir/../../..")
+def nodeModulesDir = new File(repoRoot, "node_modules")
+def rnSkiaDir = new File(nodeModulesDir, "@shopify/react-native-skia")
+def skiaLibsDir = new File(nodeModulesDir, "react-native-skia-android/libs")
+
+// The ABIs the app is being built for (PR builds pass one, releases all).
+def widgetMapAbis = {
+  def value = project.findProperty("reactNativeArchitectures")
+  value ? value.toString().split(",").collect { it.trim() } : ["armeabi-v7a", "x86", "x86_64", "arm64-v8a"]
+}
+
+// The renderer's JavaScript, as bytecode for the app's Hermes: compiled by the `hermesc` of
+// the `hermes-compiler` package, the one React Native compiles the app's own bundle with
+// (the same release as hermes-android). Never committed; an asset of this module.
+def widgetMapAssets = layout.buildDirectory.dir("generated/widget-map/assets")
+def hermescBin = {
+  def os = System.getProperty("os.name").toLowerCase()
+  def dir = os.contains("mac") ? "osx-bin" : os.contains("win") ? "win64-bin" : "linux64-bin"
+  new File(nodeModulesDir, "hermes-compiler/hermesc/${dir}/${os.contains('win') ? 'hermesc.exe' : 'hermesc'}")
+}
+def buildWidgetMapBundle = tasks.register("buildWidgetMapBundle", Exec) {
+  description = "Bundles src/features/map/widget and compiles it to Hermes bytecode."
+  def script = new File(repoRoot, "scripts/build-widget-map.sh")
+  def out = widgetMapAssets.map { it.file("widget-map.hbc") }
+  inputs.files(fileTree(new File(repoRoot, "src")) {
+    include "**/*.ts", "**/*.tsx", "**/*.json"
+    exclude "**/__tests__/**", "**/__fixtures__/**"
+  }).withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.files(script, new File(repoRoot, "scripts/build-widget-map.ts"), new File(repoRoot, "bun.lock"))
+    .withPathSensitivity(PathSensitivity.RELATIVE)
+  inputs.file(hermescBin())
+  outputs.file(out)
+  workingDir repoRoot
+  commandLine "bash", script.absolutePath, "--hermesc", hermescBin().absolutePath, "--out", out.get().asFile.absolutePath
+}
+
 android {
   namespace "com.unrealjune.irohlocation"
   compileSdk safeExtGet("compileSdkVersion", 35)
@@ -21,6 +62,44 @@ android {
     minSdk safeExtGet("minSdkVersion", 24)
     // Applied to the app's R8 pass (on by default for release since Expo SDK 58).
     consumerProguardFiles "consumer-rules.pro"
+
+    externalNativeBuild {
+      cmake {
+        abiFilters(*widgetMapAbis())
+        targets "scwidgetmap"
+        arguments "-DANDROID_STL=c++_shared",
+          "-DANDROID_SUPPORT_FLEXIBLE_PAGE_SIZES=ON",
+          "-DRN_SKIA_DIR=${rnSkiaDir.absolutePath}",
+          "-DSKIA_LIBS_PATH=${skiaLibsDir.absolutePath}"
+      }
+    }
+  }
+
+  buildTypes {
+    debug {
+      externalNativeBuild {
+        cmake {
+          arguments "-DSC_HERMES_DEBUGGER=ON"
+        }
+      }
+    }
+  }
+
+  externalNativeBuild {
+    cmake {
+      path file("src/main/cpp/CMakeLists.txt")
+    }
+  }
+
+  buildFeatures {
+    prefab true
+  }
+
+  // The app packages these once; this module only links against them.
+  packagingOptions {
+    jniLibs {
+      excludes += ["**/libc++_shared.so", "**/libjsi.so", "**/libhermesvm.so", "**/libfbjni.so", "**/libreactnative.so"]
+    }
   }
 
   // Per-ABI libiroh_location.so produced by `cargo ndk`. Drop them under
@@ -28,11 +107,19 @@ android {
   sourceSets {
     main {
       jniLibs.srcDirs += ['src/main/jniLibs']
+      assets.srcDir(widgetMapAssets.get().asFile)
     }
   }
 }
 
+tasks.named("preBuild") { dependsOn(buildWidgetMapBundle) }
+
 dependencies {
+  // For the widget map renderer's native library alone: JSI and Hermes, as prefab packages.
+  // Versions are substituted by the React Native Gradle plugin.
+  implementation "com.facebook.react:react-android"
+  implementation "com.facebook.react:hermes-android"
+
   // JNA MUST be the @aar variant on Android — it bundles libjnidispatch.so per ABI.
   // The plain jar (pulled transitively by UniFFI) crashes at runtime on device.
   implementation "net.java.dev.jna:jna:5.14.0@aar"

@@ -9,6 +9,7 @@ import android.content.Context
 import android.content.Intent
 import android.content.res.Configuration
 import android.os.Bundle
+import android.os.Debug
 import android.os.SystemClock
 import android.util.Log
 import android.widget.RemoteViews
@@ -253,6 +254,7 @@ internal object WidgetRefresher {
 
   private suspend fun run(app: Context, reason: String) {
     val startedAt = SystemClock.elapsedRealtime()
+    val heapStart = Debug.getNativeHeapAllocatedSize()
     val manager = AppWidgetManager.getInstance(app) ?: return
     val metrics = app.resources.displayMetrics
     val scale = min(metrics.density, 2f)
@@ -277,12 +279,11 @@ internal object WidgetRefresher {
     // Every widget follows the system: its panel here, and the map the core is asked for.
     val night = WidgetPalette.isNight(app)
     drawnNight = night
-    val light = WidgetPalette.of(app, night)
 
     val seed = runCatching { KeystoreDeviceSecrets(app).identitySecret() }.getOrNull()
     if (seed == null) {
       for (instance in instances) {
-        show(app, manager, instance, painter(app, instance).apply { message(light, OPEN_APP, instance.kind.clear) })
+        show(app, manager, instance, painter(app, instance).apply { message(WidgetPalette.of(null, night), OPEN_APP, instance.kind.clear) })
       }
       Log.i(TAG, "refresh outcome=no_identity friends=0 maps=0 widgets=${instances.size} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason")
       return
@@ -348,7 +349,11 @@ internal object WidgetRefresher {
         )
     seed.fill(0)
 
+    // The panel and words take the app's chrome for its colour scheme, as the maps take its
+    // palette (the core puts that in each map's request).
+    val palette = WidgetPalette.of(scene.chrome, night)
     val friends = scene.friends
+    val mapCount = scene.maps.size
     val byEndpoint = friends.byEndpoint()
     val roster = lazy { roster(app) }
     val now = System.currentTimeMillis()
@@ -366,16 +371,16 @@ internal object WidgetRefresher {
         WidgetKind.GROUND -> {
           val p = painter(app, instance)
           val map = maps.firstOrNull()
-          if (map == null) p.message(light, OPEN_APP) else p.ground(light, map, scene.ownPlace, byEndpoint)
+          if (map == null) p.message(palette, OPEN_APP) else p.ground(palette, map, scene.ownPlace, byEndpoint)
           show(app, manager, instance, p)
         }
         WidgetKind.FRIENDS -> {
           val p = painter(app, instance)
           val people = people(app, instance.id, friends, byEndpoint, roster)
           when {
-            notReady -> p.message(light, OPEN_APP)
-            people.isEmpty() -> p.message(light, NO_FRIENDS)
-            else -> p.friends(light, people, now)
+            notReady -> p.message(palette, OPEN_APP)
+            people.isEmpty() -> p.message(palette, NO_FRIENDS)
+            else -> p.friends(palette, people, now)
           }
           show(app, manager, instance, p)
         }
@@ -383,9 +388,9 @@ internal object WidgetRefresher {
           val p = painter(app, instance)
           val people = people(app, instance.id, friends, byEndpoint, roster)
           when {
-            notReady -> p.message(light, OPEN_APP, clear = true)
-            people.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
-            else -> p.friends(light, people, now, clear = true)
+            notReady -> p.message(palette, OPEN_APP, clear = true)
+            people.isEmpty() -> p.message(palette, NO_FRIENDS, clear = true)
+            else -> p.friends(palette, people, now, clear = true)
           }
           show(app, manager, instance, p)
         }
@@ -394,10 +399,10 @@ internal object WidgetRefresher {
           val chosen = chosenFriend(app, instance.id)
           val friend = if (chosen == null) friends.firstOrNull() else byEndpoint[chosen]
           when {
-            notReady -> p.message(light, OPEN_APP, clear = true)
-            friends.isEmpty() -> p.message(light, NO_FRIENDS, clear = true)
-            friend == null -> p.message(light, NO_POSITION, clear = true)
-            else -> p.friends(light, listOf(friend.person()), now, clear = true, most = 1)
+            notReady -> p.message(palette, OPEN_APP, clear = true)
+            friends.isEmpty() -> p.message(palette, NO_FRIENDS, clear = true)
+            friend == null -> p.message(palette, NO_POSITION, clear = true)
+            else -> p.friends(palette, listOf(friend.person()), now, clear = true, most = 1)
           }
           show(app, manager, instance, p)
         }
@@ -407,17 +412,17 @@ internal object WidgetRefresher {
           val chosen = chosenFriend(app, instance.id)
           val friend = (chosen ?: map?.pins?.firstOrNull()?.endpoint)?.let { byEndpoint[it] } ?: friends.firstOrNull().takeIf { chosen == null }
           when {
-            notReady -> p.message(light, OPEN_APP)
-            friends.isEmpty() -> p.message(light, NO_FRIENDS)
-            map == null -> p.message(light, NO_POSITION)
-            else -> p.friendMap(light, map, friend, byEndpoint)
+            notReady -> p.message(palette, OPEN_APP)
+            friends.isEmpty() -> p.message(palette, NO_FRIENDS)
+            map == null -> p.message(palette, NO_POSITION)
+            else -> p.friendMap(palette, map, friend, byEndpoint)
           }
           show(app, manager, instance, p)
         }
         WidgetKind.FRIENDS_MAP -> {
           if (maps.isEmpty()) {
             val p = painter(app, instance)
-            p.message(light, if (notReady) OPEN_APP else NO_FRIENDS)
+            p.message(palette, if (notReady) OPEN_APP else NO_FRIENDS)
             show(app, manager, instance, p)
           } else {
             // One stop at a time, and the clock says which: the same one for five minutes,
@@ -427,19 +432,28 @@ internal object WidgetRefresher {
             stops = maxOf(stops, maps.size)
             val turn = ((now / STOP_TURN_MS) % maps.size).toInt()
             val p = painter(app, instance)
-            p.stop(light, maps[turn], byEndpoint)
+            p.stop(palette, maps[turn], byEndpoint)
             show(app, manager, instance, p)
           }
         }
       }
     }
     turnStops(app, stops > 1)
+    // The map runtime is a JavaScript heap nothing needs until the next refresh.
+    val heapBefore = Debug.getNativeHeapAllocatedSize()
+    val drawn = WidgetMapPicture.end()
+    fun mb(bytes: Long) = "%.1f".format(bytes / 1_048_576.0)
     // Counts and timings only: where anyone is never reaches the log.
     Log.i(
       TAG,
-      "refresh outcome=${scene.read.outcome} pull=$pull friends=${friends.size} maps=${scene.maps.size} " +
-        "tiles=${scene.maps.sumOf { it.tiles.size }} opened=${scene.read.opened} widgets=${instances.size} " +
-        "scene_ms=${scene.totalMs} ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason" +
+      "refresh outcome=${scene.read.outcome} pull=$pull friends=${friends.size} maps=$mapCount " +
+        "drawn=${drawn.drawn} draw_failed=${drawn.failed} tile_kb=${drawn.tileBytes / 1024} " +
+        "opened=${scene.read.opened} widgets=${instances.size} scene_ms=${scene.totalMs} " +
+        "engine_ms=${drawn.engineMicros / 1000} draw_ms=${drawn.drawMicros / 1000} " +
+        "each=${drawn.maps.joinToString(",")} " +
+        "heap_mb=${mb(heapStart)} heap_peak_mb=${mb(drawn.heapPeak)} heap_held_mb=${mb(heapBefore)} " +
+        "heap_end_mb=${mb(Debug.getNativeHeapAllocatedSize())} " +
+        "ms=${SystemClock.elapsedRealtime() - startedAt} reason=$reason" +
         (scene.read.error?.let { " error=$it" } ?: ""),
     )
   }
