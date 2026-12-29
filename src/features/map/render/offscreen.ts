@@ -8,7 +8,9 @@ import { Skia, type SkImage, type SkPicture } from '@shopify/react-native-skia';
  *   image stays a GPU texture.
  * - `ui`: the on-screen canvas. Skia's GPU contexts are per thread, so the image
  *   has to be copied back to CPU memory (`makeNonTextureImage`) for the UI
- *   thread to upload it again.
+ *   thread to upload it again. Where Skia has no GPU at all (a home screen
+ *   widget draws its map on the CPU, `map/widget`), the snapshot already is
+ *   in CPU memory and is the image.
  *
  * `drawAsImageFromPicture` always does the `ui` copy. That copy is a GPU→CPU
  * readback, so it also waits for the GPU to finish everything queued before it:
@@ -43,7 +45,7 @@ export function renderPicture(
       surface.getCanvas().drawPicture(picture);
       surface.flush();
       const image = surface.makeImageSnapshot();
-      if (consumer === 'same-thread') return image;
+      if (consumer === 'same-thread' || !isTextureBacked(image)) return image;
       try {
         return image.makeNonTextureImage();
       } finally {
@@ -55,4 +57,14 @@ export function renderPicture(
   } finally {
     picture.dispose();
   }
+}
+
+/**
+ * Whether `image` lives on the GPU. Every offscreen surface in the app does, so
+ * this is true there. RN Skia has the method natively and leaves it out of its
+ * TypeScript type; an image without it is taken to be a texture, as before.
+ */
+function isTextureBacked(image: SkImage): boolean {
+  const probe = (image as SkImage & { isTextureBacked?: () => boolean }).isTextureBacked;
+  return typeof probe === 'function' ? probe.call(image) : true;
 }

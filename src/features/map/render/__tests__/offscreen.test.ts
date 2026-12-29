@@ -54,6 +54,25 @@ describe('offscreen image ownership', () => {
     expect(cpuImage.dispose).not.toHaveBeenCalled();
   });
 
+  it('reads a texture back, and hands on an image that is already in CPU memory', () => {
+    const raster = {
+      isTextureBacked: () => false,
+      makeNonTextureImage: jest.fn(),
+      dispose: jest.fn(),
+    };
+    surface.makeImageSnapshot.mockReturnValueOnce(raster as never);
+    expect(renderPicture(picture, 100, 80, 'ui')).toBe(raster);
+    expect(raster.makeNonTextureImage).not.toHaveBeenCalled();
+    expect(raster.dispose).not.toHaveBeenCalled();
+    expect(picture.dispose).toHaveBeenCalledTimes(1);
+    jest.clearAllMocks();
+
+    const onGpu = { ...texture, isTextureBacked: () => true };
+    surface.makeImageSnapshot.mockReturnValueOnce(onGpu);
+    expect(renderPicture(picture, 100, 80, 'ui')).toBe(cpuImage);
+    expect(onGpu.dispose).toHaveBeenCalledTimes(1);
+  });
+
   it('releases the surface when drawing throws', () => {
     canvas.drawPicture.mockImplementationOnce(() => {
       throw new Error('draw failed');

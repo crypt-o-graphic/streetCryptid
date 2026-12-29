@@ -1,6 +1,11 @@
-// THROWAWAY: a cut-down twin of RN Skia's JsiSkApi that installs only what the map's
-// region raster calls (see `grep Skia\. out/bundle.js`). Uses RN Skia's own, unmodified
-// wrapper headers; only the top-level Api object is replaced. For the binary-size question.
+// RN Skia's `Skia` object, holding only what the app's map raster calls.
+//
+// RN Skia's own JsiSkApi installs every factory it has (fonts, paragraphs, SVG, video,
+// animated images…), and each one drags its part of Skia into the binary. A widget draws
+// one thing, the region raster (`src/features/map/render/region-shader.ts`), and that
+// calls thirteen entry points. The wrappers behind them are RN Skia's, unmodified; only
+// this top-level object is ours. A raster change that reaches for another `Skia.*` fails
+// in the widget with "undefined is not a function": add it here.
 #pragma once
 #include <memory>
 
@@ -31,13 +36,13 @@
 namespace RNSkia {
 namespace jsi = facebook::jsi;
 
-class SlimSkApi : public JsiSkNativeObject<SlimSkApi> {
+class WidgetSkApi : public JsiSkNativeObject<WidgetSkApi> {
 public:
   static constexpr const char *CLASS_NAME = "Api";
   size_t getMemoryPressure() override { return 8192; }
 
-  explicit SlimSkApi(const std::shared_ptr<RNSkPlatformContext> &context)
-      : JsiSkNativeObject<SlimSkApi>(context),
+  explicit WidgetSkApi(const std::shared_ptr<RNSkPlatformContext> &context)
+      : JsiSkNativeObject<WidgetSkApi>(context),
         _imageFactory(std::make_shared<JsiSkImageFactory>(context)),
         _dataFactory(std::make_shared<JsiSkDataFactory>(context)),
         _pathEffectFactory(std::make_shared<JsiSkPathEffectFactory>(context)),
@@ -88,24 +93,24 @@ public:
   }
 
   static void definePrototype(jsi::Runtime &runtime, jsi::Object &prototype) {
-    installHostMethod(runtime, prototype, "Paint", &SlimSkApi::Paint);
-    installHostMethod(runtime, prototype, "Matrix", &SlimSkApi::Matrix);
-    installHostMethod(runtime, prototype, "XYWHRect", &SlimSkApi::XYWHRect);
+    installHostMethod(runtime, prototype, "Paint", &WidgetSkApi::Paint);
+    installHostMethod(runtime, prototype, "Matrix", &WidgetSkApi::Matrix);
+    installHostMethod(runtime, prototype, "XYWHRect", &WidgetSkApi::XYWHRect);
     installHostMethod(runtime, prototype, "PictureRecorder",
-                      &SlimSkApi::PictureRecorder);
-    installHostMethod(runtime, prototype, "Color", &SlimSkApi::Color);
-    installGetter(runtime, prototype, "Image", &SlimSkApi::getImageFactory);
-    installGetter(runtime, prototype, "Data", &SlimSkApi::getDataFactory);
+                      &WidgetSkApi::PictureRecorder);
+    installHostMethod(runtime, prototype, "Color", &WidgetSkApi::Color);
+    installGetter(runtime, prototype, "Image", &WidgetSkApi::getImageFactory);
+    installGetter(runtime, prototype, "Data", &WidgetSkApi::getDataFactory);
     installGetter(runtime, prototype, "PathEffect",
-                  &SlimSkApi::getPathEffectFactory);
-    installGetter(runtime, prototype, "Path", &SlimSkApi::getPathFactory);
+                  &WidgetSkApi::getPathEffectFactory);
+    installGetter(runtime, prototype, "Path", &WidgetSkApi::getPathFactory);
     installGetter(runtime, prototype, "PathBuilder",
-                  &SlimSkApi::getPathBuilderFactory);
+                  &WidgetSkApi::getPathBuilderFactory);
     installGetter(runtime, prototype, "MaskFilter",
-                  &SlimSkApi::getMaskFilterFactory);
+                  &WidgetSkApi::getMaskFilterFactory);
     installGetter(runtime, prototype, "RuntimeEffect",
-                  &SlimSkApi::getRuntimeEffectFactory);
-    installGetter(runtime, prototype, "Surface", &SlimSkApi::getSurfaceFactory);
+                  &WidgetSkApi::getRuntimeEffectFactory);
+    installGetter(runtime, prototype, "Surface", &WidgetSkApi::getSurfaceFactory);
   }
 
 private:
