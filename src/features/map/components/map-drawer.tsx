@@ -248,7 +248,11 @@ export function MapDrawer({
    * under it. Resolve it in ONE place and push the correction back to the caller below.
    */
   const effective = clampDetent(detent, detents);
-  const resolved = heights[effective];
+  // A stop whose height is not known yet (its body has not measured) stands at the one-line
+  // height until it is. At 0 the body never measured at all when the app opened straight onto
+  // FRIENDS, which a link from a widget does, and the island never appeared.
+  const measured = heights[effective] > 0;
+  const resolved = measured ? heights[effective] : heights.collapsed;
   /**
    * Whether the body is a list with somewhere to scroll where the drawer is now — at ANY detent.
    *
@@ -303,7 +307,8 @@ export function MapDrawer({
   useEffect(() => {
     if (resolved <= 0) return;
     if (!animated.current) {
-      animated.current = true;
+      // Still placed once the stop's own height arrives: only a move from a known height springs.
+      animated.current = measured;
       height.value = resolved;
       return;
     }
@@ -311,7 +316,7 @@ export function MapDrawer({
     // `height` is a shared value — a stable ref, and listing it would make this a hook argument
     // the body is not allowed to modify. `resolved` is the real input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolved]);
+  }, [resolved, measured]);
 
   // Hand the correction back, so the caller's state stops describing a stop that no longer exists.
   // An effect rather than a render-time call: `onDetentChange` is the parent's setState.
