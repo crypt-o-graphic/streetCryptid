@@ -665,6 +665,7 @@ enum BackgroundWakeLedger {
     out["kit_on_disk"] =
       WakeShared.kitFile.map { FileManager.default.fileExists(atPath: $0.path) } ?? false
     WakeExtensionLedger.snapshot(into: &out)
+    WidgetLedger.snapshot(into: &out)
     silentSnapshot(into: &out)
   }
 
@@ -842,6 +843,7 @@ enum BackgroundWakeLedger {
       silentDeadline, silentSkipped, silentFix, silentUploadFailed,
     ]
     WakeExtensionLedger.reset()
+    WidgetLedger.reset()
     for key in [
       wakes, bgLaunches, jsBoots, cpuTotal, cpuMax, wallTotal, wallAtCpuMax, syncs, dropped,
       windowsOrphaned,

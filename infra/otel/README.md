@@ -416,6 +416,17 @@ process, and are recorded three ways because that process can be ended at any li
   `widget.maps` drawn, `widget.streets` (how many had tiles under them),
   `widget.bundles_dropped` (tile bundles deleted because no position in hand needed them)
   and `widget.total_ms`. No attribute carries a coordinate or a place name.
+- `wake.widget_*` on the app's next `device.health`, durable counters the iOS widget extension
+  keeps in the App Group (`WidgetLedger`), because the widget ships no spans and a pass iOS kills
+  writes no log line: `widget_begun`, `widget_ended`, `widget_died` (began in a process that is
+  gone and never ended, counted by the next pass) split into `widget_died_core` (in the receive
+  or the tiles) and `widget_died_draw` (drawing maps), `widget_died_footprint_max` (bytes, the
+  footprint a pass that died drawing had when the core answered), `widget_footprint_peak_max`
+  and `widget_last_footprint_peak` (bytes; the limit is about 30 MB), `widget_maps_drawn` /
+  `_failed`, `widget_not_ready`, `widget_wall_ms_total` / `_max`, `widget_open` (passes open
+  now; above zero with an old `widget_last_age_ms` is a death not counted yet) and
+  `widget_last_outcome`. A death is memory or WidgetKit's time limit; a peak near the limit
+  says which. Android's widget runs in the app's process and is covered by `process.memory`.
 - `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
   Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter
   per outcome, `ext_fix_fresh`, `ext_iroh_finished`, `ext_iroh_fetched`, `ext_wall_ms_total` /

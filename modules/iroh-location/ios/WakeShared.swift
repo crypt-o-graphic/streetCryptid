@@ -312,6 +312,133 @@ enum WakeExtensionLedger {
   }
 }
 
+/// The widget extension's durable account of itself, in the App Group's defaults, reported by the
+/// app on its next `device.health` as `wake.widget_*`.
+///
+/// A widget has about 30 MB and draws maps with the app's own renderer, and a pass iOS kills for
+/// memory writes no log line and ships nothing. So a pass is counted when it begins and when it
+/// ends, and one that began in a process that is gone is counted by the next (`widget_died`),
+/// with how far it had got: `died_core` in the receive and the tiles, `died_draw` in the maps.
+///
+/// WidgetKit runs several passes at once in one process, so what is open is a count beside the
+/// process that opened it; another process finding it non-zero is what a death looks like. The
+/// widget writes; the app reads and resets. The open marks are never reset.
+enum WidgetLedger {
+  private static let prefix = "sc.widget."
+  private static var defaults: UserDefaults? { WakeShared.defaults }
+  private static let lock = NSLock()
+
+  private static let counters = [
+    "begun", "ended", "died", "died_core", "died_draw", "not_ready", "maps_drawn", "maps_failed",
+  ]
+  private static let gauges = [
+    "wall_ms_total", "wall_ms_max", "footprint_peak_max", "died_footprint_max",
+  ]
+
+  private static func bump(_ defaults: UserDefaults, _ name: String, by amount: Int = 1) {
+    guard amount != 0 else { return }
+    defaults.set(defaults.integer(forKey: prefix + name) + amount, forKey: prefix + name)
+  }
+
+  private static func raise(_ defaults: UserDefaults, _ name: String, to value: Int) {
+    if value > defaults.integer(forKey: prefix + name) {
+      defaults.set(value, forKey: prefix + name)
+    }
+  }
+
+  private static func nowMs() -> Double { Date().timeIntervalSince1970 * 1000 }
+
+  /// A pass has started.
+  static func begin() {
+    guard let defaults else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    let pid = Int(getpid())
+    let open = defaults.integer(forKey: prefix + "open")
+    if defaults.integer(forKey: prefix + "open_pid") != pid {
+      if open > 0 {
+        // Passes another process began and never ended: it was killed inside them.
+        bump(defaults, "died", by: open)
+        bump(
+          defaults, defaults.integer(forKey: prefix + "open_drawing") > 0 ? "died_draw" : "died_core",
+          by: open)
+        raise(defaults, "died_footprint_max", to: defaults.integer(forKey: prefix + "open_footprint"))
+      }
+      defaults.set(pid, forKey: prefix + "open_pid")
+      defaults.set(0, forKey: prefix + "open")
+      defaults.set(0, forKey: prefix + "open_drawing")
+      defaults.set(0, forKey: prefix + "open_footprint")
+    }
+    bump(defaults, "open")
+    bump(defaults, "begun")
+    defaults.set(nowMs(), forKey: prefix + "last_at_ms")
+  }
+
+  /// The core has answered and the maps are about to be drawn, at this footprint. It is the
+  /// last reading a pass killed while drawing leaves behind.
+  static func drawing(footprint: UInt64) {
+    guard let defaults else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    bump(defaults, "open_drawing")
+    raise(defaults, "open_footprint", to: Int(footprint))
+  }
+
+  /// A pass has ended. `drawing` says whether it reached `drawing(footprint:)`.
+  static func end(
+    outcome: String, drawing: Bool, mapsDrawn: Int, mapsFailed: Int, wallMs: Int,
+    footprintPeak: UInt64
+  ) {
+    guard let defaults else { return }
+    lock.lock()
+    defer { lock.unlock() }
+    bump(defaults, "ended")
+    if outcome == "not_ready" { bump(defaults, "not_ready") }
+    bump(defaults, "maps_drawn", by: mapsDrawn)
+    bump(defaults, "maps_failed", by: mapsFailed)
+    bump(defaults, "wall_ms_total", by: wallMs)
+    raise(defaults, "wall_ms_max", to: wallMs)
+    raise(defaults, "footprint_peak_max", to: Int(footprintPeak))
+    defaults.set(outcome, forKey: prefix + "last_outcome")
+    defaults.set(Int(footprintPeak), forKey: prefix + "last_footprint_peak")
+    if defaults.integer(forKey: prefix + "open_pid") == Int(getpid()) {
+      let open = max(0, defaults.integer(forKey: prefix + "open") - 1)
+      defaults.set(open, forKey: prefix + "open")
+      if drawing {
+        defaults.set(
+          max(0, defaults.integer(forKey: prefix + "open_drawing") - 1),
+          forKey: prefix + "open_drawing")
+      }
+      if open == 0 { defaults.set(0, forKey: prefix + "open_footprint") }
+    }
+  }
+
+  /// For the app's `device.health`: every counter as `widget_<name>`, plus what the last pass
+  /// said. `widget_open` above zero with an old `widget_last_age_ms` is a death not yet counted.
+  static func snapshot(into out: inout [String: Any]) {
+    guard let defaults else { return }
+    for name in counters + gauges {
+      out["widget_" + name] = defaults.integer(forKey: prefix + name)
+    }
+    out["widget_open"] = defaults.integer(forKey: prefix + "open")
+    if let last = defaults.object(forKey: prefix + "last_at_ms") as? Double {
+      out["widget_last_age_ms"] = Int(max(0, nowMs() - last))
+    }
+    if let outcome = defaults.string(forKey: prefix + "last_outcome") {
+      out["widget_last_outcome"] = outcome
+    }
+    if let peak = defaults.object(forKey: prefix + "last_footprint_peak") as? Int {
+      out["widget_last_footprint_peak"] = peak
+    }
+  }
+
+  /// Clear the counters, with `BackgroundWakeLedger.reset()`. The `last_*` and open marks stay.
+  static func reset() {
+    guard let defaults else { return }
+    for name in counters + gauges { defaults.removeObject(forKey: prefix + name) }
+  }
+}
+
 /// Friends' names for the widget, which has no other way to learn them: the app's friend list
 /// is JavaScript's. Names and sigils only, keyed by endpoint id. Never a position: those stay in
 /// the session store, one per friend (`widget_receive.rs`).

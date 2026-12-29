@@ -145,12 +145,22 @@ enum Loader {
   }
 
   static func load(_ asks: [WidgetAsk], pull: Bool) async -> Scene {
+    // Counted before anything else: a pass iOS kills leaves nothing but this (`WidgetLedger`).
+    WidgetLedger.begin()
+    let began = Date()
+    let finish = { (outcome: String, drawing: Bool, drawn: Int, failed: Int) in
+      WidgetLedger.end(
+        outcome: outcome, drawing: drawing, mapsDrawn: drawn, mapsFailed: failed,
+        wallMs: Int(Date().timeIntervalSince(began) * 1000),
+        footprintPeak: SCWidgetMapRenderer.footprintPeak())
+    }
     let (seed, status) = WakeShared.identity()
     guard let seed, let root = WakeShared.movedStateRoot, let data = WidgetRoster.file,
       let cache = WidgetRoster.tileCache
     else {
       // Before the first unlock, or before the app has run since the state moved to the group.
       NSLog("[sc-widget] not_ready keychain=\(status) state=\(WakeShared.movedStateRoot != nil)")
+      finish("not_ready", false, 0, 0)
       return Scene(note: "Open streetCryptid")
     }
     var scene = await widgetScene(
@@ -159,6 +169,7 @@ enum Loader {
     let read = scene.read
     guard read.outcome != "not_ready" else {
       NSLog("[sc-widget] not_ready friends=\(scene.friends.count)")
+      finish("not_ready", false, 0, 0)
       return Scene(note: "Open streetCryptid")
     }
     // The maps leave the scene here, so that each one's tiles go as soon as it is drawn.
@@ -166,12 +177,14 @@ enum Loader {
     scene.maps = []
     let (count, afterCore) = (maps.count, SCWidgetMapRenderer.footprint())
     let corePeak = SCWidgetMapRenderer.footprintPeak()
+    WidgetLedger.drawing(footprint: afterCore)
     let megabytes = { (bytes: UInt64) in String(format: "%.1f", Double(bytes) / 1_048_576) }
     var pictures: [MapPicture] = []
-    var (drawMs, engineMs, tileBytes, drawn) = (0.0, 0.0, 0, 0)
+    var (drawMs, engineMs, tileBytes, drawn, wanted) = (0.0, 0.0, 0, 0, 0)
     while !maps.isEmpty {
       let map = maps.removeFirst()
       tileBytes += map.tiles.reduce(0) { $0 + $1.count }
+      wanted += map.width > 0 && map.height > 0 ? 1 : 0
       // One map at a time, each in a pool of its own: nothing of one is still held while the
       // next is drawn except its finished picture.
       autoreleasepool {
@@ -185,6 +198,7 @@ enum Loader {
     // The engine is a JavaScript heap of several megabytes that a widget has no use for
     // between passes, and starting another costs a few milliseconds.
     SCWidgetMapRenderer.endEngine()
+    finish(read.outcome, true, drawn, wanted - drawn)
     NSLog(
       "[sc-widget] \(read.outcome) friends=\(scene.friends.count) opened=\(read.opened) "
         + "answered=\(read.answered)/\(read.namespaces) maps=\(count) drawn=\(drawn) "

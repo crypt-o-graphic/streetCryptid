@@ -298,7 +298,9 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     and the raster draws no text. Memory is the constraint, about 30 MB on a phone: maps are
     drawn at 2 px a point (3 peaked at 29 MB on the simulator), frame only, one at a time,
     and the runtime is ended after each pass (kept, the process rests 6 MB higher). Every
-    pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`. The iOS target is in every build
+    pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`. A pass iOS kills logs nothing, so
+    `WidgetLedger` counts each pass's beginning and ending in the App Group and the app
+    reports them as `wake.widget_*` (`widget_died`, `widget_footprint_peak_max`). The iOS target is in every build
     (iOS 17 and later) and has not run on a physical phone yet; Android compiles the same
     C++ into `libscwidgetmap.so` behind one JNI call (`WidgetMapJni.cpp`,
     `WidgetMapPicture.kt`) and runs the bundle from the APK's assets. It must
