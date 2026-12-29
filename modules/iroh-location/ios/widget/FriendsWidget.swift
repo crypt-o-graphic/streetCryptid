@@ -386,7 +386,75 @@ struct MapView: View {
   var cards = true
   let now: Date
 
+  /// A friend on the map, with where their card and name go.
+  private struct Placed {
+    let id: String
+    let friend: Friend
+    let at: CGPoint
+    let fill: Color
+    var card: CGRect?
+    var tag: CGRect?
+  }
+
+  /// Where every card and name goes, so that friends standing together do not cover each
+  /// other: each takes the first of its places that is inside the map and off every ring, card
+  /// and name placed before it (Android's `WidgetPainter.nameTag` does the same). A name
+  /// with no free place is still drawn, in its first place; a card with none is left out.
+  private var placed: [Placed] {
+    let bounds = CGRect(origin: .zero, size: map.size)
+    let ring = { (p: CGPoint) in CGRect(x: p.x - 15, y: p.y - 15, width: 30, height: 30) }
+    var taken = map.pins.map { ring($0.at) }
+    if let you = map.you { taken.append(ring(you)) }
+    let fits = { (r: CGRect) in bounds.insetBy(dx: 2, dy: 2).contains(r) }
+    let free = { (r: CGRect) in !taken.contains { $0.intersects(r) } }
+    let within = { (x: CGFloat, w: CGFloat) in
+      min(max(x, 3), max(3, bounds.width - 3 - w))
+    }
+    var out: [Placed] = []
+    for pin in map.pins {
+      guard let friend = scene.friend(pin.id) else { continue }
+      let quiet = friend.quiet(at: now)
+      var item = Placed(
+        id: pin.id, friend: friend, at: pin.at,
+        fill: quiet ? friend.color.opacity(0.45) : friend.color)
+      let (x, y) = (pin.at.x, pin.at.y)
+      if cards {
+        let (w, h): (CGFloat, CGFloat) = (62, 42)
+        let places = [
+          CGRect(x: within(x - w / 2, w), y: y - 20 - h, width: w, height: h),
+          CGRect(x: within(x - w / 2, w), y: y + 20, width: w, height: h),
+          CGRect(x: within(x + 20, w), y: y - h / 2, width: w, height: h),
+          CGRect(x: within(x - 20 - w, w), y: y - h / 2, width: w, height: h),
+        ]
+        if let card = places.first(where: { fits($0) && free($0) }) {
+          item.card = card
+          taken.append(card)
+        }
+      }
+      if names {
+        let font = UIFont.systemFont(ofSize: 13, weight: .bold)
+        let text = (friend.name as NSString).size(withAttributes: [.font: font]).width
+        let (w, h) = (min(110, ceil(text) + 12), CGFloat(20))
+        let under = item.card.map { $0.minY > y ? $0.maxY + 3 : y + 18 } ?? y + 18
+        let over = item.card.map { $0.minY < y ? $0.minY - 3 - h : y - 18 - h } ?? y - 18 - h
+        let places = [
+          CGRect(x: within(x - w / 2, w), y: under, width: w, height: h),
+          CGRect(x: within(x + 19, w), y: y - h / 2, width: w, height: h),
+          CGRect(x: within(x - 19 - w, w), y: y - h / 2, width: w, height: h),
+          CGRect(x: within(x - w / 2, w), y: over, width: w, height: h),
+        ]
+        if let tag = places.first(where: { fits($0) && free($0) }) ?? places.first(where: fits) {
+          item.tag = tag
+          taken.append(tag)
+        }
+      }
+      out.append(item)
+    }
+    return out
+  }
+
   var body: some View {
+    let placed = placed
     ZStack(alignment: .topLeading) {
       if let image = map.image {
         Image(uiImage: image).resizable().frame(width: map.size.width, height: map.size.height)
@@ -394,38 +462,28 @@ struct MapView: View {
       if let you = map.you {
         Ring(color: Palette.fern).position(you)
       }
-      ForEach(map.pins, id: \.id) { pin in
-        if let friend = scene.friend(pin.id) {
-          let quiet = friend.quiet(at: now)
-          let fill = quiet ? friend.color.opacity(0.45) : friend.color
-          Ring(color: fill).position(pin.at)
-          if cards {
-            Sigil(art: friend.sigil, size: CGSize(width: 54, height: 34))
-              .frame(width: 62, height: 42)
-              .background(RoundedRectangle(cornerRadius: 9).fill(fill))
-              .overlay(
-                RoundedRectangle(cornerRadius: 9).stroke(
-                  Palette.navy, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
-                ).opacity(friend.parked ? 1 : 0)
-              )
-              .position(
-                x: min(max(pin.at.x + 16, 33), map.size.width - 33),
-                y: max(pin.at.y - 40, 23))
-          }
-          if names {
-            // Under the ring, or over it at the foot of the map; never off an edge.
-            let below = pin.at.y + 24 <= map.size.height - 13
-            Display(text: friend.name, size: 13, color: Palette.navy)
-              .lineLimit(1)
-              .padding(.horizontal, 6)
-              .frame(height: 20)
-              .frame(maxWidth: 110)
-              .fixedSize()
-              .background(RoundedRectangle(cornerRadius: 6).fill(fill))
-              .position(
-                x: min(max(pin.at.x, 44), map.size.width - 44),
-                y: below ? pin.at.y + 24 : pin.at.y - 24)
-          }
+      // Rings first, so that no card or name is under somebody else's ring.
+      ForEach(placed, id: \.id) { pin in
+        Ring(color: pin.fill).position(pin.at)
+      }
+      ForEach(placed, id: \.id) { pin in
+        if let card = pin.card {
+          Sigil(art: pin.friend.sigil, size: CGSize(width: card.width - 8, height: card.height - 8))
+            .frame(width: card.width, height: card.height)
+            .background(RoundedRectangle(cornerRadius: 9).fill(pin.fill))
+            .overlay(
+              RoundedRectangle(cornerRadius: 9).stroke(
+                Palette.navy, style: StrokeStyle(lineWidth: 1.5, dash: [4, 3])
+              ).opacity(pin.friend.parked ? 1 : 0)
+            )
+            .position(x: card.midX, y: card.midY)
+        }
+        if let tag = pin.tag {
+          Display(text: pin.friend.name, size: 13, color: Palette.navy)
+            .padding(.horizontal, 6)
+            .frame(width: tag.width, height: tag.height)
+            .background(RoundedRectangle(cornerRadius: 6).fill(pin.fill))
+            .position(x: tag.midX, y: tag.midY)
         }
       }
     }
