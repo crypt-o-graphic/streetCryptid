@@ -114,8 +114,9 @@ const options = {
   structuresEnabled: true,
 };
 let latest: RegionBundle | null = null;
+let held: readonly (RegionBundle | null)[] = [];
 function Harness({ at }: { at: MapRegion | null }) {
-  const bundle = useRegionBundle(at, options);
+  const bundle = useRegionBundle(at, options, held);
   useEffect(() => {
     latest = bundle;
   }, [bundle]);
@@ -132,6 +133,7 @@ beforeEach(async () => {
   mockFinish.length = 0;
   mockHold = false;
   latest = null;
+  held = [];
   await act(async () => {
     root = create(<Harness at={null} />);
   });
@@ -163,6 +165,21 @@ it.each(['ios', 'android'])('keeps immediate wrapper release on %s', async (plat
     expect(bundle.image?.dispose).not.toHaveBeenCalled();
     expect(bundle.cellImage?.dispose).not.toHaveBeenCalled();
   }
+});
+
+// The map keeps the last whole picture under a region that is still loading, for as many
+// publications as that takes. Released under it, the map would draw a freed image.
+it('does not release a bitmap the map still draws as a layer', async () => {
+  const whole = await draw(1);
+  held = [whole];
+  for (let publication = 2; publication <= 6; publication++) await draw(publication);
+  expect(whole.image?.dispose).not.toHaveBeenCalled();
+  expect(whole.cellImage?.dispose).not.toHaveBeenCalled();
+
+  // Let go of, it is released at the next swap like any other.
+  held = [];
+  await draw(7);
+  expect(whole.image?.dispose).toHaveBeenCalledTimes(1);
 });
 
 it('draws one region at a time and, of those that arrive meanwhile, only the newest', async () => {

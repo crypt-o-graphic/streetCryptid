@@ -1258,6 +1258,29 @@ out.png` diffs a change against a picture taken before it. Three things are draw
 - **Regions are rasterized off React's render path, newest first** (`render/use-region-bundle.ts`).
   A region superseded before its work starts is never drawn; a cache hit lands during render; a
   bitmap that finishes after its successor arrived is still shown, or a pan never shows one.
+- **The map keeps the last whole picture under a region that is still loading**
+  (`render/region-layers.ts`). A region arrives as several pictures, each with more of its tiles,
+  and a two-deep stack (newest, outgoing) lost the last whole map at the second of them: the
+  screen went to the loading grid with a few tiles on it, on every pan (2026-12-30). The layers
+  are `base`, `prev`, `cur`; `base` goes when a whole `cur` has finished arriving, and is not
+  kept at all more than `STAND_IN_ZOOMS` from the region over it (a smear says less than the
+  grid). Any layer the map draws must be in `useRegionBundle`'s `held`, or its bitmap is
+  released under it.
+- **A new picture crossfades where a picture is showing and hex-loads where none is**
+  (`reveal-mask.ts`, `uFade` beside `uReveal`). A swap that uncovers no ground (`coveredBy`: a
+  zoom-in, relief, buildings) skips the reveal shader and the grid under it. "Showing" is read
+  from the lower layers' alpha, not their rects: a loading region is clear where tiles are
+  missing, and its successor has the same rect.
+- **A picture with missing tiles is cut along the hex cells, not the tiles** (`hex-clip.ts`,
+  `uHexHoles`): a cell shows only if its centre and six corners are on drawn ground. A missing
+  tile is a square, and a square of loading grid in a field of hexagons reads as a broken map.
+- **The tile store's eviction is one statement** (`sqlite-tile-store.ts`, `trimTo`). It was a
+  loop that summed the whole table once per row deleted. With the store at its cap and a 30 MB
+  bundle landing, that was 1,034 scans (27 s on a laptop), every tile read queued behind them,
+  and a region sat for 75 s on a stretched old bitmap (2026-12-30, Android). The total and the
+  eviction both read the `tiles_lru_size` covering index. Geometry and terrain share ONE store
+  object (`sharedTileStore`): two on one database refuse each other's writes. A coarse tile is
+  answered when its bytes arrive, not when they are stored.
 - **The render cache key is everything the pixels depend on** (`render-bundle-cache.ts`): spec,
   cell field, the drawn geometry's tiles by identity, and the elevation raster by identity. It
   ignored elevation once, so the relief upgrade was answered from cache with the canopy bitmap it
@@ -1293,6 +1316,10 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   from a route or bake that is not live yet looks exactly like a sparse tile; the terrain store
   kept such answers for 30 days and drew relief in only some DEM tiles of a view (straight edges on
   tile boundaries). Terrain trusts an empty answer for a day; bump its `sourceId` to flush one.
+- **A lit slope is the lighter end of its ramp, in every theme** (`Lut::toward_light`). The
+  ramps run pale to ink on a light theme and dark to light on a dark one, so indexing a ramp by
+  "how lit" shaded sunlit faces dark on light themes: Rainier read as a crater (2026-12-30; the
+  TypeScript shader had it too). Anything new that shades by the hillshade goes through it.
 - **An area's tone is its wash, and nothing else, at every zoom** (`field.rs`). Do not
   put zoom into how much ink a park or water lays down. Dots that grew with `uLod` made one forest
   more than twice as dark in a z12 region as in the z14 region over it, which read as a lighter

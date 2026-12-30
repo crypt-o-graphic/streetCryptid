@@ -34,6 +34,8 @@ export interface RegionBundleOptions {
 
 const REGION_RENDER_CACHE_CAPACITY = 3;
 
+const NOT_HELD: readonly (RegionBundle | null)[] = [];
+
 /**
  * Release a region's bitmaps. They are full-screen CPU images (the Rust renderer's pixels) behind
  * JSI wrappers Hermes thinks are tiny, so nothing else ever frees them: before this, panning grew
@@ -63,7 +65,14 @@ function disposeImages(value: RegionImages): void {
  */
 export function useRegionBundle(
   region: MapRegion | null,
-  options: RegionBundleOptions
+  options: RegionBundleOptions,
+  /**
+   * Bundles the caller still draws besides the one returned and the one returned before it
+   * (`region-layers.ts` keeps the last whole map under a region that is still loading).
+   * Their bitmaps are not released while they are named here. Pass the same array for the
+   * same bundles: a new one runs the release sweep again.
+   */
+  held: readonly (RegionBundle | null)[] = NOT_HELD
 ): RegionBundle | null {
   const { palette, explorationEnabled, highwaysEnabled, transitEnabled, structuresEnabled } =
     options;
@@ -244,24 +253,24 @@ export function useRegionBundle(
   );
   if (newest !== shown) setShown(newest);
 
-  // Release retired bitmaps that are neither on screen nor the outgoing layer MapView retains.
+  // Release retired bitmaps that are neither on screen nor a layer MapView retains.
   const previous = useRef<RegionBundle | null>(null);
   useEffect(() => {
-    const live = new Set<SkImage | null>([
-      newest?.image ?? null,
-      newest?.cellImage ?? null,
-      previous.current?.image ?? null,
-      previous.current?.cellImage ?? null,
-    ]);
+    const drawn = [newest, previous.current, ...held].filter((b): b is RegionBundle => b !== null);
+    const live = new Set<SkImage>();
+    for (const bundle of drawn) {
+      if (bundle.image) live.add(bundle.image);
+      if (bundle.cellImage) live.add(bundle.cellImage);
+    }
     for (const value of retired.current) {
-      if (live.has(value.image ?? null) && value.image) continue;
-      if (live.has(value.cellImage ?? null) && value.cellImage) continue;
+      if (value.image && live.has(value.image)) continue;
+      if (value.cellImage && live.has(value.cellImage)) continue;
       retired.current.delete(value);
       disposeImages(value);
     }
-    onScreen.current = [newest, previous.current].filter((b): b is RegionBundle => b !== null);
+    onScreen.current = [...new Set(drawn)];
     previous.current = newest;
-  }, [newest]);
+  }, [newest, held]);
 
   return newest;
 }

@@ -38,6 +38,7 @@ export function HexClippedImage({
   rect,
   imageRect = rect,
   lattice,
+  holes = null,
   opacity,
 }: {
   image: SkImage;
@@ -46,10 +47,19 @@ export function HexClippedImage({
   /** Pixel-aligned bitmap bounds, which may extend slightly beyond the data region. */
   imageRect?: Box;
   lattice: ScreenHexLattice | null;
+  /**
+   * The bitmap has clear tiles in it (a region still loading): the lattice to cut around them
+   * along cell edges, like the border. The whole bitmap then goes through the clip shader,
+   * since a missing tile can be anywhere in it.
+   */
+  holes?: ScreenHexLattice | null;
   opacity?: SharedValue<number> | number;
 }) {
-  const compiled = lattice ? getEffect() : null;
-  const inner = useMemo(() => (lattice ? hexClipInner(rect, lattice) : null), [rect, lattice]);
+  const compiled = lattice || holes ? getEffect() : null;
+  const inner = useMemo(
+    () => (lattice && !holes ? hexClipInner(rect, lattice) : null),
+    [rect, lattice, holes]
+  );
   const band = useMemo(() => {
     if (!compiled) return [];
     // `punchRect` answers relative to `rect`'s corner; the shader works in anchor space.
@@ -59,7 +69,7 @@ export function HexClippedImage({
       y: piece.y + rect.y,
     }));
   }, [compiled, rect, inner]);
-  const uniforms = useMemo(() => hexClipUniforms(rect, lattice), [rect, lattice]);
+  const uniforms = useMemo(() => hexClipUniforms(rect, lattice, holes), [rect, lattice, holes]);
   const imageSkRect = useMemo(
     () => Skia.XYWHRect(imageRect.x, imageRect.y, imageRect.width, imageRect.height),
     [imageRect]

@@ -24,10 +24,16 @@ const lattice = { originX: 10, originY: -4, radius: 20, rotation: 0.3, strokeWid
 
 describe('pixel-aligned bitmap placement', () => {
   let renderer: ReactTestRenderer | null = null;
-  const draw = (clip: ScreenHexLattice | null) => {
+  const draw = (clip: ScreenHexLattice | null, holes: ScreenHexLattice | null = null) => {
     act(() => {
       renderer = create(
-        <HexClippedImage image={image} rect={rect} imageRect={imageRect} lattice={clip} />
+        <HexClippedImage
+          image={image}
+          rect={rect}
+          imageRect={imageRect}
+          lattice={clip}
+          holes={holes}
+        />
       );
     });
     if (!renderer) throw new Error('Image harness did not mount');
@@ -36,6 +42,19 @@ describe('pixel-aligned bitmap placement', () => {
   afterEach(() => {
     act(() => renderer?.unmount());
     renderer = null;
+  });
+
+  // A missing tile can be anywhere in the bitmap, so no part of it is a plain image draw.
+  it.each([
+    ['with the border cut', lattice],
+    ['with the border left square', null],
+  ])('draws a bitmap with missing tiles through the clip everywhere, %s', (_name, clip) => {
+    const root = draw(clip, lattice);
+    expect(root.findAllByType('img')).toHaveLength(0);
+    const pieces = root.findAllByType('rect');
+    expect(pieces).toHaveLength(1);
+    expect(pieces[0].props).toMatchObject(rect);
+    expect(root.findByType('filter').props.uniforms.uHexHoles).toBe(1);
   });
 
   it('places the plain bitmap at its pixel bounds while clipping to the data region', () => {

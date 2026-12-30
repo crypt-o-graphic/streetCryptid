@@ -10,7 +10,8 @@ import type { ScreenHexLattice } from '../core/hex-lattice';
  *
  * Pure: SkSL source and the rect/uniform arithmetic, so it is unit-tested off-GPU. The shader is
  * only ever run over a thin band along the rect's edges ({@link hexClipInner}); the interior is a
- * plain image draw, so a region whose edges are off screen costs nothing extra.
+ * plain image draw, so a region whose edges are off screen costs nothing extra. The one exception
+ * is a bitmap with missing tiles (`hexClipUniforms`' `holes`), which is cut wherever they are.
  */
 
 interface Box {
@@ -34,6 +35,7 @@ uniform float  uHexRadius;  // centre-to-vertex
 uniform float2 uHexRot;     // lattice rotation as (cos, sin): no trig per pixel
 uniform float4 uHexRect;    // the bitmap's rect: x, y, w, h
 uniform float  uHexAA;      // edge ramp width
+uniform float  uHexHoles;   // 1 when the bitmap has clear tiles in it (a region still loading)
 
 float2 hexOffset(float2 pos) {
   float c = uHexRot.x;
@@ -59,19 +61,47 @@ float hexInside(float2 centre) {
   return (centre.x >= lo.x && centre.y >= lo.y && centre.x <= hi.x && centre.y <= hi.y) ? 1.0 : 0.0;
 }
 
+// Whether the cell at centre lies wholly on drawn ground: its centre and its six corners
+// (pulled in a little, so a corner on a tile seam still counts) all have a pixel under them.
+float hexOnGround(float2 centre) {
+  if (image.eval(centre).a < 0.5) return 0.0;
+  float r = uHexRadius * 0.92;
+  float2 up = float2(-uHexRot.y, uHexRot.x) * r;
+  float2 side = float2(uHexRot.x, uHexRot.y) * (r * 0.8660254);
+  if (image.eval(centre + up).a < 0.5) return 0.0;
+  if (image.eval(centre - up).a < 0.5) return 0.0;
+  if (image.eval(centre + side + up * 0.5).a < 0.5) return 0.0;
+  if (image.eval(centre + side - up * 0.5).a < 0.5) return 0.0;
+  if (image.eval(centre - side + up * 0.5).a < 0.5) return 0.0;
+  if (image.eval(centre - side - up * 0.5).a < 0.5) return 0.0;
+  return 1.0;
+}
+
+float hexKept(float2 centre) {
+  if (hexInside(centre) < 0.5) return 0.0;
+  return uHexHoles > 0.5 ? hexOnGround(centre) : 1.0;
+}
+
 float hexClip(float2 pos) {
   if (uHexRadius <= 0.0) return 1.0;
-  // Deep inside the rect no cell can be cut (see hexClipInner): skip the lattice entirely. This is
-  // nearly every pixel of the reveal wipe, which runs this full screen.
-  float2 fromEdge = min(pos - uHexRect.xy, uHexRect.xy + uHexRect.zw - pos);
-  if (min(fromEdge.x, fromEdge.y) > uHexRadius * ${INSET_RADII.toFixed(2)}) return 1.0;
+  if (uHexHoles < 0.5) {
+    // Deep inside the rect no cell can be cut (see hexClipInner): skip the lattice entirely. This
+    // is nearly every pixel of the reveal wipe, which runs this full screen. A bitmap with holes
+    // can be cut anywhere.
+    float2 fromEdge = min(pos - uHexRect.xy, uHexRect.xy + uHexRect.zw - pos);
+    if (min(fromEdge.x, fromEdge.y) > uHexRadius * ${INSET_RADII.toFixed(2)}) return 1.0;
+  }
   float2 q = hexOffset(pos);
   float2 centre = hexCentre(pos, q);
-  if (hexInside(centre) < 0.5) return 0.0;
+  if (hexKept(centre) < 0.5) return 0.0;
   // A kept cell ramps out only along an edge it shares with a dropped one; between two kept
   // cells the bitmap must stay seamless.
   float2 probe = pos + normalize(pos - centre + 1e-4) * uHexAA * 2.0;
-  if (hexInside(hexCentre(probe, hexOffset(probe))) > 0.5) return 1.0;
+  float2 beside = hexCentre(probe, hexOffset(probe));
+  // Still this cell, as for all but a thin rim of it: nothing more to ask (asking costs seven
+  // texture reads when the bitmap has holes).
+  if (distance(beside, centre) < uHexRadius) return 1.0;
+  if (hexKept(beside) > 0.5) return 1.0;
   float edge = 0.8660254 * uHexRadius - max(abs(q.x), dot(abs(q), float2(0.5, 0.8660254)));
   return smoothstep(0.0, uHexAA, edge);
 }
@@ -126,13 +156,29 @@ export function clipLatticeFor(
   return pad >= 2 * lattice.radius ? lattice : null;
 }
 
-/** Uniforms for {@link HEX_CLIP_SKSL_FN}; `null` lattice turns the clip off. */
-export function hexClipUniforms(rect: Box, lattice: ScreenHexLattice | null) {
+/**
+ * Uniforms for {@link HEX_CLIP_SKSL_FN}; `null` lattice turns the edge clip off.
+ *
+ * `holes` is the lattice to cut the bitmap's missing tiles along, for a region still loading.
+ * A missing tile is a clear square in the bitmap, and a square of loading grid in a field of
+ * hexagons is the box-in-a-hex-field the edge clip exists to remove. With it, a cell shows only
+ * when it lies wholly on drawn ground, so the map ends on cell edges around a missing tile as it
+ * does at its border. It works without the edge clip: the rect is then grown past every cell
+ * that touches it, so no cell is dropped for where it is.
+ */
+export function hexClipUniforms(
+  rect: Box,
+  lattice: ScreenHexLattice | null,
+  holes: ScreenHexLattice | null = null
+) {
+  const cut = lattice ?? holes;
+  const grow = lattice || !holes ? 0 : 4 * Math.max(0.5, holes.radius);
   return {
-    uHexOrigin: lattice ? [lattice.originX, lattice.originY] : [0, 0],
-    uHexRadius: lattice ? Math.max(0.5, lattice.radius) : 0,
-    uHexRot: [Math.cos(lattice?.rotation ?? 0), Math.sin(lattice?.rotation ?? 0)],
-    uHexRect: [rect.x, rect.y, rect.width, rect.height],
-    uHexAA: lattice ? Math.max(0.01, lattice.strokeWidth) : 1,
+    uHexOrigin: cut ? [cut.originX, cut.originY] : [0, 0],
+    uHexRadius: cut ? Math.max(0.5, cut.radius) : 0,
+    uHexRot: [Math.cos(cut?.rotation ?? 0), Math.sin(cut?.rotation ?? 0)],
+    uHexRect: [rect.x - grow, rect.y - grow, rect.width + 2 * grow, rect.height + 2 * grow],
+    uHexAA: cut ? Math.max(0.01, cut.strokeWidth) : 1,
+    uHexHoles: holes ? 1 : 0,
   };
 }
