@@ -255,6 +255,26 @@ mod tests {
     }
 
     #[test]
+    fn a_lit_slope_is_the_lighter_one_on_a_light_theme_and_on_a_dark_one() {
+        use crate::textures::Lut;
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        for dark in [true, false] {
+            let lut = Lut::new(&default_palette(dark));
+            // The terrain ramp (rock) and the park ramp, as the field indexes them.
+            for row in [0, 2] {
+                let lit = lut.at(0.30 + 0.40 * lut.toward_light(1.0, row), row);
+                let shaded = lut.at(0.30 + 0.40 * lut.toward_light(0.0, row), row);
+                assert!(
+                    luma(lit) > luma(shaded),
+                    "dark={dark} row={row}: a slope facing the light is drawn darker"
+                );
+            }
+            // The light theme's ramps run from pale to ink, the dark theme's the other way.
+            assert_eq!(lut.ink_lightens(0), dark);
+        }
+    }
+
+    #[test]
     fn a_request_that_does_not_parse_is_an_error() {
         assert!(matches!(
             render_widget("{}", &[], 1),

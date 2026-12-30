@@ -642,6 +642,9 @@ impl Terrain {
 /// The palette's three ramps (terrain, water, park), 256 steps each, as 0..1 colours.
 pub struct Lut {
     rows: [Vec<[f32; 3]>; 3],
+    /// Per ramp: whether it gets lighter towards 1. The dark themes' do; the light ones' run
+    /// from pale to ink.
+    rises: [bool; 3],
 }
 
 fn ramp(stops: &[RampStop], t: f64) -> [f64; 3] {
@@ -670,9 +673,33 @@ impl Lut {
                 })
                 .collect()
         };
-        Self {
-            rows: [row(&palette.terr), row(&palette.water), row(&palette.park)],
+        let rows = [row(&palette.terr), row(&palette.water), row(&palette.park)];
+        let luma = |c: [f32; 3]| 0.2126 * c[0] + 0.7152 * c[1] + 0.0722 * c[2];
+        let rises = [0, 1, 2].map(|i| luma(rows[i][255]) > luma(rows[i][0]));
+        Self { rows, rises }
+    }
+
+    /// Where a tone sits on a ramp: `light` is 0 for the ramp's dark end and 1 for its light
+    /// one, whichever way the ramp runs.
+    ///
+    /// Hillshade used to index the ramps directly, lit slopes towards 1. That is lighter on
+    /// a dark theme and darker on a light one, where every lit slope was drawn as the shaded
+    /// one: with the light coming from the lower right a peak reads as a pit, and Rainier
+    /// looked like a crater.
+    #[inline]
+    pub fn toward_light(&self, light: f32, row: usize) -> f32 {
+        if self.rises[row] {
+            light
+        } else {
+            1.0 - light
         }
+    }
+
+    /// Whether ink from `row` is lighter than the paper it is laid on: more of it lightens
+    /// the ground rather than darkening it.
+    #[inline]
+    pub fn ink_lightens(&self, row: usize) -> bool {
+        self.rises[row]
     }
 
     /// A ramp's colour at `t`, between its two nearest steps.

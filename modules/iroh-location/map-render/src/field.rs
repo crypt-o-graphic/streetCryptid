@@ -287,13 +287,15 @@ impl Inputs<'_> {
         )
     }
 
+    /// `shade` is the hillshade, 1 on a slope facing the light.
     fn contour_ink(&self, shade: f32) -> V3 {
-        self.lut.at(0.5 + 0.2 * shade, 0)
+        self.lut.at(0.5 + 0.2 * self.lut.toward_light(shade, 0), 0)
     }
 
     fn rock_ink(&self, shade: f32, n: f32, line: f32) -> V3 {
         mix3(
-            self.lut.at(0.30 + 0.40 * shade + 0.06 * n, 0),
+            self.lut
+                .at(0.30 + 0.40 * self.lut.toward_light(shade, 0) + 0.06 * n, 0),
             self.contour_ink(shade),
             line * 0.65,
         )
@@ -419,7 +421,8 @@ pub fn material(inp: &Inputs, ix: f32, iy: f32) -> Option<Site> {
             let alp = t.alpine;
             band *= 1.0 - alp;
             let line = inp.contour_at(t.height, t.slope);
-            c = inp.lut.at((0.32 + 0.42 * sh + 0.18 * canopy).min(0.96), 2);
+            let lit = inp.lut.toward_light(sh, 2);
+            c = inp.lut.at((0.32 + 0.42 * lit + 0.18 * canopy).min(0.96), 2);
             c = mix3(c, inp.lut.at(0.96, 2), line * 0.75);
             c = mix3(c, inp.rock_ink(sh, n, line), alp);
             wash = mix(park_wash, rock_wash(e, line), alp);
@@ -490,7 +493,7 @@ pub fn material(inp: &Inputs, ix: f32, iy: f32) -> Option<Site> {
     } else {
         // Background noise thins out as the map zooms out, so a city reads calm instead of
         // a wall of dots. Zoomed out, where parks are a small share of the land, the same
-        // ground carries the relief: shaded slopes keep more (and darker) dots, lit ones
+        // ground carries the relief: the darker slopes keep more ink, the lighter ones
         // thin, and contours stay dotted.
         if !sparse {
             return None;
@@ -502,7 +505,13 @@ pub fn material(inp: &Inputs, ix: f32, iy: f32) -> Option<Site> {
             sh = inp.shade_at(t.slope);
             line = inp.contour_at(t.height, t.slope);
         }
-        let shade = (0.5 - sh) * relief; // > 0 in shadow
+        // More ink where the slope should read darker: in shadow when ink is darker than
+        // the paper, facing the light when it is the lighter of the two.
+        let shade = if inp.lut.ink_lightens(0) {
+            (sh - 0.5) * relief
+        } else {
+            (0.5 - sh) * relief
+        };
         let thin = 0.2 + (1.0 - e) * 0.16 + u.lod * 0.35 - shade * 0.9 - line * relief * 0.5;
         if n < thin {
             return None;
