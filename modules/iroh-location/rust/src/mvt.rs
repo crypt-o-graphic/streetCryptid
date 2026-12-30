@@ -1632,6 +1632,48 @@ pub fn decode_tile(bytes: &[u8], z: u32, x: u32, y: u32) -> Vec<u8> {
     encode(&geo, (ox, oy))
 }
 
+/// One tile decoded for its two readers, so neither carries what only the other reads.
+///
+/// The first buffer is for the map renderer: every shape it draws and nothing with a name
+/// alone (no places, points of interest, house numbers, peaks or label-only streets). The
+/// second is for whoever lays names over the picture: the named streets and parks, and
+/// every point with a name. Buildings are four fifths of a city tile and are in the first
+/// only, so the copy that crosses to the app is a small part of the tile.
+///
+/// `None` when the bytes are gzip that cannot be read. That is not an empty tile: drawn as
+/// one, a tile whose download was damaged was a blank square that nothing fetched again.
+pub fn decode_tile_split(bytes: &[u8], z: u32, x: u32, y: u32) -> Option<(Vec<u8>, Vec<u8>)> {
+    let (ox, oy, _) = tile_min(z, x, y);
+    let mut geo = Geometry::default();
+    let raw = inflate_tile(bytes)?;
+    decode_tile_into(&raw, z, x, y, (ox, oy), &mut geo);
+    let label_streets = std::mem::take(&mut geo.label_streets);
+    let places = std::mem::take(&mut geo.places);
+    let pois = std::mem::take(&mut geo.pois);
+    let housenumbers = std::mem::take(&mut geo.housenumbers);
+    let peaks = std::mem::take(&mut geo.peaks);
+    let drawn = encode(&geo, (ox, oy));
+
+    let named = Geometry {
+        streets: std::mem::take(&mut geo.streets)
+            .into_iter()
+            .filter(|street| street.name >= 0)
+            .collect(),
+        parks: std::mem::take(&mut geo.parks)
+            .into_iter()
+            .filter(|park| park.name >= 0)
+            .collect(),
+        label_streets,
+        places,
+        pois,
+        housenumbers,
+        peaks,
+        strings: std::mem::take(&mut geo.strings),
+        ..Geometry::default()
+    };
+    Some((drawn, encode(&named, (ox, oy))))
+}
+
 /// Raw MVT for a tile that may be gzip members; `None` when the gzip is unusable.
 fn inflate_tile(bytes: &[u8]) -> Option<std::borrow::Cow<'_, [u8]>> {
     use std::io::Read;
@@ -2044,6 +2086,10 @@ mod tests {
         let bomb = gzip(&vec![0u8; MAX_INFLATED_TILE_BYTES + 1]);
         assert!(inflate_tile(&bomb).is_none());
         assert_eq!(decode_tile(&bomb, 14, 0, 0), decode_tile(&[], 14, 0, 0));
+        // The split decode says so instead, and a tile with nothing in it is still a tile.
+        assert!(decode_tile_split(&member[..member.len() - 5], 14, 0, 0).is_none());
+        assert!(decode_tile_split(&[], 14, 0, 0).is_some());
+        assert!(decode_tile_split(&member, 14, 0, 0).is_some());
     }
 
     #[test]

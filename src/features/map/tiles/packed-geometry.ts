@@ -116,6 +116,20 @@ export const EMPTY_PACKED_AERO_LINES: PackedAeroLines = {
   coords: new Float32Array(0),
 };
 
+/**
+ * A tile whose drawn geometry stayed in Rust (`map_tile_decode` in the core's
+ * `map_region.rs`): the renderer is told its key, and nothing of it crosses per render.
+ */
+export interface NativeTileRef {
+  /** The key the tile was decoded under. */
+  readonly key: number;
+  /**
+   * Decode the tile again under the same key. The Rust store is bounded and drops the
+   * tiles drawn least recently; a render that finds one gone calls this and draws again.
+   */
+  readonly restore: () => Promise<void>;
+}
+
 /** One decoded tile: coordinate pools plus the origin their deltas are relative to. */
 export interface PackedTile {
   readonly originX: number;
@@ -133,6 +147,12 @@ export interface PackedTile {
    * written out for it.
    */
   readonly scg1?: Uint8Array;
+  /**
+   * Set when the Rust core kept what the renderer draws. The arrays below then hold only
+   * what labels read (named streets and parks, the named points): the buildings, water and
+   * the rest are not in JavaScript at all.
+   */
+  readonly native?: NativeTileRef;
   readonly streets: PackedStreets;
   /** Label-only road lines from OpenMapTiles `transportation_name`. */
   readonly labelStreets: PackedStreets;
@@ -213,6 +233,8 @@ export function mergePacked(parts: readonly PackedGeometry[]): PackedGeometry {
 /** Wrap a single tile's parts into a region geometry (one part). */
 export function packedTileToGeometry(tile: PackedTile): PackedGeometry {
   const empty =
+    // What Rust kept may draw plenty where nothing has a name.
+    !tile.native &&
     tile.streets.count === 0 &&
     tile.labelStreets.count === 0 &&
     tile.transit.count === 0 &&

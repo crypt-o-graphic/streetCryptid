@@ -37,6 +37,10 @@ pub struct RegionJob {
     pub elevation_bytes: usize,
     #[serde(default, rename = "cellBytes")]
     pub cell_bytes: usize,
+    /// Tiles of the region that have not arrived, `[z, x, y]` each: their ground is left
+    /// clear in the bitmap ([`crate::overlays::punch`]).
+    #[serde(default)]
+    pub holes: Vec<[u32; 3]>,
 }
 
 /// A region's bitmap and its cell-state texture, both premultiplied RGBA8, row-major.
@@ -137,7 +141,7 @@ pub fn render_parsed<T: AsRef<[u8]>>(
         _ => None,
     };
     let cells = cells_from_flat(&f64s(cells));
-    let image = render(&RenderInput {
+    let mut image = render(&RenderInput {
         request: &job.request,
         tiles: &inputs,
         elevation,
@@ -146,6 +150,7 @@ pub fn render_parsed<T: AsRef<[u8]>>(
     })
     .map_err(JobError::Render)?;
     let spec = &job.request.spec;
+    crate::overlays::punch(&mut image.rgba, &image.layout, spec, &job.holes);
     let (cell_width, cell_height) = (spec.mask_width.max(1), spec.mask_height.max(1));
     let cell_rgba = cell_state(&cells, spec).unwrap_or_else(|| {
         let mut black = vec![0u8; cell_width as usize * cell_height as usize * 4];
@@ -225,6 +230,20 @@ mod tests {
             .cell_rgba
             .chunks_exact(4)
             .all(|px| px == [0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn a_hole_is_clear_and_the_rest_is_drawn() {
+        // The rect is inside tile 14/2685/5855: with it a hole, nothing is left.
+        let whole = render_job::<Vec<u8>>(&job(), &[], &[], &[], 1).unwrap();
+        assert!(whole.rgba.chunks_exact(4).all(|px| px[3] == 255));
+        let holed = job().replace(r#""tiles":[]"#, r#""tiles":[],"holes":[[14,2685,5855]]"#);
+        let picture = render_job::<Vec<u8>>(&holed, &[], &[], &[], 1).unwrap();
+        assert!(picture.rgba.iter().all(|&v| v == 0));
+        // A hole somewhere else touches nothing.
+        let other = job().replace(r#""tiles":[]"#, r#""tiles":[],"holes":[[14,1,1]]"#);
+        let picture = render_job::<Vec<u8>>(&other, &[], &[], &[], 1).unwrap();
+        assert_eq!(picture.rgba, whole.rgba);
     }
 
     #[test]

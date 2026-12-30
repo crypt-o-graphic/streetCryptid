@@ -18,6 +18,7 @@ use tiny_skia::{
 };
 
 use crate::layout::Layout;
+use crate::par;
 use crate::request::{Cell, Palette, RegionRequest, RegionSpec, TileInput};
 use crate::scg1::Tile;
 use crate::style::*;
@@ -57,6 +58,8 @@ pub struct Canvas<'a> {
     pub pixmap: PixmapMut<'a>,
     pub layout: &'a Layout,
     pub spec: &'a RegionSpec,
+    /// How many threads the tile-by-tile passes may draw on.
+    pub threads: usize,
 }
 
 impl Canvas<'_> {
@@ -76,56 +79,252 @@ impl Canvas<'_> {
         )
     }
 
-    /// Draw on a copy of the pixels `tile` owns and put it back: the per-tile clip. `draw`
-    /// gets the copy, the transform from logical px onto it, and the tile's logical rect.
-    fn in_tile(&mut self, tile: &TileInput, draw: impl FnOnce(&mut Pixmap, Transform, [f64; 4])) {
+    /// The pixels `tile` owns: the per-tile clip. A clip without anti-aliasing is the
+    /// tile's rect rounded to whole pixels, so neighbours share an edge and never a pixel.
+    fn window(&self, tile: &TileInput) -> Option<Window> {
         let projection = Projection::logical(self.spec);
         let rect = tile.rect();
         let pr = self.layout.pixel_ratio;
-        let logical = [
-            (rect.min_x - projection.origin[0]) * projection.scale,
-            (rect.min_y - projection.origin[1]) * projection.scale,
-            (rect.max_x - projection.origin[0]) * projection.scale,
-            (rect.max_y - projection.origin[1]) * projection.scale,
-        ];
-        // A clip without anti-aliasing is the rect rounded to whole pixels.
-        let edge = |v: f64, offset: f64, max: u32| {
-            ((v * pr + offset).round().clamp(0.0, f64::from(max))) as u32
+        let edge = |world: f64, origin: f64, offset: f64, max: u32| {
+            (((world - origin) * projection.scale * pr + offset)
+                .round()
+                .clamp(0.0, f64::from(max))) as u32
         };
+        let (ox, oy) = (projection.origin[0], projection.origin[1]);
         let (x0, x1) = (
-            edge(logical[0], self.layout.offset_x, self.layout.width),
-            edge(logical[2], self.layout.offset_x, self.layout.width),
+            edge(rect.min_x, ox, self.layout.offset_x, self.layout.width),
+            edge(rect.max_x, ox, self.layout.offset_x, self.layout.width),
         );
         let (y0, y1) = (
-            edge(logical[1], self.layout.offset_y, self.layout.height),
-            edge(logical[3], self.layout.offset_y, self.layout.height),
+            edge(rect.min_y, oy, self.layout.offset_y, self.layout.height),
+            edge(rect.max_y, oy, self.layout.offset_y, self.layout.height),
         );
-        if x1 <= x0 || y1 <= y0 {
-            return;
-        }
-        let (w, h) = ((x1 - x0) as usize, (y1 - y0) as usize);
-        let stride = self.layout.width as usize * 4;
-        let mut copy = vec![0u8; w * h * 4];
-        let data = self.pixmap.data_mut();
+        (x1 > x0 && y1 > y0).then_some(Window {
+            x0,
+            y0,
+            w: x1 - x0,
+            h: y1 - y0,
+        })
+    }
+}
+
+/// A rectangle of the picture, in its pixels.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+struct Window {
+    x0: u32,
+    y0: u32,
+    w: u32,
+    h: u32,
+}
+
+impl Window {
+    fn meets(&self, other: &Window) -> bool {
+        self.x0 < other.x0 + other.w
+            && other.x0 < self.x0 + self.w
+            && self.y0 < other.y0 + other.h
+            && other.y0 < self.y0 + self.h
+    }
+
+    /// A copy of this window of a `stride`-wide plane with `bpp` bytes a pixel.
+    fn cut(&self, plane: &[u8], stride: usize, bpp: usize) -> Vec<u8> {
+        let (w, h) = (self.w as usize * bpp, self.h as usize);
+        let mut out = vec![0u8; w * h];
         for row in 0..h {
-            let from = (y0 as usize + row) * stride + x0 as usize * 4;
-            copy[row * w * 4..(row + 1) * w * 4].copy_from_slice(&data[from..from + w * 4]);
+            let from = (self.y0 as usize + row) * stride * bpp + self.x0 as usize * bpp;
+            out[row * w..(row + 1) * w].copy_from_slice(&plane[from..from + w]);
         }
-        let Some(size) = IntSize::from_wh(w as u32, h as u32) else {
-            return;
-        };
-        let Some(mut part) = Pixmap::from_vec(copy, size) else {
-            return;
-        };
-        let transform = self.transform().post_translate(-(x0 as f32), -(y0 as f32));
-        draw(&mut part, transform, logical);
-        let copy = part.take();
-        let data = self.pixmap.data_mut();
+        out
+    }
+
+    fn paste(&self, plane: &mut [u8], stride: usize, part: &[u8]) {
+        let (w, h) = (self.w as usize * 4, self.h as usize);
         for row in 0..h {
-            let to = (y0 as usize + row) * stride + x0 as usize * 4;
-            data[to..to + w * 4].copy_from_slice(&copy[row * w * 4..(row + 1) * w * 4]);
+            let to = (self.y0 as usize + row) * stride * 4 + self.x0 as usize * 4;
+            plane[to..to + w].copy_from_slice(&part[row * w..(row + 1) * w]);
         }
     }
+}
+
+/// Clear the pixels `holes` own (`[z, x, y]` each) to nothing: ground whose tile has not
+/// arrived. Whoever shows the picture shows through it there, and what is drawn elsewhere
+/// is not held back for it.
+pub fn punch(rgba: &mut [u8], layout: &Layout, spec: &RegionSpec, holes: &[[u32; 3]]) {
+    let Some(pixmap) = PixmapMut::from_bytes(rgba, layout.width, layout.height) else {
+        return;
+    };
+    let mut canvas = Canvas {
+        pixmap,
+        layout,
+        spec,
+        threads: 1,
+    };
+    let stride = layout.width as usize * 4;
+    for &[z, x, y] in holes {
+        let tile = TileInput { z, x, y, scg1: &[] };
+        let Some(window) = canvas.window(&tile) else {
+            continue;
+        };
+        let data = canvas.pixmap.data_mut();
+        for row in window.y0 as usize..(window.y0 + window.h) as usize {
+            let from = row * stride + window.x0 as usize * 4;
+            data[from..from + window.w as usize * 4].fill(0);
+        }
+    }
+}
+
+/// Draw tile by tile, each on a copy of the pixels it owns (the per-tile clip), on up to
+/// `canvas.threads` threads. `prepare` builds what a tile draws (off the picture, so it runs
+/// beside the others); a tile it answers `None` for is never copied. `draw` gets the copy,
+/// the transform from logical px onto it, the window it is, and what `prepare` made.
+///
+/// Tiles own disjoint windows, so the order they finish in changes nothing. Windows that
+/// overlap (the same tile handed over twice) are drawn one after another instead.
+fn each_tile<'t, P>(
+    canvas: &mut Canvas,
+    tiles: &'t [(TileInput<'t>, Tile<'t>)],
+    prepare: impl Fn(&'t TileInput<'t>, &'t Tile<'t>) -> Option<P> + Sync,
+    draw: impl Fn(&mut Pixmap, Transform, Window, P) + Sync,
+) {
+    let windows: Vec<Option<Window>> = tiles.iter().map(|(t, _)| canvas.window(t)).collect();
+    let live: Vec<&Window> = windows.iter().flatten().collect();
+    let disjoint = live
+        .iter()
+        .enumerate()
+        .all(|(i, a)| live[i + 1..].iter().all(|b| !a.meets(b)));
+    let threads = if disjoint {
+        canvas.threads.clamp(1, tiles.len().max(1))
+    } else {
+        1
+    };
+    let stride = canvas.layout.width as usize;
+    let base = canvas.transform();
+    let picture = std::sync::Mutex::new(&mut canvas.pixmap);
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let work = || loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some((input, tile)) = tiles.get(i) else {
+            break;
+        };
+        let Some(window) = windows[i] else { continue };
+        let Some(prepared) = prepare(input, tile) else {
+            continue;
+        };
+        let copy = match picture.lock() {
+            Ok(mut picture) => window.cut(picture.data_mut(), stride, 4),
+            Err(_) => break,
+        };
+        let Some(mut part) =
+            IntSize::from_wh(window.w, window.h).and_then(|size| Pixmap::from_vec(copy, size))
+        else {
+            continue;
+        };
+        let transform = base.post_translate(-(window.x0 as f32), -(window.y0 as f32));
+        draw(&mut part, transform, window, prepared);
+        if let Ok(mut picture) = picture.lock() {
+            window.paste(picture.data_mut(), stride, part.data());
+        }
+    };
+    par::on_threads(threads, work);
+}
+
+/// How many bands each thread gets of a pass drawn in bands: enough that a slow core's
+/// band does not hold the pass, few enough that walking every path once a band stays small.
+const BANDS_PER_THREAD: usize = 3;
+
+/// Rows drawn above and below a band and thrown away. A band is a clip, and a hairline
+/// that is cut by a clip ends differently from one that runs on: with this much of it drawn
+/// either side, the rows a band keeps are the rows the whole picture would have had.
+const BAND_MARGIN: usize = 4;
+
+/// Draw across the whole picture, in horizontal bands on up to `canvas.threads` threads.
+/// `draw` gets a bitmap and the transform from logical px onto it, and must draw the same
+/// thing whichever it is given. Each band is drawn on a copy that reaches [`BAND_MARGIN`]
+/// rows past it (never past the picture), and only its own rows are kept.
+fn each_band(canvas: &mut Canvas, draw: impl Fn(&mut PixmapMut, Transform) + Sync) {
+    let base = canvas.transform();
+    let threads = canvas.threads.max(1);
+    if threads == 1 {
+        draw(&mut canvas.pixmap, base);
+        return;
+    }
+    let (width, height) = (canvas.layout.width as usize, canvas.layout.height as usize);
+    let rows = height.div_ceil(threads * BANDS_PER_THREAD).max(16);
+    par::bands(
+        canvas.pixmap.data_mut(),
+        width,
+        rows,
+        threads,
+        |first, pixels| {
+            let own = pixels.len() / (width * 4);
+            let above = BAND_MARGIN.min(first);
+            let below = BAND_MARGIN.min(height - (first + own));
+            let mut copy = vec![0u8; (above + own + below) * width * 4];
+            let kept = above * width * 4..(above + own) * width * 4;
+            copy[kept.clone()].copy_from_slice(pixels);
+            let Some(mut part) =
+                PixmapMut::from_bytes(&mut copy, width as u32, (above + own + below) as u32)
+            else {
+                return;
+            };
+            draw(
+                &mut part,
+                base.post_translate(0.0, -((first - above) as f32)),
+            );
+            pixels.copy_from_slice(&copy[kept]);
+        },
+    );
+}
+
+/// A stroke ready to be drawn in bands: a wide one is outlined once, here, so a band only
+/// fills; one a device pixel wide or less stays a stroke, which is drawn as a hairline.
+enum Line {
+    Outline(Path),
+    Hair(Path, Stroke),
+}
+
+impl Line {
+    fn new(path: Path, stroke: Stroke, transform: Transform) -> Option<Self> {
+        if stroke.width * transform.sx <= 1.0 {
+            return Some(Self::Hair(path, stroke));
+        }
+        let scale = tiny_skia::PathStroker::compute_resolution_scale(&transform);
+        let path = match &stroke.dash {
+            Some(dash) => path.dash(dash, scale)?,
+            None => path,
+        };
+        path.stroke(&stroke, scale).map(Self::Outline)
+    }
+
+    fn draw(&self, part: &mut PixmapMut, rgb: [f64; 3], alpha: f64, transform: Transform) {
+        let paint = paint(rgb, alpha);
+        match self {
+            Self::Outline(path) => part.fill_path(path, &paint, FillRule::Winding, transform, None),
+            Self::Hair(path, stroke) => part.stroke_path(path, &paint, stroke, transform, None),
+        }
+    }
+}
+
+/// `make` for every tile, in tile order, built on up to `threads` threads.
+fn per_tile<'t, T: Send>(
+    tiles: &'t [(TileInput<'t>, Tile<'t>)],
+    threads: usize,
+    make: impl Fn(&'t Tile<'t>) -> T + Sync,
+) -> Vec<T> {
+    let slots: Vec<std::sync::Mutex<Option<T>>> =
+        tiles.iter().map(|_| std::sync::Mutex::new(None)).collect();
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    par::on_threads(threads.clamp(1, tiles.len().max(1)), || loop {
+        let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let Some((_, tile)) = tiles.get(i) else { break };
+        let made = make(tile);
+        if let Ok(mut slot) = slots[i].lock() {
+            *slot = Some(made);
+        }
+    });
+    slots
+        .into_iter()
+        .filter_map(|slot| slot.into_inner().ok().flatten())
+        .collect()
 }
 
 /// Closed rings of the cells `keep` accepts, in logical px.
@@ -155,61 +354,84 @@ pub fn cell_overlays(canvas: &mut Canvas, cells: &[Cell], palette: &Palette, rev
     let lod = lod_for_zoom(canvas.spec.zoom);
     let lattice_alpha = LATTICE_ALPHA * (1.0 - lod * 0.7) * reveal;
     let rim_alpha = RIM_ALPHA * reveal;
-    let transform = canvas.transform();
-    if lattice_alpha > 0.0 {
+    let lattice = (lattice_alpha > 0.0)
         // A fully explored neighbourhood draws no lattice.
-        if let Some(path) = cell_rings(cells, canvas.spec, |c| c.fraction < 1.0) {
-            canvas.pixmap.stroke_path(
-                &path,
-                &paint(palette.street_label, lattice_alpha),
-                &stroke(GHOST_LATTICE_WIDTH, LineCap::Butt),
-                transform,
-                None,
-            );
-        }
+        .then(|| cell_rings(cells, canvas.spec, |c| c.fraction < 1.0))
+        .flatten();
+    let rim = (rim_alpha > 0.0)
+        .then(|| cell_rings(cells, canvas.spec, |c| c.frontier))
+        .flatten();
+    if lattice.is_none() && rim.is_none() {
+        return;
     }
-    if rim_alpha > 0.0 {
-        if let Some(path) = cell_rings(cells, canvas.spec, |c| c.frontier) {
-            canvas.pixmap.stroke_path(
-                &path,
-                &paint(palette.accent, rim_alpha),
-                &stroke(RIM_WIDTH, LineCap::Butt),
-                transform,
-                None,
-            );
+    let base = canvas.transform();
+    let lattice =
+        lattice.and_then(|path| Line::new(path, stroke(GHOST_LATTICE_WIDTH, LineCap::Butt), base));
+    let rim = rim.and_then(|path| Line::new(path, stroke(RIM_WIDTH, LineCap::Butt), base));
+    each_band(canvas, |part, transform| {
+        if let Some(line) = &lattice {
+            line.draw(part, palette.street_label, lattice_alpha, transform);
         }
-    }
+        if let Some(line) = &rim {
+            line.draw(part, palette.accent, rim_alpha, transform);
+        }
+    });
 }
 
 /// A tile's footprints big enough to draw at `zoom`: a building appears at the zoom where
 /// its longer side reaches [`BUILDING_MIN_PX`], in steps of [`BUILDING_BIN`].
+///
+/// Size is judged footprint by footprint, never feature by feature: the bake merges a tile's
+/// buildings into a few features of thousands of polygons each, and a feature that stood or
+/// fell with its first polygon drew one tile's whole city and left the next tile bare.
 fn buildings_path(paths: &mut TilePaths, zoom: f64) -> Option<Path> {
     let b = paths.tile().buildings;
     let mut out = PathBuilder::new();
-    paths.areas(&mut out, &b, |i| {
-        let ring = b.ring_off.get(i);
-        if ring >= b.ring_off.get(i + 1) {
-            return false;
+    for i in 0..b.count {
+        // A polygon is an outer ring and the holes after it, which wind the other way. The
+        // feature's first ring is an outer one, and says which way that is.
+        let (mut outer, mut shown) = (0.0, false);
+        for r in b.ring_off.get(i)..b.ring_off.get(i + 1) {
+            let (from, to) = (b.point_off.get(r), b.point_off.get(r + 1));
+            if to < from + 3 || to > b.coords.points() {
+                continue;
+            }
+            let at = |j: usize| {
+                [
+                    f64::from(b.coords.get(j * 2)),
+                    f64::from(b.coords.get(j * 2 + 1)),
+                ]
+            };
+            let (mut min, mut max, mut area) = ([f64::MAX; 2], [f64::MIN; 2], 0.0);
+            let mut last = at(to - 1);
+            for j in from..to {
+                let p = at(j);
+                min = [min[0].min(p[0]), min[1].min(p[1])];
+                max = [max[0].max(p[0]), max[1].max(p[1])];
+                area += last[0] * p[1] - p[0] * last[1];
+                last = p;
+            }
+            if outer == 0.0 || area * outer >= 0.0 {
+                if outer == 0.0 {
+                    outer = area;
+                }
+                shown = footprint_shows((max[0] - min[0]).max(max[1] - min[1]), zoom);
+            }
+            if shown {
+                paths.ring(&mut out, &b, r);
+            }
         }
-        let (from, to) = (b.point_off.get(ring), b.point_off.get(ring + 1));
-        if to < from + 3 || to > b.coords.points() {
-            return false;
-        }
-        let (mut min, mut max) = ([f32::MAX; 2], [f32::MIN; 2]);
-        for j in from..to {
-            let (x, y) = (b.coords.get(j * 2), b.coords.get(j * 2 + 1));
-            min = [min[0].min(x), min[1].min(y)];
-            max = [max[0].max(x), max[1].max(y)];
-        }
-        let extent = f64::from((max[0] - min[0]).max(max[1] - min[1]));
-        if !(extent > 0.0) {
-            return false;
-        }
-        let appears = (BUILDING_MIN_PX / (extent * TILE_SIZE)).log2();
-        let min_zoom = BUILDING_MIN_ZOOM.max((appears / BUILDING_BIN).ceil() * BUILDING_BIN);
-        min_zoom <= zoom
-    });
+    }
     out.finish()
+}
+
+/// Whether a footprint whose longer side is `extent` (in tiles) is drawn at `zoom`.
+fn footprint_shows(extent: f64, zoom: f64) -> bool {
+    if !(extent > 0.0) {
+        return false;
+    }
+    let appears = (BUILDING_MIN_PX / (extent * TILE_SIZE)).log2();
+    BUILDING_MIN_ZOOM.max((appears / BUILDING_BIN).ceil() * BUILDING_BIN) <= zoom
 }
 
 /// The 45 degree hatch that gives footprints a material of their own, drawn where `clip`
@@ -370,12 +592,14 @@ pub fn structures(
         if zoom < style.min_zoom {
             continue;
         }
-        for (input, tile) in tiles {
-            let mut paths = TilePaths::new(tile, projection, bounds);
-            let Some(path) = area_path(&mut paths, |t| t.aero_areas, Some(kind)) else {
-                continue;
-            };
-            canvas.in_tile(input, |part, transform, _| {
+        each_tile(
+            canvas,
+            tiles,
+            |_, tile| {
+                let mut paths = TilePaths::new(tile, projection, bounds);
+                area_path(&mut paths, |t| t.aero_areas, Some(kind))
+            },
+            |part, transform, _, path| {
                 if style.fill_alpha > 0.0 {
                     part.fill_path(
                         &path,
@@ -403,31 +627,36 @@ pub fn structures(
                         None,
                     );
                 }
-            });
-        }
+            },
+        );
     }
 
     // Taxiways under runways: a runway is the landmark and must never be crossed out by the
     // taxiway network that feeds it. Both are plain solid strokes: a runway is a road that
     // happens to be very straight.
     let transform = canvas.transform();
+    let threads = canvas.threads;
     for kind in [AERO_TAXIWAY, AERO_RUNWAY] {
         let Some(width) = aero_line_width_for(kind, zoom) else {
             continue;
         };
-        let ink = paint(ink, AERO_LINE_ALPHA[kind] * reveal);
-        for (_, tile) in tiles {
+        let alpha = AERO_LINE_ALPHA[kind] * reveal;
+        let lines: Vec<Line> = per_tile(tiles, threads, |tile| {
             let mut paths = TilePaths::new(tile, projection, bounds);
-            if let Some(path) = line_path(&mut paths, |t| t.aero_lines, Some(kind)) {
-                canvas.pixmap.stroke_path(
-                    &path,
-                    &ink,
-                    &stroke(width, LineCap::Round),
-                    transform,
-                    None,
-                );
-            }
+            line_path(&mut paths, |t| t.aero_lines, Some(kind))
+                .and_then(|path| Line::new(path, stroke(width, LineCap::Round), transform))
+        })
+        .into_iter()
+        .flatten()
+        .collect();
+        if lines.is_empty() {
+            continue;
         }
+        each_band(canvas, |part, transform| {
+            for line in &lines {
+                line.draw(part, ink, alpha, transform);
+            }
+        });
     }
 
     let style = if spec.tile_zoom >= BUILDING_TILE_ZOOM {
@@ -436,27 +665,45 @@ pub fn structures(
         None
     };
     let Some(style) = style else { return };
-    // Detail must not escape the fog: unexplored ground shows a building's ghost.
+    // Detail must not escape the fog: unexplored ground shows a building's ghost. The
+    // explored ground is rasterized once for the whole picture, and each tile reads its
+    // own window of it.
     let explored = if request.exploration {
-        cell_rings(cells, spec, |c| c.fraction >= 0.5)
+        cell_rings(cells, spec, |c| c.fraction >= 0.5).and_then(|path| {
+            let mut mask = Mask::new(canvas.layout.width, canvas.layout.height)?;
+            mask.fill_path(&path, FillRule::Winding, true, canvas.transform());
+            Some(mask)
+        })
     } else {
         None
     };
+    let explored = explored.as_ref();
+    let stride = canvas.layout.width as usize;
     let ghost = building_ghost_ink(ink, request.palette.bg);
-    for (input, tile) in tiles {
-        let mut paths = TilePaths::new(tile, projection, bounds);
-        let Some(path) = buildings_path(&mut paths, zoom) else {
-            continue;
-        };
-        canvas.in_tile(input, |part, transform, _| {
+    each_tile(
+        canvas,
+        tiles,
+        |input, tile| {
+            // A region still loading can hold a z13 overview tile beside finished z14
+            // ones. Its buildings are block-sized unions, never footprints.
+            if input.z < BUILDING_TILE_ZOOM {
+                return None;
+            }
+            let mut paths = TilePaths::new(tile, projection, bounds);
+            buildings_path(&mut paths, zoom)
+        },
+        |part, transform, window, path| {
             // The footprints are rasterized once: the same coverage fills them, clips the
             // hatch, and (split by what has been explored) draws the ghosts.
             let Some(shape) = mask_of(part, &path, transform) else {
                 return;
             };
-            let seen = explored
-                .as_ref()
-                .and_then(|explored| mask_of(part, explored, transform));
+            let seen = explored.and_then(|explored| {
+                Mask::from_vec(
+                    window.cut(explored.data(), stride, 1),
+                    IntSize::from_wh(window.w, window.h)?,
+                )
+            });
             if request.exploration {
                 let unseen = seen.clone().map(|mut mask| {
                     mask.invert();
@@ -470,7 +717,7 @@ pub fn structures(
                     style.fill_alpha * BUILDING_GHOST_ALPHA * reveal,
                 );
                 outline(
-                    part,
+                    &mut part.as_mut(),
                     &path,
                     transform,
                     ghost,
@@ -496,7 +743,7 @@ pub fn structures(
                 );
             }
             outline(
-                part,
+                &mut part.as_mut(),
                 &path,
                 transform,
                 ink,
@@ -504,8 +751,8 @@ pub fn structures(
                 style.stroke_width,
                 seen.as_ref(),
             );
-        });
-    }
+        },
+    );
 }
 
 /// The outline of straight-edged shapes, under one device pixel wide: one pixel of
@@ -514,7 +761,7 @@ pub fn structures(
 /// time through its whole pipeline (most of a second for a city's buildings) and draws an
 /// edge that leaves the bitmap at full coverage on whole pixels.
 fn thin_outline(
-    part: &mut Pixmap,
+    part: &mut PixmapMut,
     path: &Path,
     transform: Transform,
     rgb: [f64; 3],
@@ -620,7 +867,7 @@ fn thin_outline(
 /// A footprint outline: a blitted hairline when it is under a device pixel wide, a stroke
 /// otherwise.
 fn outline(
-    part: &mut Pixmap,
+    part: &mut PixmapMut,
     path: &Path,
     transform: Transform,
     rgb: [f64; 3],
@@ -686,31 +933,126 @@ pub fn transit(canvas: &mut Canvas, tiles: &[(TileInput, Tile)], request: &Regio
     let projection = Projection::logical(spec);
     let bounds = canvas.bounds(3.0);
     let transform = canvas.transform();
+    let threads = canvas.threads;
     let ink = request.palette.transit;
+    // Every mode's strokes, outlined tile by tile off the picture, in the order they draw.
+    let mut strokes: Vec<(Line, f64)> = Vec::new();
     for mode in 0..TRANSIT_MODES {
         let Some(width) = transit_width_for(mode, spec.zoom) else {
             continue;
         };
         let alpha = TRANSIT_ALPHA[mode] * reveal;
-        let casing = paint(ink, alpha * TRANSIT_CASING_ALPHA);
-        let dots = paint(ink, alpha);
         let solid = stroke(width, LineCap::Round);
         let mut dotted = stroke(width, LineCap::Round);
         let [on, off] = line_dot_intervals(width);
         dotted.dash = StrokeDash::new(vec![on as f32, off as f32], 0.0);
-        for (_, tile) in tiles {
+        let made = per_tile(tiles, threads, |tile| {
             let mut paths = TilePaths::new(tile, projection, bounds);
-            let Some(path) = line_path(&mut paths, |t| t.transit, Some(mode)) else {
-                continue;
-            };
-            canvas
-                .pixmap
-                .stroke_path(&path, &casing, &solid, transform, None);
-            if dotted.dash.is_some() {
-                canvas
-                    .pixmap
-                    .stroke_path(&path, &dots, &dotted, transform, None);
-            }
+            let path = line_path(&mut paths, |t| t.transit, Some(mode))?;
+            let over = dotted
+                .dash
+                .is_some()
+                .then(|| Line::new(path.clone(), dotted.clone(), transform))
+                .flatten();
+            Some((Line::new(path, solid.clone(), transform), over))
+        });
+        for (under, over) in made.into_iter().flatten() {
+            strokes.extend(under.map(|line| (line, alpha * TRANSIT_CASING_ALPHA)));
+            strokes.extend(over.map(|line| (line, alpha)));
         }
+    }
+    if strokes.is_empty() {
+        return;
+    }
+    each_band(canvas, |part, transform| {
+        for (line, alpha) in &strokes {
+            line.draw(part, ink, *alpha, transform);
+        }
+    });
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::scg1::{Areas, F32s, U32s};
+
+    /// A square of side `size` at `x`, wound one way or the other.
+    fn square(x: f32, size: f32, reversed: bool) -> Vec<[f32; 2]> {
+        let mut ring = vec![[x, 0.0], [x + size, 0.0], [x + size, size], [x, size]];
+        if reversed {
+            ring.reverse();
+        }
+        ring
+    }
+
+    /// How many rings of `features` (each a list of rings) are drawn at `zoom`.
+    fn drawn(features: &[Vec<Vec<[f32; 2]>>], zoom: f64) -> usize {
+        let (mut ring_off, mut point_off, mut coords) = (vec![0u32], vec![0u32], Vec::new());
+        for feature in features {
+            for ring in feature {
+                coords.extend(ring.iter().flatten().copied());
+                point_off.push(coords.len() as u32 / 2);
+            }
+            ring_off.push(point_off.len() as u32 - 1);
+        }
+        let bytes = |v: &[u32]| v.iter().flat_map(|n| n.to_le_bytes()).collect::<Vec<u8>>();
+        let (ring_off, point_off) = (bytes(&ring_off), bytes(&point_off));
+        let coords: Vec<u8> = coords.iter().flat_map(|n| n.to_le_bytes()).collect();
+        let tile = Tile {
+            buildings: Areas {
+                count: features.len(),
+                kind: &[],
+                ring_off: U32s::of(&ring_off),
+                point_off: U32s::of(&point_off),
+                coords: F32s::of(&coords),
+            },
+            ..Tile::default()
+        };
+        let projection = Projection {
+            origin: [0.0, 0.0],
+            scale: 1e7,
+        };
+        let mut paths = TilePaths::new(&tile, projection, [-1e9, -1e9, 1e9, 1e9]);
+        buildings_path(&mut paths, zoom).map_or(0, |path| {
+            path.segments()
+                .filter(|s| matches!(s, tiny_skia::PathSegment::MoveTo(_)))
+                .count()
+        })
+    }
+
+    // 400 m and 4 m across, in world units: one shows from the first building zoom, the
+    // other not until past 16.
+    const BLOCK: f32 = 1e-5;
+    const SHED: f32 = 1e-7;
+
+    #[test]
+    fn a_merged_feature_shows_each_footprint_by_its_own_size() {
+        // The bake hands over thousands of footprints as one feature. Whichever comes first,
+        // the block is drawn and the shed is not.
+        let shed_first = vec![square(0.0, SHED, false), square(0.001, BLOCK, false)];
+        let block_first = vec![square(0.001, BLOCK, false), square(0.0, SHED, false)];
+        assert_eq!(drawn(&[shed_first.clone()], 15.0), 1);
+        assert_eq!(drawn(&[block_first.clone()], 15.0), 1);
+        assert_eq!(drawn(&[shed_first], 17.0), 2);
+        assert_eq!(drawn(&[block_first], 17.0), 2);
+    }
+
+    #[test]
+    fn a_hole_stands_or_falls_with_the_footprint_it_is_cut_from() {
+        // A courtyard is small enough to be dropped by its own size, and is kept with its
+        // building; the courtyard of a building too small to draw goes with it.
+        let block = vec![
+            square(0.001, BLOCK, false),
+            square(0.001 + BLOCK / 4.0, SHED, true),
+        ];
+        let shed = vec![
+            square(0.0, SHED, false),
+            square(SHED / 4.0, SHED / 2.0, true),
+        ];
+        assert_eq!(drawn(&[block.clone()], 15.0), 2);
+        assert_eq!(drawn(&[shed.clone()], 15.0), 0);
+        let mut both = shed;
+        both.extend(block);
+        assert_eq!(drawn(&[both], 15.0), 2);
     }
 }

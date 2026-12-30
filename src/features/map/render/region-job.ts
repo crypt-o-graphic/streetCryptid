@@ -1,7 +1,11 @@
 /**
  * What the Rust map renderer (`modules/iroh-location/map-render`) draws a region from, in the
- * form it crosses to it: a description as JSON, and one buffer holding the tiles as SCG1,
- * the elevation and the exploration cells end to end (`render_packed` in its `job.rs`).
+ * form it crosses to it: a description as JSON, and one buffer holding the elevation and the
+ * exploration cells end to end (`render_packed` in its `job.rs`).
+ *
+ * A tile the Rust decoder kept is named by its key and is not in the buffer at all
+ * (`map_region.rs` in the core). A tile decoded in JavaScript (fixtures, `scripts/map-shot.ts`,
+ * a binary older than the tile store) goes in the buffer as SCG1, ahead of the elevation.
  */
 import type { RegionCellField } from '../core/cell-field';
 import type { RegionSpec } from '../core/region';
@@ -185,6 +189,11 @@ export interface RegionJobInput {
   readonly highways: boolean;
   readonly transit: boolean;
   readonly structures: boolean;
+  /**
+   * Tiles of the region that have not loaded, as `[z, x, y]`. The renderer leaves them
+   * clear, so the loading grid under the map shows there instead of bare ground.
+   */
+  readonly holes?: readonly (readonly [number, number, number])[];
 }
 
 /** What the renderer is told about a region, apart from the bytes beside it. */
@@ -201,19 +210,34 @@ export function regionRequest(input: RegionJobInput) {
   };
 }
 
-/** The tiles of `geometry` the renderer can place: each one's `[z, x, y]` and SCG1 bytes. */
+/**
+ * The tiles of `geometry` the renderer can place: each one's `[z, x, y]`, and either the key
+ * Rust holds it under or (key 0) its SCG1 bytes.
+ */
 export function regionTiles(geometry: PackedGeometry): {
   readonly ids: [number, number, number][];
+  readonly keys: number[];
+  /** One entry per tile with key 0, in order. */
   readonly bytes: Uint8Array[];
+  /** The tiles Rust holds, to bring back any it has dropped. */
+  readonly kept: PackedTile[];
 } {
   const ids: [number, number, number][] = [];
+  const keys: number[] = [];
   const bytes: Uint8Array[] = [];
+  const kept: PackedTile[] = [];
   for (const part of geometry.parts) {
     if (!part.rect) continue;
     ids.push(tileId(part));
-    bytes.push(tileScg1(part));
+    if (part.native) {
+      keys.push(part.native.key);
+      kept.push(part);
+    } else {
+      keys.push(0);
+      bytes.push(tileScg1(part));
+    }
   }
-  return { ids, bytes };
+  return { ids, keys, bytes, kept };
 }
 
 const encoded = new WeakMap<PackedTile, Uint8Array>();
@@ -236,8 +260,16 @@ function bytesOf(values: Float32Array | Float64Array): Uint8Array {
   return new Uint8Array(values.buffer, values.byteOffset, values.byteLength);
 }
 
-/** A region as the one description and the one buffer `renderMapRegion` takes. */
-export function buildRegionJob(input: RegionJobInput): { job: string; data: Uint8Array } {
+/**
+ * A region as the one description and the one buffer the renderer takes (`mapRegionRender`,
+ * and `renderMapRegion` before it, which reads the same job and ignores the keys).
+ */
+export function buildRegionJob(input: RegionJobInput): {
+  job: string;
+  data: Uint8Array;
+  /** The tiles named by key, for `NativeTileRef.restore`. */
+  kept: readonly PackedTile[];
+} {
   const { elevation } = input;
   const tiles = regionTiles(input.geometry);
   const elevationBytes = elevation ? bytesOf(elevation.metres) : new Uint8Array(0);
@@ -255,6 +287,8 @@ export function buildRegionJob(input: RegionJobInput): { job: string; data: Uint
   const job = JSON.stringify({
     request: regionRequest(input),
     tiles: tiles.ids,
+    tileKeys: tiles.keys,
+    holes: input.holes ?? [],
     elevation: elevation
       ? { width: elevation.width, height: elevation.height, rect: elevation.rect }
       : null,
@@ -262,5 +296,5 @@ export function buildRegionJob(input: RegionJobInput): { job: string; data: Uint
     elevationBytes: elevationBytes.byteLength,
     cellBytes: cellBytes.byteLength,
   });
-  return { job, data };
+  return { job, data, kept: tiles.kept };
 }

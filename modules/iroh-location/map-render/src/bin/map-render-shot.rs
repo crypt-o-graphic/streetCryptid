@@ -199,10 +199,14 @@ fn main() -> Result<(), Failure> {
         let mut signed = 0i64;
         let (mut over2, mut over8, mut over32) = (0u64, 0u64, 0u64);
         let mut diff = vec![255u8; ours.len()];
-        for ((a, b), d) in ours
+        // How many pixels of each row are off by more than 8: a difference that follows
+        // rows is a band or tile seam, one that does not is in the drawing.
+        let mut rows = vec![0u32; height as usize];
+        for (at, ((a, b), d)) in ours
             .chunks_exact(4)
             .zip(reference.chunks_exact(4))
             .zip(diff.chunks_exact_mut(4))
+            .enumerate()
         {
             let mut most = 0u8;
             for c in 0..3 {
@@ -215,6 +219,7 @@ fn main() -> Result<(), Failure> {
             worst = worst.max(most);
             over2 += u64::from(most > 2);
             over8 += u64::from(most > 8);
+            rows[at / width as usize] += u32::from(most > 8);
             over32 += u64::from(most > 32);
         }
         println!(
@@ -225,6 +230,23 @@ fn main() -> Result<(), Failure> {
             over8 as f64 * 100.0 / pixels,
             over32 as f64 * 100.0 / pixels,
         );
+        let mut worst_rows: Vec<(usize, u32)> = rows
+            .iter()
+            .copied()
+            .enumerate()
+            .filter(|(_, n)| *n > 0)
+            .collect();
+        if !worst_rows.is_empty() {
+            let touched = worst_rows.len();
+            worst_rows.sort_by_key(|(_, n)| std::cmp::Reverse(*n));
+            let top: Vec<String> = worst_rows
+                .iter()
+                .take(8)
+                .map(|(y, n)| format!("{y}:{n}"))
+                .collect();
+            println!("  rows off by >8: {touched}, most in {}", top.join(" "));
+        }
+
         if let Some(path) = &side {
             let full = width as usize;
             let [x0, y0, w, h] = crop.unwrap_or([0, 0, full, height as usize]);

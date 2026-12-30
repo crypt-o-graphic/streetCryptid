@@ -369,6 +369,13 @@ private final class ReplicaBridge: ReplicaListener, @unchecked Sendable {
 }
 
 public final class IrohLocationModule: Module {
+  /// Tile decodes and H3 enumeration: side by side, off Expo's shared function queue.
+  private static let mapWorkQueue = DispatchQueue(
+    label: "com.unrealjune.streetcryptid.map.work", qos: .userInitiated, attributes: .concurrent)
+  /// Region renders: one at a time.
+  private static let mapRenderQueue = DispatchQueue(
+    label: "com.unrealjune.streetcryptid.map.render", qos: .userInitiated)
+
   /// Set while JS wants replica notifications. Re-attached to every node generation, because a
   /// restart or replacement builds a new `LocationNode` that knows no listener.
   private var replicaBridge: ReplicaBridge?
@@ -907,24 +914,53 @@ public final class IrohLocationModule: Module {
       return try await node.ticket()
     }
 
-    // Map tile decode (see rust/src/mvt.rs). AsyncFunction runs off the JS thread.
-    // Bytes cross as Uint8Array <-> Data. Requires `just bindgen-ios` (macOS) so the
-    // UniFFI Swift bindings include these free functions.
+    // The map: tile decode, H3 enumeration and region rendering (rust/src/mvt.rs,
+    // rust/src/map_region.rs). None of these run on Expo's default function queue, which is
+    // ONE serial queue for every module in the app: a region render there (hundreds of
+    // milliseconds) held up every tile decode behind it, and a burst of decodes held up the
+    // render of the ground already on screen. Decodes and H3 run side by side on
+    // `mapWorkQueue` (JavaScript bounds how many it starts); renders run one at a time on
+    // `mapRenderQueue`, because one render already uses the cores a phone can spare.
     AsyncFunction("decodeMvtBundle") { (bundle: Data) throws -> Data in
       try decodeMvtBundle(bundle: bundle)
-    }
+    }.runOnQueue(Self.mapWorkQueue)
 
     AsyncFunction("decodeMvtTile") { (bytes: Data, z: Int, x: Int, y: Int) -> Data in
       decodeMvtTile(bytes: bytes, z: UInt32(z), x: UInt32(x), y: UInt32(y))
-    }
-
-    AsyncFunction("renderMapRegion") { (job: String, data: Data) -> Data in
-      renderMapRegion(job: job, data: data)
-    }
+    }.runOnQueue(Self.mapWorkQueue)
 
     AsyncFunction("h3CellsForPolygon") { (coordinates: [Double], resolution: Int) throws -> [String] in
       try h3CellsForPolygon(coordinates: coordinates, resolution: UInt8(resolution))
-    }
+    }.runOnQueue(Self.mapWorkQueue)
+
+    // A tile decoded once and kept in Rust under `key`; what comes back is only what the
+    // labels read. Keys are whole numbers below 2^53, so they cross as doubles.
+    AsyncFunction("mapTileDecode") { (bytes: Data, z: Int, x: Int, y: Int, key: Double) -> Data in
+      mapTileDecode(bytes: bytes, z: UInt32(z), x: UInt32(x), y: UInt32(y), key: UInt64(key))
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapTilesForget") { (keys: [Double]) in
+      mapTilesForget(keys: keys.map { UInt64($0) })
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapTileStoreReport") { () -> String in
+      mapTileStoreReport()
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapRegionRender") { (job: String, data: Data) -> String in
+      mapRegionRender(job: job, data: data)
+    }.runOnQueue(Self.mapRenderQueue)
+
+    // The picture leaves Rust as one `Data` and reaches JavaScript as an ArrayBuffer over
+    // those same bytes: no copy on the way out.
+    AsyncFunction("mapRegionTake") { (picture: Double, part: Int) -> ArrayBuffer in
+      ArrayBuffer.wrap(dataWithoutCopy: mapRegionTake(picture: UInt64(picture), part: UInt8(part)))
+    }.runOnQueue(Self.mapRenderQueue)
+
+    // The form older bundles call: every tile crosses with every render.
+    AsyncFunction("renderMapRegion") { (job: String, data: Data) -> Data in
+      renderMapRegion(job: job, data: data)
+    }.runOnQueue(Self.mapRenderQueue)
 
     // Ratchet sessions + 4.6 recovery.
     //

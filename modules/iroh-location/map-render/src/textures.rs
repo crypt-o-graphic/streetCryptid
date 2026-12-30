@@ -217,14 +217,19 @@ impl<'a> TilePaths<'a> {
                 continue;
             }
             for r in areas.ring_off.get(i)..areas.ring_off.get(i + 1) {
-                let (from, to) = (areas.point_off.get(r), areas.point_off.get(r + 1));
-                if to < from + 2 || to > areas.coords.points() {
-                    continue;
-                }
-                if self.project(areas.coords, from, to) {
-                    self.push(out, true);
-                }
+                self.ring(out, areas, r);
             }
+        }
+    }
+
+    /// Ring `r` of an area pool, closed, when it reaches the canvas.
+    pub fn ring(&mut self, out: &mut PathBuilder, areas: &Areas, r: usize) {
+        let (from, to) = (areas.point_off.get(r), areas.point_off.get(r + 1));
+        if to < from + 2 || to > areas.coords.points() {
+            return;
+        }
+        if self.project(areas.coords, from, to) {
+            self.push(out, true);
         }
     }
 

@@ -11,7 +11,12 @@ const MAGIC: u32 = 0x3147_4353; // "SCG1"
 #[derive(Clone, Copy, Default)]
 pub struct U32s<'a>(&'a [u8]);
 
-impl U32s<'_> {
+impl<'a> U32s<'a> {
+    /// A pool over little-endian bytes, for tests that build a tile by hand.
+    #[cfg(test)]
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
     #[inline]
     pub fn get(&self, i: usize) -> usize {
         let b = &self.0[i * 4..i * 4 + 4];
@@ -22,7 +27,11 @@ impl U32s<'_> {
 #[derive(Clone, Copy, Default)]
 pub struct F32s<'a>(&'a [u8]);
 
-impl F32s<'_> {
+impl<'a> F32s<'a> {
+    #[cfg(test)]
+    pub fn of(bytes: &'a [u8]) -> Self {
+        Self(bytes)
+    }
     #[inline]
     pub fn get(&self, i: usize) -> f32 {
         let b = &self.0[i * 4..i * 4 + 4];

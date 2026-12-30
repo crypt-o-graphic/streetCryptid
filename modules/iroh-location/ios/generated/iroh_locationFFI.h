@@ -1077,6 +1077,32 @@ RustBuffer uniffi_iroh_location_fn_func_isolation_status(RustCallStatus *_Nonnul
 void uniffi_iroh_location_fn_func_record_location_runtime(RustBuffer event, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_RENDER
+RustBuffer uniffi_iroh_location_fn_func_map_region_render(RustBuffer job, RustBuffer data, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_TAKE
+RustBuffer uniffi_iroh_location_fn_func_map_region_take(uint64_t picture, uint8_t part, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_DECODE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_DECODE
+RustBuffer uniffi_iroh_location_fn_func_map_tile_decode(RustBuffer bytes, uint32_t z, uint32_t x, uint32_t y, uint64_t key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_STORE_REPORT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_STORE_REPORT
+RustBuffer uniffi_iroh_location_fn_func_map_tile_store_report(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILES_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILES_FORGET
+void uniffi_iroh_location_fn_func_map_tiles_forget(RustBuffer keys, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
 RustBuffer uniffi_iroh_location_fn_func_render_map_region(RustBuffer job, RustBuffer data, RustCallStatus *_Nonnull out_status
@@ -1532,6 +1558,36 @@ uint16_t uniffi_iroh_location_checksum_func_isolation_status(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_LOCATION_RUNTIME
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_LOCATION_RUNTIME
 uint16_t uniffi_iroh_location_checksum_func_record_location_runtime(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_RENDER
+uint16_t uniffi_iroh_location_checksum_func_map_region_render(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_TAKE
+uint16_t uniffi_iroh_location_checksum_func_map_region_take(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_DECODE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_DECODE
+uint16_t uniffi_iroh_location_checksum_func_map_tile_decode(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_STORE_REPORT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_STORE_REPORT
+uint16_t uniffi_iroh_location_checksum_func_map_tile_store_report(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILES_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILES_FORGET
+uint16_t uniffi_iroh_location_checksum_func_map_tiles_forget(void
     
 );
 #endif

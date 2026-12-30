@@ -3,7 +3,7 @@ import { AppState } from 'react-native';
 import { cancelAnimation, withRepeat } from 'react-native-reanimated';
 
 import type { ScreenHexLattice } from '../../core/hex-lattice';
-import { LoadingHexGrid, punchRect } from '../loading-hex-grid';
+import { LoadingHexGrid, punchRect, reachBoxes } from '../loading-hex-grid';
 import { LOADING_PATTERNS } from '../loading-hex-shader';
 
 jest.mock('@shopify/react-native-skia', () => ({
@@ -40,6 +40,12 @@ afterEach(() => {
 });
 
 const RECT = { x: 100000, y: -200000, width: 1170, height: 2532 };
+/** A drawn rectangle that lies inside `RECT` (they are stated relative to its corner). */
+const within = (rect: { x: number; y: number; width: number; height: number }) =>
+  rect.x >= 0 &&
+  rect.y >= 0 &&
+  rect.x + rect.width <= RECT.width &&
+  rect.y + rect.height <= RECT.height;
 
 function draw(options: {
   loading: boolean;
@@ -65,7 +71,9 @@ function uniforms() {
 }
 
 function drawnRects() {
-  return renderer!.root.findAllByType('Rect' as never).map((node) => node.props);
+  return renderer!.root
+    .findAllByType('Rect' as never)
+    .map((node) => node.props as { x: number; y: number; width: number; height: number });
 }
 
 it('runs the sweep only while a build is in flight', () => {
@@ -116,7 +124,7 @@ it('states the lattice origin relative to the rect it draws into', () => {
 // pixel of lattice under it was shaded and then covered.
 it('cuts the covered region out of the draw rather than shading under it', () => {
   draw({ loading: false, covered: { x: 100200, y: -199800, width: 400, height: 500 } });
-  const rects = drawnRects();
+  const rects = drawnRects().filter(within);
   expect(rects).toHaveLength(4);
   // Nothing drawn overlaps the hole, and the four pieces add back up to the whole rect.
   const hole = { left: 200, right: 600, top: 200, bottom: 700 };
@@ -131,9 +139,29 @@ it('cuts the covered region out of the draw rather than shading under it', () =>
 
 it('draws the whole rect when nothing is covering it', () => {
   draw({ loading: true });
-  expect(drawnRects()).toEqual([
+  expect(drawnRects().filter(within)).toEqual([
     expect.objectContaining({ x: 0, y: 0, width: RECT.width, height: RECT.height }),
   ]);
+});
+
+// A camera flying somewhere (locate me, a tap on a friend) leaves the committed view long
+// before it commits. The lattice is there too, as rectangles apart from the ones above.
+it('draws the lattice around the rect as well, and none of that over the rect', () => {
+  draw({ loading: false, covered: { x: RECT.x - 50, y: RECT.y - 50, width: 5000, height: 5000 } });
+  const rects = drawnRects();
+  // The built map covers the whole rect: nothing is drawn inside it.
+  expect(rects.filter(within)).toEqual([]);
+  expect(rects).toHaveLength(4);
+  const far = { x: 60 * RECT.width, y: -3 * RECT.height };
+  expect(
+    rects.filter(
+      (rect) =>
+        far.x >= rect.x &&
+        far.x < rect.x + rect.width &&
+        far.y >= rect.y &&
+        far.y < rect.y + rect.height
+    )
+  ).toHaveLength(1);
 });
 
 describe('punchRect', () => {
@@ -155,6 +183,54 @@ describe('punchRect', () => {
     expect(punchRect(outer, { x: -20, y: -20, width: 70, height: 400 })).toEqual([
       { x: 50, y: 0, width: 50, height: 100 },
     ]);
+  });
+});
+
+// "Locate me" from Tokyo to the mountains flies eighty views before the camera commits, and the
+// lattice used to stop three and a half views out: the flight crossed bare background.
+describe('reachBoxes', () => {
+  const rect = { x: 1000, y: -500, width: 800, height: 1600 };
+  const inside = (
+    box: { x: number; y: number; width: number; height: number },
+    x: number,
+    y: number
+  ) => x >= box.x && x < box.x + box.width && y >= box.y && y < box.y + box.height;
+
+  it('covers a view a hundred views away from the rect, in any direction', () => {
+    const boxes = reachBoxes(rect);
+    for (const [dx, dy] of [
+      [100, 0],
+      [-100, 0],
+      [0, 100],
+      [0, -100],
+      [70, -70],
+    ]) {
+      // Relative to the rect's own origin, as the pieces are drawn.
+      const x = dx * rect.width;
+      const y = dy * rect.height;
+      expect(boxes.filter((box) => inside(box, x, y))).toHaveLength(1);
+    }
+  });
+
+  // Inside the rect the built map and the cut-out pieces answer; a reach box there would be a
+  // full-screen shader pass under an opaque bitmap, every frame.
+  it('leaves the rect itself alone, so nothing of it is on screen in the ordinary case', () => {
+    const boxes = reachBoxes(rect);
+    for (const [x, y] of [
+      [0, 0],
+      [rect.width / 2, rect.height / 2],
+      [rect.width - 1, rect.height - 1],
+    ]) {
+      expect(boxes.filter((box) => inside(box, x, y))).toHaveLength(0);
+    }
+  });
+
+  it('stays inside what float32 can place to the pixel', () => {
+    const huge = { x: 0, y: 0, width: 3_000_000, height: 3_000_000 };
+    for (const box of reachBoxes(huge)) {
+      expect(Math.abs(box.x)).toBeLessThanOrEqual(2 ** 23);
+      expect(Math.abs(box.y)).toBeLessThanOrEqual(2 ** 23);
+    }
   });
 });
 

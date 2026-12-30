@@ -5,6 +5,7 @@ import { useEffect, useMemo, useRef, useState } from 'react';
 
 import type { MapPalette } from '../core/types';
 import type { MapRegion } from '../engine/map-engine';
+import { noteRegionDrawn } from '../perf/map-load';
 import { imageBytes, registerMapMemory } from '../perf/map-memory';
 import {
   emitMapPerfEvent,
@@ -164,7 +165,7 @@ export function useRegionBundle(
         return;
       }
       drawing.current = true;
-      const started = measure ? perfNow() : 0;
+      const started = perfNow();
       const draw = drawRegion(region, {
         palette,
         exploration: renderExploration,
@@ -173,7 +174,13 @@ export function useRegionBundle(
         structures: structuresEnabled,
       });
       void draw.images.then(({ image, cellImage }) => {
-        const totalMs = measure ? perfNow() - started : 0;
+        const elapsed = perfNow() - started;
+        noteRegionDrawn(region, {
+          packMs: draw.packMs,
+          renderMs: Math.max(0, elapsed - draw.packMs),
+          drawn: image !== null,
+        });
+        const totalMs = measure ? elapsed : 0;
         const timing = {
           cacheHit: false,
           maskMs: draw.packMs,

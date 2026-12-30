@@ -186,6 +186,8 @@ describe('BundleFetchByteSource — privacy contract', () => {
     await preview;
     // A whole z14 stage has no structure preview; the detail itself is complete.
     expect(previews).toHaveLength(1);
+    // The tile was handed over as it arrived; the store catches up behind it.
+    await flush();
     // Its labels row is written empty so the stored tile counts as complete.
     expect(await store.get('planet-z10-v1#labels', T14)).toEqual({ bytes: null, fetchedAt: 0 });
     expect(await source.getTileBytes(T14)).toEqual([tagBytes(T14)]);
@@ -454,13 +456,21 @@ describe('BundleFetchByteSource — split z14 stages (SCB3)', () => {
     expect(bundles.requested).toHaveLength(1);
   });
 
-  it('serves a structure-only copy offline when the labels never arrived', async () => {
+  it('draws a structure-only copy offline, without calling it the tile', async () => {
     const bundles = new FakeBundleSource(tagBytes);
     bundles.failing = true;
     const { source, store } = makeSource({ bundles });
     await store.putMany('planet-z10-v1', [{ tile: T14, bytes: tagBytes(T14) }], 0);
 
-    expect(await source.getTileBytes(T14)).toEqual([tagBytes(T14)]);
+    // Returned as the tile, it was decoded and cached as one, and its labels were never
+    // asked for again. It stays missing, so whoever wants it keeps trying.
+    await expect(source.getTileBytes(T14)).rejects.toThrow();
+    // What is stored is still there to be drawn meanwhile.
+    const drawn: { stage: StreamStage; parts: unknown }[] = [];
+    await source.getPreviewTiles([T14], async (stage, entries) => {
+      for (const { parts } of entries) drawn.push({ stage, parts });
+    });
+    expect(drawn).toEqual([{ stage: { tileZoom: 14, part: 'ground' }, parts: [tagBytes(T14)] }]);
   });
 
   it('previews the z13 overview, then the z14 structure, before the labels land', async () => {
@@ -489,6 +499,384 @@ describe('BundleFetchByteSource — split z14 stages (SCB3)', () => {
     expect(await detail).toEqual([tagBytes(T14), labelBytes(T14)]);
     await preview;
     expect(stages).toHaveLength(2);
+  });
+
+  /**
+   * A stream that reports each tile as it arrives, then the whole stage, and stops where
+   * the test tells it to: how the real source behaves while a dense bundle is on the wire.
+   */
+  class TrickleSource implements TileBundleSource {
+    readonly steps: (() => void)[] = [];
+    private wait(): Promise<void> {
+      return new Promise((resolve) => this.steps.push(resolve));
+    }
+    /** Let the stream run to its next stopping point. */
+    async step() {
+      this.steps.shift()?.();
+      await flush();
+    }
+
+    async getBundle(
+      request: TileBundleRequest,
+      onStage?: Parameters<TileBundleSource['getBundle']>[1],
+      onEntries?: Parameters<TileBundleSource['getBundle']>[2]
+    ): Promise<readonly TileBundleEntry[]> {
+      const early = (tile: TileCoord, bytes: Uint8Array | null) => ({ tile, read: () => bytes });
+      const overview = { ...request, tileZoom: 13 };
+      const parents = bundleTiles(overview);
+      const tiles = bundleTiles(request);
+      // The overview arrives in two halves.
+      const half = parents.length / 2;
+      onEntries?.(
+        overview,
+        { tileZoom: 13, part: 'full' },
+        parents.slice(0, half).map((t) => early(t, tagBytes(t)))
+      );
+      await this.wait();
+      onEntries?.(
+        overview,
+        { tileZoom: 13, part: 'full' },
+        parents.slice(half).map((t) => early(t, tagBytes(t)))
+      );
+      await onStage?.(
+        overview,
+        parents.map((tile) => ({ tile, bytes: tagBytes(tile) })),
+        {
+          tileZoom: 13,
+          part: 'full',
+        }
+      );
+      // The structure part of every tile up to and including T14, then the rest.
+      const at = tiles.findIndex((t) => t.x === T14.x && t.y === T14.y) + 1;
+      await this.wait();
+      onEntries?.(
+        request,
+        { tileZoom: 14, part: 'structure' },
+        tiles.slice(0, at).map((t) => early(t, tagBytes(t)))
+      );
+      await this.wait();
+      await onStage?.(
+        request,
+        tiles.map((tile) => ({ tile, bytes: tagBytes(tile) })),
+        {
+          tileZoom: 14,
+          part: 'structure',
+        }
+      );
+      // Labels: again up to T14 first.
+      await this.wait();
+      onEntries?.(
+        request,
+        { tileZoom: 14, part: 'labels' },
+        tiles.slice(0, at).map((t) => early(t, labelBytes(t)))
+      );
+      await this.wait();
+      const labels = tiles.map((tile) => ({ tile, bytes: labelBytes(tile) }));
+      await onStage?.(request, labels, { tileZoom: 14, part: 'labels' });
+      return labels;
+    }
+  }
+
+  it('hands a tile over the moment its own bytes are in, while the bundle is still arriving', async () => {
+    const bundles = new TrickleSource();
+    const { source, store } = makeSource({ bundles });
+    const stages: string[] = [];
+    void source.getPreviewTiles([T14], async (stage, entries) => {
+      for (const { tile } of entries)
+        stages.push(`${stage.tileZoom}:${stage.part}:${tile.x}/${tile.y}`);
+    });
+    let whole: unknown;
+    void source.getTileBytes(T14).then((parts) => (whole = parts));
+    await flush();
+    const parent = `13:full:${T14.x >> 1}/${T14.y >> 1}`;
+    const structure = `14:structure:${T14.x}/${T14.y}`;
+    // T14's parent is in the second half of the overview.
+    const firstHalf = bundleTiles({
+      anchorZoom: 10,
+      anchorX: T14.x >> 4,
+      anchorY: T14.y >> 4,
+      tileZoom: 13,
+    })
+      .slice(0, 32)
+      .some((t) => t.x === T14.x >> 1 && t.y === T14.y >> 1);
+    expect(stages).toEqual(firstHalf ? [parent] : []);
+    await bundles.step();
+    expect(stages).toEqual([parent]);
+
+    // The structure part arrives before its stage ends: the preview has it at once.
+    await bundles.step();
+    expect(stages).toEqual([parent, structure]);
+    expect(whole).toBeUndefined();
+    // Nothing of an unfinished stage is persisted.
+    expect(await store.get('planet-z10-v1', T14)).toBeNull();
+
+    await bundles.step(); // structure stage whole
+    await bundles.step(); // T14's labels arrive, the stage does not end
+    expect(whole).toEqual([tagBytes(T14), labelBytes(T14)]);
+    expect(bundles.steps).toHaveLength(1);
+
+    await bundles.step();
+    expect((await store.get('planet-z10-v1', T14))?.bytes).toEqual(tagBytes(T14));
+    // A second reader is now answered from the store, with the same parts.
+    expect(await source.getTileBytes(T14)).toEqual([tagBytes(T14), labelBytes(T14)]);
+  });
+
+  it('answers a tile that had already gone by when it was asked for', async () => {
+    const bundles = new TrickleSource();
+    const { source } = makeSource({ bundles });
+    const first = bundleTiles({
+      anchorZoom: 10,
+      anchorX: T14.x >> 4,
+      anchorY: T14.y >> 4,
+      tileZoom: 14,
+    })[0];
+    void source.getTileBytes(T14).catch(() => {});
+    await flush();
+    await bundles.step();
+    await bundles.step(); // structure up to T14 is in; `first` went by long ago
+    const stages: string[] = [];
+    void source.getPreviewTiles([first], async (stage, entries) => {
+      for (const { tile } of entries)
+        stages.push(`${stage.tileZoom}:${stage.part}:${tile.x}/${tile.y}`);
+    });
+    await flush();
+    expect(stages).toEqual([
+      `13:full:${first.x >> 1}/${first.y >> 1}`,
+      `14:structure:${first.x}/${first.y}`,
+    ]);
+  });
+
+  function buildingBytes(tile: TileCoord): Uint8Array {
+    return new Uint8Array([0xbb, tile.x % 251, tile.y % 251]);
+  }
+
+  /** An SCB4-shaped source: z13 ground, z14 ground, z14 buildings, then z14 labels. */
+  class GroundFirstSource implements TileBundleSource {
+    gates: Promise<void>[] = [];
+    /** Stop the stream after stage `index` until the returned function is called. */
+    hold(index: number): () => void {
+      let release!: () => void;
+      this.gates[index] = new Promise((resolve) => {
+        release = resolve;
+      });
+      return release;
+    }
+
+    async getBundle(
+      request: TileBundleRequest,
+      onStage?: Parameters<TileBundleSource['getBundle']>[1]
+    ): Promise<readonly TileBundleEntry[]> {
+      const overview = { ...request, tileZoom: 13 };
+      const of = (r: TileBundleRequest, bytes: (tile: TileCoord) => Uint8Array | null) =>
+        bundleTiles(r).map((tile) => ({ tile, bytes: bytes(tile) }));
+      await onStage?.(overview, of(overview, tagBytes), { tileZoom: 13, part: 'ground' });
+      await this.gates[0];
+      await onStage?.(request, of(request, tagBytes), { tileZoom: 14, part: 'ground' });
+      await this.gates[1];
+      // Odd rows have no buildings.
+      const buildings = of(request, (tile) => (tile.y % 2 ? null : buildingBytes(tile)));
+      await onStage?.(request, buildings, { tileZoom: 14, part: 'buildings' });
+      await this.gates[2];
+      const labels = of(request, labelBytes);
+      await onStage?.(request, labels, { tileZoom: 14, part: 'labels' });
+      return labels;
+    }
+  }
+
+  it('previews a ground-first stream as ground, then ground with buildings', async () => {
+    const bundles = new GroundFirstSource();
+    const afterGround = bundles.hold(1);
+    const afterBuildings = bundles.hold(2);
+    const { source, store } = makeSource({ bundles });
+    const built: TileCoord = T14.y % 2 ? { ...T14, y: T14.y + 1 } : T14;
+    const stages: { part: string; z: number; parts: number }[] = [];
+    const preview = source.getPreviewTiles([built], async (stage, entries) => {
+      for (const { parts } of entries) {
+        stages.push({
+          part: stage.part,
+          z: stage.tileZoom,
+          parts: parts instanceof Uint8Array ? 1 : (parts?.length ?? 0),
+        });
+      }
+    });
+    let whole: unknown;
+    const detail = source.getTileBytes(built).then((parts) => (whole = parts));
+    await flush();
+    expect(stages).toEqual([
+      { part: 'ground', z: 13, parts: 1 },
+      { part: 'ground', z: 14, parts: 1 },
+    ]);
+    // The overview is the ground of the z13 tiles, not the tiles: it is not kept as them.
+    expect(
+      await store.get('planet-z10-v1', { z: 13, x: built.x >> 1, y: built.y >> 1 })
+    ).toBeNull();
+    afterGround();
+    await flush();
+    expect(stages[2]).toEqual({ part: 'buildings', z: 14, parts: 2 });
+    expect(whole).toBeUndefined();
+    afterBuildings();
+    expect(await detail).toEqual([tagBytes(built), buildingBytes(built), labelBytes(built)]);
+    await preview;
+    expect(stages).toHaveLength(3);
+    await flush();
+    // Stored as three rows, and read back as the same tile.
+    expect((await store.get('planet-z10-v1#buildings', built))?.bytes).toEqual(
+      buildingBytes(built)
+    );
+    const again = makeSource({ bundles: new FakeBundleSource(() => null), store });
+    expect(await again.source.getTileBytes(built)).toEqual([
+      tagBytes(built),
+      buildingBytes(built),
+      labelBytes(built),
+    ]);
+  });
+
+  it('does not take a refresh that stopped part way for a whole tile', async () => {
+    let clock = 1_000;
+    const store = new FakeStore();
+    // An earlier download, complete: structure (with its buildings) and labels.
+    await store.putMany('planet-z10-v1', [{ tile: T14, bytes: tagBytes(T14) }], clock);
+    await store.putMany('planet-z10-v1#labels', [{ tile: T14, bytes: labelBytes(T14) }], clock);
+    // A later one that got as far as the ground.
+    clock += 10;
+    await store.putMany('planet-z10-v1', [{ tile: T14, bytes: new Uint8Array([7]) }], clock);
+    const bundles = new FakeBundleSource(() => {
+      throw new Error('offline');
+    });
+    bundles.failing = true;
+    const { source } = makeSource({ bundles, store, now: () => clock });
+    // Not fresh, so the bundle is asked for. Offline, the new ground is not the tile, and
+    // the old labels do not go with it.
+    await expect(source.getTileBytes(T14)).rejects.toThrow();
+    expect(bundles.requested).toHaveLength(1);
+    const drawn: unknown[] = [];
+    await source.getPreviewTiles([T14], async (stage, entries) => {
+      for (const { parts } of entries) drawn.push([stage.part, parts]);
+    });
+    expect(drawn).toEqual([['ground', [new Uint8Array([7])]]]);
+  });
+
+  it('draws the ground and buildings a stopped download left, then only what is new', async () => {
+    const bundles = new GroundFirstSource();
+    const afterGround = bundles.hold(1);
+    const afterBuildings = bundles.hold(2);
+    const store = new FakeStore();
+    const built: TileCoord = T14.y % 2 ? { ...T14, y: T14.y + 1 } : T14;
+    // An earlier download stopped after this tile's buildings.
+    await store.putMany('planet-z10-v1', [{ tile: built, bytes: tagBytes(built) }], 0);
+    await store.putMany(
+      'planet-z10-v1#buildings',
+      [{ tile: built, bytes: buildingBytes(built) }],
+      0
+    );
+    const { source } = makeSource({ bundles, store });
+    const drawn: [string, number][] = [];
+    const preview = source.getPreviewTiles([built], async (stage, entries) => {
+      for (const { parts } of entries) {
+        drawn.push([`${stage.tileZoom}/${stage.part}`, Array.isArray(parts) ? parts.length : 0]);
+      }
+    });
+    await flush();
+    // From the store at once, then the overview; the stream's ground adds nothing to it.
+    expect(drawn).toEqual([
+      ['14/buildings', 2],
+      ['13/ground', 1],
+    ]);
+    afterGround();
+    await flush();
+    afterBuildings();
+    await preview;
+    // Nor do its buildings: the store had both.
+    expect(drawn).toHaveLength(2);
+    expect(await source.getTileBytes(built)).toHaveLength(3);
+  });
+
+  /** A stream as a download that was tried again sees it: stages it already had, twice. */
+  function replaying(
+    script: (
+      of: (
+        r: TileBundleRequest,
+        bytes: (tile: TileCoord) => Uint8Array | null
+      ) => TileBundleEntry[],
+      request: TileBundleRequest
+    ) => [TileBundleRequest, TileBundleEntry[], StreamStage][]
+  ): TileBundleSource {
+    return {
+      async getBundle(request, onStage) {
+        const of = (r: TileBundleRequest, bytes: (tile: TileCoord) => Uint8Array | null) =>
+          bundleTiles(r).map((tile) => ({ tile, bytes: bytes(tile) }));
+        const stages = script(of, request);
+        for (const [r, entries, stage] of stages) await onStage?.(r, entries, stage);
+        return stages.at(-1)![1];
+      },
+    };
+  }
+
+  it('reads each stage once when a retry replays the ones it already had', async () => {
+    const bundles = replaying((of, request) => [
+      [request, of(request, tagBytes), { tileZoom: 14, part: 'ground' }],
+      // The connection dropped here. The retry replays its journal through a new decoder.
+      [request, of(request, tagBytes), { tileZoom: 14, part: 'ground' }],
+      [request, of(request, buildingBytes), { tileZoom: 14, part: 'buildings' }],
+      [request, of(request, labelBytes), { tileZoom: 14, part: 'labels' }],
+    ]);
+    const { source, store } = makeSource({ bundles });
+    const writes = jest.spyOn(store, 'putMany');
+    // The ground used to be in the tile twice.
+    expect(await source.getTileBytes(T14)).toEqual([
+      tagBytes(T14),
+      buildingBytes(T14),
+      labelBytes(T14),
+    ]);
+    // And was written to the store twice. (The tile is handed over ahead of the writes.)
+    await flush();
+    expect(writes.mock.calls.map(([sourceId]) => sourceId)).toEqual([
+      'planet-z10-v1',
+      'planet-z10-v1#buildings',
+      'planet-z10-v1#labels',
+    ]);
+  });
+
+  it('keeps only the second format when a retry is answered in SCB3 after SCB4', async () => {
+    const bundles = replaying((of, request) => [
+      [request, of(request, () => new Uint8Array([7])), { tileZoom: 14, part: 'ground' }],
+      [request, of(request, buildingBytes), { tileZoom: 14, part: 'buildings' }],
+      // The v4 route answered 404 on the second try, and the stream starts over as v3.
+      [request, of(request, tagBytes), { tileZoom: 14, part: 'structure' }],
+      [request, of(request, labelBytes), { tileZoom: 14, part: 'labels' }],
+    ]);
+    const { source, store } = makeSource({ bundles });
+    // The structure has the buildings in it: beside the v4 buildings they were drawn twice.
+    expect(await source.getTileBytes(T14)).toEqual([tagBytes(T14), labelBytes(T14)]);
+    await flush();
+    expect((await store.get('planet-z10-v1#buildings', T14))?.bytes ?? null).toBeNull();
+    // Read back from the store, it is the same tile.
+    const { source: later } = makeSource({ bundles: new FakeBundleSource(() => null), store });
+    expect(await later.getTileBytes(T14)).toEqual([tagBytes(T14), labelBytes(T14)]);
+  });
+
+  it('ignores a buildings row left by a download older than the tile it sits beside', async () => {
+    const store = new FakeStore();
+    await store.putMany('planet-z10-v1#buildings', [{ tile: T14, bytes: buildingBytes(T14) }], 5);
+    // A v3 download since: its structure row has the buildings in it.
+    await store.putMany('planet-z10-v1', [{ tile: T14, bytes: tagBytes(T14) }], 9);
+    await store.putMany('planet-z10-v1#labels', [{ tile: T14, bytes: labelBytes(T14) }], 9);
+    const bundles = new FakeBundleSource(() => null);
+    const { source } = makeSource({ bundles, store, now: () => 10 });
+    expect(await source.getTileBytes(T14)).toEqual([tagBytes(T14), labelBytes(T14)]);
+    expect(bundles.requested).toHaveLength(0);
+  });
+
+  it('says it wants each bundle of the tiles the map wants, once', async () => {
+    const wanted: TileBundleRequest[] = [];
+    const bundles = Object.assign(new FakeBundleSource(tagBytes), {
+      want: (request: TileBundleRequest) => wanted.push(request),
+    });
+    const { source } = makeSource({ bundles });
+    const neighbour = { ...T14, x: T14.x + 1 };
+    // Two tiles of one bundle, and one below the anchor zoom, which is in no bundle.
+    source.wantTiles([T14, neighbour, { z: 9, x: 82, y: 178 }]);
+    expect(wanted).toEqual([bundleRequestFor(T14, 10)]);
   });
 
   it('deletes retired namespaces once, without blocking reads', async () => {

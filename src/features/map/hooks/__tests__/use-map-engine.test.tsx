@@ -23,6 +23,7 @@ import {
   type ExplorationSource,
 } from '../../exploration/exploration-source';
 import { EMPTY_GEOMETRY } from '../../tiles/geometry-source';
+import { CachedGeometrySource } from '../../tiles/tile-cache';
 import { createLiveReadoutStore, type LiveReadoutStore } from '../live-readout';
 import { useMapEngine, type MapEngineState } from '../use-map-engine';
 import { useMapTheme } from '../use-map-theme';
@@ -134,6 +135,7 @@ describe('useMapEngine publication and recovery', () => {
   >();
   const prefetchAround = jest.fn(async () => {});
   const prefetchPoints = jest.fn(async () => {});
+  const release = jest.fn();
 
   let readouts: LiveReadoutStore;
   let renders = 0;
@@ -175,6 +177,7 @@ describe('useMapEngine publication and recovery', () => {
           buildRegion,
           prefetchAround,
           prefetchPoints,
+          release,
         }) as unknown as MapEngine
     );
   });
@@ -573,5 +576,70 @@ describe('useMapEngine publication and recovery', () => {
     expect(calls).toHaveLength(1);
     expect(exploration.dispose).toHaveBeenCalledTimes(1);
     expect(jest.getTimerCount()).toBe(0);
+  });
+
+  /** A pan of a hundredth of the region at `zoom`: far inside what that region covers. */
+  function nudge(zoom: number) {
+    const camera = { ...latest.anchor, zoom };
+    const { rect } = computeRegionSpec(camera, VIEWPORT, { dataZooms: DATA_ZOOMS });
+    const center: [number, number] = [
+      camera.center[0] + (rect.maxX - rect.minX) / 100,
+      camera.center[1],
+    ];
+    act(() => latest.commit(viewTransformFor(latest.anchor, VIEWPORT, { ...camera, center })));
+  }
+
+  it('builds again for a nudge while the region on screen is still loading', async () => {
+    await mount();
+    await finish(0);
+    commitZoom(18);
+    expect(calls).toHaveLength(2);
+    const partial: MapRegion = {
+      ...regionFor(calls[1].request, 2),
+      partial: true,
+      holes: [[14, 0, 0]],
+    };
+    act(() => calls[1].onPreview!(partial));
+    expect(latest.region).toBe(partial);
+    // The nudge ends the effect whose listeners were completing that picture. By its spec the
+    // picture covers the new view, so nothing used to ask again and the holes stayed.
+    nudge(18);
+    expect(calls).toHaveLength(3);
+    expect(latest.pending).not.toBeNull();
+    const whole = await finish(2);
+    expect(latest.region).toBe(whole);
+    expect(latest.pending).toBeNull();
+  });
+
+  it('does not build again for a nudge inside a region that has loaded', async () => {
+    await mount();
+    await finish(0);
+    commitZoom(18);
+    await finish(1);
+    nudge(18);
+    expect(calls).toHaveLength(2);
+  });
+
+  it('releases the engine on unmount, and not before', async () => {
+    await mount();
+    await finish(0);
+    // An engine left alone retries a region's missing tiles for the life of the process.
+    expect(release).not.toHaveBeenCalled();
+    act(() => renderer!.unmount());
+    renderer = undefined;
+    expect(release).toHaveBeenCalledTimes(1);
+  });
+
+  it('lets go of the decoded tiles on unmount', async () => {
+    const source = new CachedGeometrySource({ getTile: async () => EMPTY_GEOMETRY });
+    const letGo = jest.spyOn(source, 'release');
+    jest.mocked(createMapDataset).mockReturnValue({ ...DATASET, source });
+    await mount();
+    await finish(0);
+    expect(letGo).not.toHaveBeenCalled();
+    // Rust's tile store belongs to the process: tiles nobody forgets stay in it.
+    act(() => renderer!.unmount());
+    renderer = undefined;
+    expect(letGo).toHaveBeenCalledTimes(1);
   });
 });

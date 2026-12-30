@@ -733,6 +733,16 @@ external fun uniffi_iroh_location_checksum_func_isolation_status(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_location_runtime(
 ): Int
+external fun uniffi_iroh_location_checksum_func_map_region_render(
+): Int
+external fun uniffi_iroh_location_checksum_func_map_region_take(
+): Int
+external fun uniffi_iroh_location_checksum_func_map_tile_decode(
+): Int
+external fun uniffi_iroh_location_checksum_func_map_tile_store_report(
+): Int
+external fun uniffi_iroh_location_checksum_func_map_tiles_forget(
+): Int
 external fun uniffi_iroh_location_checksum_func_render_map_region(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_network_health(
@@ -1347,6 +1357,16 @@ external fun uniffi_iroh_location_fn_func_isolation_status(uniffi_out_err: Uniff
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_record_location_runtime(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+external fun uniffi_iroh_location_fn_func_map_region_render(`job`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_func_map_region_take(`picture`: Long,`part`: Byte,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_func_map_tile_decode(`bytes`: RustBuffer.ByValue,`z`: Int,`x`: Int,`y`: Int,`key`: Long,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_func_map_tile_store_report(uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
+external fun uniffi_iroh_location_fn_func_map_tiles_forget(`keys`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): Unit
 external fun uniffi_iroh_location_fn_func_render_map_region(`job`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_record_network_health(`trigger`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1556,7 +1576,22 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_func_record_location_runtime() != 22013) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_iroh_location_checksum_func_render_map_region() != 2710) {
+    if (lib.uniffi_iroh_location_checksum_func_map_region_render() != 10028) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_map_region_take() != 56889) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_map_tile_decode() != 2773) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_map_tile_store_report() != 54072) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_map_tiles_forget() != 24361) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_render_map_region() != 45785) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
@@ -14321,6 +14356,34 @@ public object FfiConverterSequenceUInt: FfiConverterRustBuffer<List<kotlin.UInt>
 /**
  * @suppress
  */
+public object FfiConverterSequenceULong: FfiConverterRustBuffer<List<kotlin.ULong>> {
+    override fun read(buf: ByteBuffer): List<kotlin.ULong> {
+        val len = buf.getInt()
+        return List<kotlin.ULong>(len) {
+            FfiConverterULong.read(buf)
+        }
+    }
+
+    override fun allocationSize(value: List<kotlin.ULong>): ULong {
+        val sizeForLength = 4UL
+        val sizeForItems = value.map { FfiConverterULong.allocationSize(it) }.sum()
+        return sizeForLength + sizeForItems
+    }
+
+    override fun write(value: List<kotlin.ULong>, buf: ByteBuffer) {
+        buf.putInt(value.size)
+        value.iterator().forEach {
+            FfiConverterULong.write(it, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterSequenceFloat: FfiConverterRustBuffer<List<kotlin.Float>> {
     override fun read(buf: ByteBuffer): List<kotlin.Float> {
         val len = buf.getInt()
@@ -15377,8 +15440,94 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
     
 
         /**
+         * Draw the region `job` describes: its tiles by key from the store (or, for a tile with
+         * key 0, from `data`), with the elevation and the cells in `data` after any such tiles.
+         *
+         * Answers with JSON. Drawn: `{"picture", "width", "height", "cellWidth", "cellHeight"}`
+         * (and the store's `storeTiles`, `storeBytes`, `storeEvicted`, for the app's memory
+         * telemetry), and the pixels wait for [`map_region_take`]. A tile gone from the store:
+         * `{"missing": [keys]}`, and nothing was drawn. Otherwise `{"error": "..."}`.
+         */ fun `mapRegionRender`(`job`: kotlin.String, `data`: kotlin.ByteArray): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_map_region_render(
+    
+        FfiConverterString.lower(`job`),FfiConverterByteArray.lower(`data`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * One of a drawn region's two buffers, premultiplied RGBA8 and exactly its own size:
+         * `part` 0 is the bitmap, 1 the cell-state texture. A buffer can be taken once; the
+         * picture is forgotten when both have been. Empty for a picture that is gone.
+         */ fun `mapRegionTake`(`picture`: kotlin.ULong, `part`: kotlin.UByte): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_map_region_take(
+    
+        FfiConverterULong.lower(`picture`),FfiConverterUByte.lower(`part`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * Decode one tile (raw MVT or gzip members, as [`crate::mvt::decode_tile`] takes them),
+         * keep what the renderer draws under `key`, and answer with what the app's labels read
+         * (SCG1 with the named streets, the named parks and the named points).
+         *
+         * `key` is the app's: any number it has not handed to a tile still in use. Decoding the
+         * same tile again under its old key replaces it, which is how a tile dropped from the
+         * store comes back.
+         *
+         * Bytes that cannot be read (damaged gzip) answer with nothing at all, and nothing is
+         * kept: the app treats that as a tile that failed, and fetches it again. A real answer is
+         * never empty, since SCG1 has a header.
+         */ fun `mapTileDecode`(`bytes`: kotlin.ByteArray, `z`: kotlin.UInt, `x`: kotlin.UInt, `y`: kotlin.UInt, `key`: kotlin.ULong): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_map_tile_decode(
+    
+        FfiConverterByteArray.lower(`bytes`),FfiConverterUInt.lower(`z`),FfiConverterUInt.lower(`x`),FfiConverterUInt.lower(`y`),FfiConverterULong.lower(`key`),_status)
+}
+    )
+    }
+    
+
+        /**
+         * What the tile store holds, as JSON: `{"tiles", "bytes", "budget", "evicted",
+         * "pictures"}`. For the app's memory telemetry.
+         */ fun `mapTileStoreReport`(): kotlin.String {
+            return FfiConverterString.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_map_tile_store_report(
+    
+        _status)
+}
+    )
+    }
+    
+
+        /**
+         * Drop tiles the app no longer holds. Unknown keys are ignored.
+         */ fun `mapTilesForget`(`keys`: List<kotlin.ULong>)
+        = 
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_map_tiles_forget(
+    
+        FfiConverterSequenceULong.lower(`keys`),_status)
+}
+    
+    
+
+        /**
          * Draw the region `job` describes from `data` (its tiles, elevation and cells, end to
          * end). Empty when the region could not be drawn.
+         *
+         * The form older app bundles call: every tile crosses with every render. Kept so a bundle
+         * that predates [`map_region_render`] still draws.
          */ fun `renderMapRegion`(`job`: kotlin.String, `data`: kotlin.ByteArray): kotlin.ByteArray {
             return FfiConverterByteArray.lift(
     uniffiRustCall() { _status ->

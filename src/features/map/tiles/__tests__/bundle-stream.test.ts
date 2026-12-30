@@ -86,6 +86,54 @@ describe('SCB3', () => {
     }
   );
 
+  it.each([1, 7, 40, Infinity])(
+    'decodes the Go encoder SCB4 goldens at fragment size %d',
+    async (size) => {
+      for (const [name, tileZoom, expected] of [
+        [
+          'scb4-z11-empty.scb4',
+          11,
+          [{ stage: { tileZoom: 11, part: 'full' }, zoom: 11, count: 4 }],
+        ],
+        [
+          'scb4-z14-empty.scb4',
+          14,
+          [
+            { stage: { tileZoom: 13, part: 'ground' }, zoom: 13, count: 64 },
+            { stage: { tileZoom: 14, part: 'ground' }, zoom: 14, count: 256 },
+            { stage: { tileZoom: 14, part: 'buildings' }, zoom: 14, count: 256 },
+            { stage: { tileZoom: 14, part: 'labels' }, zoom: 14, count: 256 },
+          ],
+        ],
+      ] as const) {
+        const bytes = golden(name);
+        const { seen, listener } = recorder();
+        const decoder = new TileStreamDecoder(
+          { ...streamRequest, tileZoom },
+          hashBytes,
+          listener,
+          4
+        );
+        const step = Number.isFinite(size) ? size : bytes.length;
+        for (let offset = 0; offset < bytes.length; offset += step) {
+          await decoder.push(bytes.slice(offset, offset + step));
+        }
+        decoder.finish();
+        expect(seen).toEqual(expected);
+      }
+    }
+  );
+
+  it('does not read one version as the other', async () => {
+    const request = { ...streamRequest, tileZoom: 14 };
+    await expect(
+      new TileStreamDecoder(request, hashBytes, jest.fn(), 3).push(golden('scb4-z14-empty.scb4'))
+    ).rejects.toBeInstanceOf(InvalidTileStream);
+    await expect(
+      new TileStreamDecoder(request, hashBytes, jest.fn(), 4).push(golden('scb3-z14-empty.scb3'))
+    ).rejects.toBeInstanceOf(InvalidTileStream);
+  });
+
   it('delivers compressed entries and never inflates them', async () => {
     const request = { ...streamRequest, tileZoom: 14 };
     const { all } = stream3Fixture(request, new Uint8Array([0x1a, 0]));
@@ -192,4 +240,88 @@ it('drains chunk queues exactly across empty chunks and boundaries', () => {
   expect([...q.take(3)]).toEqual([1, 2, 3]);
   expect([...q.take(2)]).toEqual([4, 5]);
   expect(q.size).toBe(0);
+});
+
+describe('entries as they arrive', () => {
+  const request = { ...streamRequest, tileZoom: 12 };
+  const tile = new Uint8Array(900).map((_, i) => (i * 7) % 251);
+
+  it.each([1, 13, 64, 1000, Infinity])(
+    'reports each tile when its last byte is in, at fragment size %d',
+    async (size) => {
+      const { all } = stream3Fixture(request, tile);
+      const order: string[] = [];
+      const early: Uint8Array[] = [];
+      const decoder = new TileStreamDecoder(
+        request,
+        hashBytes,
+        async (_r, entries) => {
+          order.push(`stage:${entries.length}`);
+          // What arrived early is byte for byte what the verified stage holds.
+          expect(early).toHaveLength(entries.length);
+          entries.forEach((entry, i) => expect(early[i]).toEqual(entry.bytes));
+        },
+        3,
+        (_r, stage, entries) => {
+          expect(stage).toEqual({ tileZoom: 12, part: 'full' });
+          for (const entry of entries) {
+            order.push(`tile:${entry.tile.x}/${entry.tile.y}`);
+            early.push(entry.read()!);
+          }
+        }
+      );
+      const step = Number.isFinite(size) ? size : all.length;
+      for (let offset = 0; offset < all.length; offset += step) {
+        await decoder.push(all.slice(offset, offset + step));
+      }
+      decoder.finish();
+      expect(order).toHaveLength(17);
+      expect(order.at(-1)).toBe('stage:16');
+      // Row-major, as the bundle lists them.
+      expect(order[0]).toBe(`tile:${request.anchorX << 2}/${request.anchorY << 2}`);
+      expect(order[1]).toBe(`tile:${(request.anchorX << 2) + 1}/${request.anchorY << 2}`);
+    }
+  );
+
+  it('reports a tile before the rest of its stage has arrived', async () => {
+    const { all } = stream3Fixture(request, tile);
+    const seen: string[] = [];
+    const stage = jest.fn(async () => {});
+    const decoder = new TileStreamDecoder(request, hashBytes, stage, 3, (_r, _s, entries) => {
+      for (const entry of entries) seen.push(`${entry.tile.x}/${entry.tile.y}`);
+    });
+    // Header, frame prefix, body header, and a little over three entries.
+    const entry = 4 + (all.length - 20 - 40 - 20) / 16 - 4;
+    await decoder.push(all.slice(0, 20 + 40 + 20 + Math.ceil(3.2 * (entry + 4))));
+    expect(seen).toHaveLength(3);
+    expect(stage).not.toHaveBeenCalled();
+  });
+
+  it('reports empty tiles as empty, and reads nothing for them', async () => {
+    const { all } = stream3Fixture(request);
+    const read: (Uint8Array | null)[] = [];
+    const decoder = new TileStreamDecoder(
+      request,
+      hashBytes,
+      async () => {},
+      3,
+      (_r, _s, entries) => {
+        for (const entry of entries) read.push(entry.read());
+      }
+    );
+    await decoder.push(all);
+    decoder.finish();
+    expect(read).toEqual(Array(16).fill(null));
+  });
+
+  it('delivers nothing early from a body it cannot walk, and still rejects it at the end', async () => {
+    const { all } = stream3Fixture(request, tile);
+    const bad = all.slice();
+    // The entry count in the SCB1 body header.
+    new DataView(bad.buffer).setUint32(20 + 40 + 16, 15);
+    const early = jest.fn();
+    const decoder = new TileStreamDecoder(request, hashBytes, async () => {}, 3, early);
+    await expect(decoder.push(bad)).rejects.toBeInstanceOf(InvalidTileStream);
+    expect(early).not.toHaveBeenCalled();
+  });
 });

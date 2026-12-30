@@ -15,18 +15,27 @@ describe('MartinByteSource', () => {
     await expect(new MartinByteSource('http://tiles.test').getTileBytes(TILE)).resolves.toBeNull();
   });
 
-  it('rejects an HTTP failure and allows a later request to succeed', async () => {
+  it('asks again after a server failure, and the caller sees only the tile', async () => {
     global.fetch = jest
       .fn()
-      .mockResolvedValueOnce({ status: 503, ok: false })
+      .mockResolvedValueOnce({ status: 503, ok: false, headers: { get: () => '0' } })
       .mockResolvedValueOnce({
         status: 200,
         ok: true,
         arrayBuffer: async () => new Uint8Array([1, 2, 3]).buffer,
       });
     const source = new MartinByteSource('http://tiles.test');
-    await expect(source.getTileBytes(TILE)).rejects.toThrow('503');
     await expect(source.getTileBytes(TILE)).resolves.toEqual(new Uint8Array([1, 2, 3]));
+    expect(fetch).toHaveBeenCalledTimes(2);
+  });
+
+  it('rejects an answer that will not change by asking again', async () => {
+    global.fetch = jest
+      .fn()
+      .mockResolvedValue({ status: 403, ok: false, headers: { get: () => null } });
+    const source = new MartinByteSource('http://tiles.test');
+    await expect(source.getTileBytes(TILE)).rejects.toThrow('403');
+    expect(fetch).toHaveBeenCalledTimes(1);
   });
 
   it.each(['headers', 'body'])(

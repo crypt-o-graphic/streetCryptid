@@ -10,7 +10,7 @@ import { CAMERA_INITIAL_ZOOM, createMapDataset, type MapDataset } from '../confi
 import { applyViewTransform, clampCamera, scaleFor, type ViewTransform } from '../core/camera';
 import { makeViewLimits, type ViewLimits } from '../core/gesture';
 import { createH3Grid, realH3 } from '../core/h3-grid';
-import { resForZoom } from '../core/cell-ladder';
+import { skeletonResForZoom } from '../core/cell-ladder';
 import { measureHexLattice, type HexLattice } from '../core/hex-lattice';
 import { createNativeH3Enumerator } from '../core/native-h3-enumerator';
 import { coverageInView, coverageMeasurable, nearestPlaceName } from '../core/readout';
@@ -30,6 +30,8 @@ import {
   createLiveExplorationSource,
 } from '../exploration/exploration-source';
 import { sharedExplorationStore } from '../exploration/exploration-store';
+import { loadReport } from '../perf/map-load';
+import { tileStoreReport } from '../tiles/native-tile-store';
 import { registerMapMemory } from '../perf/map-memory';
 import { CachedGeometrySource } from '../tiles/tile-cache';
 import { DATA_ZOOM_FULL_DETAIL_ZOOM, type DataZoomRange } from '../tiles/tile-math';
@@ -76,8 +78,10 @@ export interface MapEngineState {
   /**
    * The exploration grid as the layer is currently drawing it — one real H3 cell's size and
    * orientation, measured at the committed camera. The loading skeleton tiles the plane with it so
-   * unloaded ground carries the same grid the tiles will land on. Null below the ladder, where the
-   * layer draws no cells and so neither should its stand-in.
+   * unloaded ground carries the same grid the tiles will land on. Below the ladder, where the
+   * layer draws no cells, it carries the ladder on down (`skeletonResForZoom`): the skeleton is
+   * also how the map says it is loading, and without one a view of a continent that had not
+   * loaded yet was a plain dark screen.
    */
   readonly hexLattice: HexLattice | null;
   /**
@@ -133,8 +137,23 @@ export function useMapEngine(
   useEffect(() => {
     const source = dataset.source;
     if (!(source instanceof CachedGeometrySource)) return;
-    return registerMapMemory('tiles', () => source.memoryReport());
+    const unregister = registerMapMemory('tiles', () => source.memoryReport());
+    return () => {
+      unregister();
+      // The decoded tiles, in JS and in Rust's store, go with the map.
+      source.release();
+    };
   }, [dataset]);
+  // The drawn half of every tile lives in Rust now, out of sight of the JS-side count above
+  // (`map.store.*`), and how long regions took to appear rides the same span (`map.load.*`).
+  useEffect(() => {
+    const store = registerMapMemory('store', () => ({ ...tileStoreReport() }));
+    const load = registerMapMemory('load', loadReport);
+    return () => {
+      store();
+      load();
+    };
+  }, []);
   const requestedHome = useMemo(
     () => (initialCenter ? latLonToWorld(initialCenter) : null),
     [initialCenter]
@@ -202,6 +221,10 @@ export function useMapEngine(
     [dataset, grid]
   );
 
+  // An engine retries the tiles a region is missing for as long as that region is its newest.
+  // Nothing else ends that, so the map going away has to.
+  useEffect(() => () => engine.release(), [engine]);
+
   const anchor = useMemo<CameraState>(() => ({ center: home, zoom: CAMERA_INITIAL_ZOOM }), [home]);
   const constraints = useMemo(
     () => ({ bounds: dataset.bounds, minZoom: dataset.minZoom, maxZoom: dataset.maxZoom }),
@@ -267,9 +290,15 @@ export function useMapEngine(
     // No retained layer covers the target → this swap would flash blank, so it
     // gets the skeleton + hex reveal. Independent of cache state: a fast fling or
     // recenter into cached ground is uncovered too (the prefetch didn't lead it).
-    const uncovered = !covers;
+    // A picture of a region that is still loading carries that region's final spec, so by its
+    // spec alone it needs nothing. But the listeners that would have completed it die with
+    // this effect: without a build of its own, a nudge during a download left the map on
+    // that picture, holes and all, with the loading grid off.
+    const loading = current?.partial === true;
+    const uncovered = !covers || loading;
     const rebuild =
       !current ||
+      loading ||
       shouldPrefetchRegion(current.spec, target, viewport, dataset.dataZooms) ||
       builtVersionRef.current !== explorationVersion;
 
@@ -286,6 +315,8 @@ export function useMapEngine(
       setPending({ rect: spec.rect, loaded: 0, total: 0 });
     }
     let live = true;
+    /** The build has answered; what comes after is this region being completed. */
+    let landed = false;
     const retryEpoch = retryEpochRef.current;
     const retry = () => {
       const delay =
@@ -321,12 +352,20 @@ export function useMapEngine(
           if (!live) return;
           publishRegion(preview);
           setCamera(target);
+          // The last missing tile of a region that landed with holes has come in.
+          if (landed && !preview.partial && coversView(preview.spec, target, viewport)) {
+            setPending(null);
+          }
         }
       )
       .then((built) => {
         if (!live || !built) return; // superseded builds resolve null
         builtVersionRef.current = built.explorationVersion;
-        if (coversView(built.spec, target, viewport)) setPending(null);
+        landed = true;
+        // A region with tiles still missing keeps the loading grid moving under its holes.
+        if (built.partial) {
+          setPending({ rect: built.spec.rect, loaded: 0, total: 0 });
+        } else if (coversView(built.spec, target, viewport)) setPending(null);
         publishRegion(built);
         setCamera(target);
         if (
@@ -526,10 +565,10 @@ export function useMapEngine(
   // Keyed on the COMMITTED camera, exactly like the region it has to match: the ladder rung only
   // changes when a build does, so re-measuring mid-gesture would resize the skeleton at a moment
   // nothing else on the map moves.
-  const hexLattice = useMemo(() => {
-    const res = resForZoom(camera.zoom);
-    return res === null ? null : measureHexLattice(grid, camera.center, res);
-  }, [grid, camera]);
+  const hexLattice = useMemo(
+    () => measureHexLattice(grid, camera.center, skeletonResForZoom(camera.zoom)),
+    [grid, camera]
+  );
 
   return {
     theme,

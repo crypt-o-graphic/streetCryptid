@@ -619,6 +619,8 @@ export function MapView({
   // with, so no region is ever rasterized a second time.
   const curImage = track.cur?.image ?? null;
   const prevImage = track.prev?.image ?? null;
+  /** Tiles of the current region are still missing: its bitmap is clear there. */
+  const curHasHoles = (track.cur?.region.holes?.length ?? 0) > 0;
   /** Current region's cell texture — sampled by the reveal wipe for its alpha. */
   const curCellImage = track.cur?.cellImage ?? null;
 
@@ -659,6 +661,13 @@ export function MapView({
         ? Skia.XYWHRect(curImageRect.x, curImageRect.y, curImageRect.width, curImageRect.height)
         : null,
     [curImageRect]
+  );
+  const prevImageRectSk = useMemo(
+    () =>
+      prevImageRect
+        ? Skia.XYWHRect(prevImageRect.x, prevImageRect.y, prevImageRect.width, prevImageRect.height)
+        : null,
+    [prevImageRect]
   );
   // The area the outgoing layer already covered — the reveal shader swaps these
   // pixels in instantly and only hex-loads the newly-exposed ground around them.
@@ -1405,7 +1414,7 @@ export function MapView({
                     {loadingRect && loadingLattice && (
                       <LoadingHexGrid
                         rect={loadingRect}
-                        covered={revealing || !curImage ? null : curCovered}
+                        covered={revealing || !curImage || curHasHoles ? null : curCovered}
                         lattice={loadingLattice}
                         loading={Boolean(pending) || revealing}
                         reducedMotion={reducedMotion}
@@ -1440,6 +1449,13 @@ export function MapView({
                           <Shader source={revealEffect} uniforms={revealUniforms}>
                             <ImageShader image={curImage} rect={curImageRectSk} fit="fill" />
                             <ImageShader image={curCellImage} rect={curRectSk} fit="fill" />
+                            {/* Only its alpha is read, and only inside uPrevRect; with no
+                                outgoing layer that rect is empty and any image will do. */}
+                            <ImageShader
+                              image={prevImage ?? curImage}
+                              rect={(prevImage && prevImageRectSk) || curImageRectSk}
+                              fit="fill"
+                            />
                           </Shader>
                         </Rect>
                       ) : (

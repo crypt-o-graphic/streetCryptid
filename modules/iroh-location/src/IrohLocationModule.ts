@@ -547,6 +547,34 @@ export declare class IrohLocationNativeModule
    */
   renderMapRegion?(job: string, data: Uint8Array): Promise<Uint8Array>;
 
+  /**
+   * Decode one tile and keep what the renderer draws in Rust, under `key` (a whole number
+   * the caller chose). Answers with SCG1 holding only what labels read: the named streets
+   * and parks and the named points (`map_tile_decode` in `rust/src/map_region.rs`).
+   */
+  mapTileDecode?(
+    bytes: Uint8Array,
+    z: number,
+    x: number,
+    y: number,
+    key: number
+  ): Promise<Uint8Array>;
+  /** Drop kept tiles. Unknown keys are ignored. */
+  mapTilesForget?(keys: number[]): Promise<void>;
+  /** The Rust tile store as JSON: `{ tiles, bytes, budget, evicted, pictures }`. */
+  mapTileStoreReport?(): Promise<string>;
+  /**
+   * Draw a region whose tiles are named by key (`tileKeys` in the job). Answers with JSON:
+   * `{ picture, width, height, cellWidth, cellHeight }`, `{ missing: number[] }` when the
+   * store no longer holds a tile, or `{ error }`.
+   */
+  mapRegionRender?(job: string, data: Uint8Array): Promise<string>;
+  /**
+   * One buffer of a drawn region, exactly its own size: part 0 is the bitmap, 1 the
+   * cell-state texture. iOS hands back an ArrayBuffer over Rust's own bytes.
+   */
+  mapRegionTake?(picture: number, part: number): Promise<Uint8Array | ArrayBuffer>;
+
   publishProfile(
     handle: string,
     cryptidName: string,

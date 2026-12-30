@@ -51,6 +51,17 @@ export const H3_MIN_LADDER_ZOOM =
  * Monotonically non-increasing as the camera pulls back: res 9 at street zoom,
  * one step coarser per ~1.4 levels, then null past {@link H3_COARSEST_RES}.
  */
+/**
+ * The resolution the LOADING SKELETON tiles the plane with at `zoom`: the ladder, carried on
+ * below its last rung down to res 0. Exploration is not drawn that far out, but the skeleton
+ * is also the only sign that a region is still on its way.
+ */
+export function skeletonResForZoom(zoom: number): number {
+  if (zoom >= H3_MIN_RENDER_ZOOM) return H3_DISPLAY_RES;
+  const steps = Math.ceil((H3_MIN_RENDER_ZOOM - zoom + RES_STEP_BIAS) / ZOOM_PER_RES);
+  return Math.max(0, H3_DISPLAY_RES - steps);
+}
+
 export function resForZoom(zoom: number): number | null {
   if (zoom >= H3_MIN_RENDER_ZOOM) return H3_DISPLAY_RES;
   const steps = Math.ceil((H3_MIN_RENDER_ZOOM - zoom + RES_STEP_BIAS) / ZOOM_PER_RES);

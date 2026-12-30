@@ -18,13 +18,20 @@ import { HEX_CLIP_SKSL_FN } from './hex-clip';
  * region is revealing (warm swaps keep the crossfade).
  *
  * Children (in declaration order): `image` = the region bitmap, `cell` = the
- * cell-state texture, both placed at the same rect so `xy` samples align. The
- * `uReveal` uniform animates 0 → {@link REVEAL_TARGET} on the UI thread.
+ * cell-state texture, both placed at the same rect so `xy` samples align, and
+ * `prev` = the outgoing bitmap where it is drawn. The `uReveal` uniform
+ * animates 0 → {@link REVEAL_TARGET} on the UI thread.
+ *
+ * `prev` is read for its alpha only. A region still loading is clear where its
+ * tiles are missing, and the picture that fills them in has the same rect: by
+ * the rect alone that ground "was covered" and popped in, where it should
+ * hex-load like any other ground arriving.
  */
 export const REVEAL_MASK_SKSL = `
 uniform shader image;    // the finished region bitmap (opaque)
 ${HEX_CLIP_SKSL_FN}
 uniform shader cell;     // cell state: B = reveal order, G = jitter
+uniform shader prev;     // the outgoing bitmap: clear where it had nothing to show
 uniform float  uReveal;  // wipe front 0..~1 (see REVEAL_TARGET)
 uniform float4 uPrevRect; // previously-rendered area (x, y, w, h); w<=0 = none
 
@@ -42,7 +49,8 @@ half4 main(float2 xy) {
   if (uPrevRect.z > 0.0) {
     float2 lo = uPrevRect.xy;
     float2 hi = uPrevRect.xy + uPrevRect.zw;
-    covered = (xy.x >= lo.x && xy.x <= hi.x && xy.y >= lo.y && xy.y <= hi.y) ? 1.0 : 0.0;
+    covered = (xy.x >= lo.x && xy.x <= hi.x && xy.y >= lo.y && xy.y <= hi.y)
+      ? step(0.5, prev.eval(xy).a) : 0.0;
   }
   // The region's edge follows the hex lattice, exactly as it will once the reveal hands back to
   // the plain (clipped) image — see hex-clip.ts.

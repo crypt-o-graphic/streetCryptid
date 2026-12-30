@@ -17,9 +17,10 @@ import type { ElevationRaster } from '../core/terrain';
 import type { CameraState, Place, Viewport, WorldPoint, WorldRect } from '../core/types';
 import type { ElevationSource } from '../tiles/elevation-source';
 import type { GeometrySource } from '../tiles/geometry-source';
-import { mergeGeometry } from '../tiles/geometry-source';
 import type { PackedGeometry } from '../tiles/packed-geometry';
 import { tileKeyOf, tilesCovering, type DataZoomRange, type TileCoord } from '../tiles/tile-math';
+import { forgetTiles } from '../tiles/native-tile-store';
+import { RegionGround, type TileId } from './region-ground';
 
 /** Complete fields are large; retain only the camera regions most likely to be revisited. */
 const CELL_FIELD_CACHE_CAPACITY = 8;
@@ -57,6 +58,17 @@ export interface MapRegion {
    * same bitmap again just to add names.
    */
   readonly rasterGeometry?: PackedGeometry;
+  /**
+   * Tiles of the region with nothing to draw yet, as `[z, x, y]`: still loading, or failed
+   * and being tried again. The renderer leaves them clear, so whatever is under the region
+   * (the outgoing one, the loading grid) shows there. Absent when there are none.
+   */
+  readonly holes?: readonly TileId[];
+  /**
+   * More of this region is still coming: tiles on the wire, or failed ones being retried.
+   * A later publication of the same spec replaces it.
+   */
+  readonly partial?: boolean;
   /** Fixed-resolution exploration cells, empty below their render threshold. */
   readonly cellField: RegionCellField;
   /** Named places inside the region (island headline lookup). */
@@ -123,7 +135,31 @@ export interface MapEngineOptions {
   readonly dataZooms: DataZoomRange;
   /** Called after each completed build. */
   readonly onTiming?: (timing: RegionTiming) => void;
+  /** Pacing of partial pictures and retries; the defaults are for a phone. Tests shorten them. */
+  readonly pacing?: Partial<EnginePacing>;
 }
+
+export interface EnginePacing {
+  /**
+   * How long tiles landing close together are gathered before a partial picture is drawn.
+   * A picture is a full render of the region: drawn per tile, a bundle of seventy would
+   * queue seventy of them.
+   */
+  readonly coalesceMs: number;
+  /** The least time between two partial pictures. */
+  readonly pictureIntervalMs: number;
+  /** Waits between tries of the tiles a region is still missing; the last one repeats. */
+  readonly tileRetryMs: readonly number[];
+  /** Waits between tries of a region's elevation, after which it stays on the fallback. */
+  readonly elevationRetryMs: readonly number[];
+}
+
+const DEFAULT_PACING: EnginePacing = {
+  coalesceMs: 120,
+  pictureIntervalMs: 600,
+  tileRetryMs: [1_000, 2_000, 4_000, 8_000, 15_000, 30_000],
+  elevationRetryMs: [1_500, 4_000, 10_000],
+};
 
 /** One region build in flight, and everyone waiting on it. */
 interface Build {
@@ -171,6 +207,7 @@ export class MapEngine {
   private readonly grid: H3Grid;
   private readonly dataZooms: DataZoomRange;
   private readonly onTiming?: (timing: RegionTiming) => void;
+  private readonly pacing: EnginePacing;
 
   /**
    * Coarse-rung occupancy, owned for the engine's lifetime so its per-resolution
@@ -182,7 +219,10 @@ export class MapEngine {
 
   private head: Build | null = null;
   private tail: Build | null = null;
+  private readonly quietWaiters: (() => void)[] = [];
   private last: MapRegion | null = null;
+  /** Advances on `release`: a retry loop belongs to the epoch it started in. */
+  private epoch = 0;
   private publication = 0;
   private readonly cellFieldCache = new Map<string, RegionCellField>();
 
@@ -192,6 +232,7 @@ export class MapEngine {
     this.grid = options.grid;
     this.dataZooms = options.dataZooms;
     this.onTiming = options.onTiming;
+    this.pacing = { ...DEFAULT_PACING, ...options.pacing };
     this.rollup = createExplorationRollup(options.grid);
   }
 
@@ -292,6 +333,33 @@ export class MapEngine {
     } else if (this.tail === build) {
       this.tail = null;
     }
+    if (!this.head) for (const resume of this.quietWaiters.splice(0)) resume();
+  }
+
+  /**
+   * Resolves once no region build is on the network, or `signal` aborts. Idle warming
+   * waits here: it starts when the camera has been still for a moment, and a camera is
+   * still for the whole of a dense city's download. Its streams then shared the link
+   * with the one the screen was waiting for.
+   */
+  /**
+   * The map that owns this engine has gone (unmounted, or released off screen): stop
+   * everything that repeats on a timer for it. A region with a tile that never arrives
+   * tries again every 30 s for as long as it is the newest region, and with nothing to
+   * end that an unmounted map kept its engine, its region and a download loop alive for
+   * the life of the process, in a pocket included. Downloads already running finish and
+   * fill the cache, as a retired build's do. The engine still builds if asked again.
+   */
+  release(): void {
+    this.epoch += 1;
+  }
+
+  private quiet(signal?: AbortSignal): Promise<void> {
+    if (!this.head || signal?.aborted) return Promise.resolve();
+    return new Promise((resolve) => {
+      this.quietWaiters.push(resolve);
+      signal?.addEventListener('abort', () => resolve(), { once: true });
+    });
   }
 
   private emitProgress(build: Build, progress: BuildProgress): void {
@@ -336,8 +404,9 @@ export class MapEngine {
    * Idle prefetch: warm the tile cache for the regions just beyond the current
    * view (the four cardinal neighbors, one region-step out) so a pan lands on a
    * cache hit instead of a blank fetch. Bounded and cancellable via `signal`;
-   * a no-op when the source can't prefetch (offline fixtures). Runs entirely
-   * outside the build pipeline, so it never delays an on-demand region build.
+   * a no-op when the source can't prefetch (offline fixtures). Runs outside the
+   * build pipeline and waits for it ({@link quiet}), so it never delays an
+   * on-demand region build or takes bandwidth from one.
    */
   async prefetchAround(
     camera: CameraState,
@@ -372,6 +441,8 @@ export class MapEngine {
         }
       }
     }
+    await this.quiet(signal);
+    if (signal?.aborted) return;
     await this.source.prefetch(tiles, signal);
   }
 
@@ -405,6 +476,8 @@ export class MapEngine {
         }
       }
     }
+    await this.quiet(signal);
+    if (signal?.aborted) return;
     await this.source.prefetch(tiles, signal);
   }
 
@@ -418,6 +491,9 @@ export class MapEngine {
     // A source that can't answer `has` is treated as cold.
     const total = tiles.length;
     const coldStart = this.source.has ? !tiles.every((t) => this.source.has!(t)) : true;
+    // Before anything is asked for: what this region needs goes ahead of, and may stop,
+    // downloads for ground the map has left.
+    this.source.want?.(tiles);
     let loaded = 0;
     this.emitProgress(build, { rect: spec.rect, loaded, total, coldStart });
 
@@ -425,12 +501,11 @@ export class MapEngine {
     // The z14 stream opens with its own z13 overview. Geometry much coarser than
     // that, re-rasterized at street zoom, is not a preview of the street — it is
     // a wrong picture, and a full render the overview then has to wait behind.
-    const streamWillPreview =
-      coldStart && spec.tileZoom === 14 && wantsPreview() && !!this.source.getPreview;
+    const streams = coldStart && spec.tileZoom === 14 && wantsPreview() && !!this.source.getPreview;
     if (
       coldStart &&
       previous &&
-      !(streamWillPreview && previous.spec.tileZoom < MIN_ZOOM_PREVIEW_TILE_ZOOM) &&
+      !(streams && previous.spec.tileZoom < MIN_ZOOM_PREVIEW_TILE_ZOOM) &&
       spec.zoom - previous.spec.zoom >= PREFETCH_ZOOM_DELTA &&
       spec.rect.minX >= previous.spec.rect.minX &&
       spec.rect.minY >= previous.spec.rect.minY &&
@@ -447,7 +522,7 @@ export class MapEngine {
         { tiles: previous.timing.tiles, coldStart: false, sourceMs: 0, mergeMs: 0 },
         // A raster carries its own rect, and the previous one covers this region:
         // keep the terrain rather than flashing the canopy fallback until relief lands.
-        previous.elevation ?? null
+        { elevation: previous.elevation ?? null, holes: previous.holes, partial: true }
       );
       this.emitPreview(build, preview);
     }
@@ -455,109 +530,225 @@ export class MapEngine {
     const t0 = now();
     // Elevation loads beside the vectors and never fails a build: a region
     // without it draws parkland with the canopy fallback.
-    const elevation: Promise<ElevationRaster | null> = this.elevation
-      ? this.elevation.elevationFor(spec).catch((error: unknown) => {
-          console.warn('[map] elevation unavailable:', error);
-          return null;
-        })
-      : Promise.resolve(null);
-    // Whatever relief has landed so far: a preview drawn after it arrives should
+    const elevation = this.loadElevation(build);
+    // Whatever relief has landed so far: a picture drawn after it arrives should
     // already be terrain, or the map redraws in a different style when detail lands.
     let elevationNow: ElevationRaster | null = null;
     void elevation.then((raster) => {
       elevationNow = raster;
     });
-    // Set once full detail is in hand: a preview stage landing after it is wasted work.
-    let detailLoaded = false;
-    // The z14 `structure` stage, whose pixels the full tile will repeat exactly.
-    let structureGeometry: PackedGeometry | null = null;
-    const streamedPreview =
-      coldStart && spec.tileZoom === 14 && wantsPreview() && this.source.getPreview
-        ? this.source
-            .getPreview(tiles, async (stage, geometry) => {
-              // Stages arrive in stream order: the z13 overview, then the z14 structure part.
-              if (stage.tileZoom === spec.tileZoom && stage.part === 'structure') {
-                structureGeometry = geometry;
-              }
-              if (detailLoaded || build.detached) return;
-              const preview = await this.buildFromGeometry(
-                request,
-                { ...spec, tileZoom: stage.tileZoom },
-                geometry,
-                { tiles: tiles.length, coldStart: true, sourceMs: now() - t0, mergeMs: 0 },
-                elevationNow ?? previous?.elevation ?? null
-              );
-              if (detailLoaded) return;
-              this.emitPreview(build, preview);
-            })
-            .catch((error: unknown) => {
-              console.warn('[map] streamed preview unavailable; waiting for detail:', error);
-            })
-        : Promise.resolve();
-    let parts: PackedGeometry[];
-    try {
-      parts = await Promise.all(
-        tiles.map((t) =>
-          this.source.getTile(t).then((part) => {
-            loaded++;
-            this.emitProgress(build, { rect: spec.rect, loaded, total, coldStart });
-            return part;
-          })
-        )
+
+    // What each tile of the region can be drawn from, best first: the tile itself, as much
+    // of it as its stream has sent (its ground, then its buildings too), or its z13 parent
+    // from the stream's overview. A tile with none of them is a hole.
+    const ground = new RegionGround(tiles);
+    // Set once every tile has settled: nothing after it publishes a picture in between.
+    let settled = false;
+    const sourceTiming = () => ({
+      tiles: tiles.length,
+      coldStart,
+      sourceMs: now() - t0,
+      mergeMs: 0,
+    });
+
+    // Pictures of what has landed so far, while the rest is still on the wire. One at a
+    // time, and not more often than they can be drawn.
+    let picturing: Promise<void> = Promise.resolve();
+    let pictureTimer: ReturnType<typeof setTimeout> | null = null;
+    let lastPictureAt = -Infinity;
+    const picture = async () => {
+      pictureTimer = null;
+      if (settled || build.detached || !wantsPreview()) return;
+      const view = ground.view();
+      // Nothing to show yet, or nothing the last picture did not already show.
+      if (!view || view.revision === ground.pictured) return;
+      ground.pictured = view.revision;
+      lastPictureAt = now();
+      const region = await this.buildFromGeometry(
+        request,
+        view.tileZoom === spec.tileZoom ? spec : { ...spec, tileZoom: view.tileZoom },
+        view.geometry,
+        sourceTiming(),
+        {
+          elevation: elevationNow ?? previous?.elevation ?? null,
+          rasterGeometry: view.rasterGeometry,
+          holes: view.holes,
+          partial: true,
+        }
       );
-      detailLoaded = true;
-      await streamedPreview;
-    } catch (error) {
-      await streamedPreview;
-      if (build.detached) return null;
+      if (settled) return;
+      this.emitPreview(build, region);
+    };
+    const touch = () => {
+      if (settled || build.detached || pictureTimer !== null || !coldStart) return;
+      const wait = Math.max(
+        this.pacing.coalesceMs,
+        lastPictureAt + this.pacing.pictureIntervalMs - now()
+      );
+      pictureTimer = setTimeout(() => {
+        picturing = picturing.then(picture).catch((error: unknown) => {
+          console.warn('[map] partial region failed:', error);
+        });
+      }, wait);
+    };
+
+    const streamed = streams
+      ? this.source.getPreview!(tiles, async (stage, landed) => {
+          if (settled || build.detached) {
+            // Decoded for a build that no longer draws from stages: each sits in Rust's
+            // tile store under a key of its own until someone lets go of it.
+            for (const { geometry } of landed) forgetTiles(geometry);
+            return;
+          }
+          for (const { tile, geometry } of landed) ground.stage(stage, tile, geometry);
+          touch();
+        }).catch((error: unknown) => {
+          console.warn('[map] streamed preview unavailable; waiting for detail:', error);
+        })
+      : Promise.resolve();
+
+    // Every tile on its own. One that fails, or sits behind a slow bundle, used to take
+    // the whole region with it: nothing was drawn until the last tile had landed, and one
+    // rejection threw away every tile that had.
+    let lastError: unknown = null;
+    const load = (index: number) =>
+      this.source.getTile(tiles[index]).then(
+        (geometry) => {
+          ground.land(index, geometry);
+          loaded++;
+          this.emitProgress(build, { rect: spec.rect, loaded, total, coldStart });
+          touch();
+          return true;
+        },
+        (error: unknown) => {
+          lastError = error;
+          return false;
+        }
+      );
+    const results = await Promise.all(tiles.map((_, index) => load(index)));
+    settled = true;
+    if (pictureTimer !== null) clearTimeout(pictureTimer);
+    await streamed;
+    await picturing;
+    // Replaced while its tiles were on the wire: they are cached; the region is not wanted.
+    if (build.detached) {
+      ground.releaseStages(true);
+      return null;
+    }
+    const failed = results.flatMap((ok, index) => (ok ? [] : [index]));
+    const view = ground.view();
+    if (!view) {
+      ground.releaseStages(true);
+      // Nothing of this region came at all.
       if (this.last) {
-        console.warn('[map] tile load failed; retaining available geometry:', error);
+        console.warn('[map] tile load failed; retaining available geometry:', lastError);
         return this.last;
       }
-      throw error;
+      throw lastError ?? new Error('Region has no tiles');
     }
-    // Replaced while its tiles were on the wire: they are cached; the region is not wanted.
-    if (build.detached) return null;
+    if (failed.length > 0) {
+      console.warn(`[map] ${failed.length} of ${total} tiles failed; drawing the rest:`, lastError);
+    }
     const t1 = now();
 
-    const geometry = mergeGeometry(parts);
-    const t2 = now();
     const freshElevation = elevationNow ?? (await withDeadline(elevation, ELEVATION_GRACE_MS));
-    const assembled = await this.buildFromGeometry(
-      request,
-      spec,
-      geometry,
-      {
-        tiles: tiles.length,
-        coldStart,
-        sourceMs: t1 - t0,
-        mergeMs: t2 - t1,
-      },
-      freshElevation ?? previous?.elevation ?? null,
-      structureGeometry
-    );
-    const region = this.publish(build, assembled);
+    const assemble = (raster: ElevationRaster | null, timing: RegionTiming | null) => {
+      // Once the picture is of whole tiles, their partial decodes are no longer drawn from.
+      // Asked each time: a retry that fills the last hole makes the region whole, and the
+      // stage decodes are let go straight after, so a picture must not name them.
+      const now_ = ground.view(failed.length === 0)!;
+      return this.buildFromGeometry(
+        request,
+        now_.tileZoom === spec.tileZoom ? spec : { ...spec, tileZoom: now_.tileZoom },
+        now_.geometry,
+        timing ?? { tiles: tiles.length, coldStart, sourceMs: t1 - t0, mergeMs: now() - t1 },
+        {
+          elevation: raster,
+          rasterGeometry: now_.rasterGeometry,
+          holes: now_.holes,
+          partial: failed.length > 0,
+        }
+      );
+    };
+    let relief = freshElevation ?? previous?.elevation ?? null;
+    const region = this.publish(build, await assemble(relief, null));
     if (!region) return null;
     this.onTiming?.(region.timing);
+    if (failed.length === 0) ground.releaseStages();
+
+    // What follows the first whole answer: relief that was still loading, and tiles that
+    // failed. Each lands as a newer picture of the same region, for as long as this region
+    // is still the one on the map.
+    let current = region;
+    const republish = async () => {
+      const upgraded = await assemble(relief, region.timing);
+      if (this.last !== current) return false;
+      current = this.commit(upgraded);
+      for (const listener of build.previewListeners) listener(current);
+      return true;
+    };
+    let republishing: Promise<unknown> = Promise.resolve();
+    const upgrade = () => {
+      republishing = republishing.then(republish).catch((error: unknown) => {
+        console.warn('[map] region upgrade failed:', error);
+      });
+    };
     if (!freshElevation && wantsPreview()) {
       // A retained raster is only a fallback: new relief still upgrades it after
       // the grace window, unless a newer region has replaced this one.
-      void elevation.then(async (raster) => {
-        if (!raster || this.last !== region) return;
-        const upgraded = await this.buildFromGeometry(
-          request,
-          spec,
-          geometry,
-          region.timing,
-          raster,
-          region.rasterGeometry ?? null
-        );
-        if (this.last !== region) return;
-        const published = this.commit(upgraded);
-        for (const listener of build.previewListeners) listener(published);
+      void elevation.then((raster) => {
+        if (!raster || this.last !== current) return;
+        relief = raster;
+        upgrade();
       });
     }
+    if (failed.length > 0 && wantsPreview()) {
+      const epoch = this.epoch;
+      const wanted = () => this.last === current && this.epoch === epoch;
+      void (async () => {
+        for (let attempt = 0; failed.length > 0; attempt++) {
+          const waits = this.pacing.tileRetryMs;
+          await sleep(waits[Math.min(attempt, waits.length - 1)]);
+          // Replaced, or its map gone: the stage decodes its holes were drawn from go too.
+          if (!wanted()) return ground.releaseStages(true);
+          // The whole region, not the missing tiles alone: its other downloads are
+          // still wanted, and must not be the ones that make room for these.
+          this.source.want?.(tiles);
+          const again = await Promise.all(failed.map((index) => load(index)));
+          if (!wanted()) return ground.releaseStages(true);
+          const before = failed.length;
+          for (let i = again.length - 1; i >= 0; i--) if (again[i]) failed.splice(i, 1);
+          if (failed.length === before) continue;
+          upgrade();
+          await republishing;
+          if (failed.length === 0) ground.releaseStages();
+        }
+      })();
+    }
     return region;
+  }
+
+  /**
+   * The region's elevation, tried again when it fails. A terrain bundle that answered 503
+   * once used to leave the region on the canopy fallback for as long as it was on screen.
+   */
+  private async loadElevation(build: Build): Promise<ElevationRaster | null> {
+    if (!this.elevation) return null;
+    const epoch = this.epoch;
+    const dropped = () => build.detached || this.epoch !== epoch;
+    for (let attempt = 0; ; attempt++) {
+      try {
+        return await this.elevation.elevationFor(build.spec);
+      } catch (error) {
+        const delay = this.pacing.elevationRetryMs[attempt];
+        if (delay === undefined || dropped()) {
+          console.warn('[map] elevation unavailable:', error);
+          return null;
+        }
+        await sleep(delay);
+        if (dropped()) return null;
+      }
+    }
   }
 
   private async buildFromGeometry(
@@ -565,9 +756,14 @@ export class MapEngine {
     spec: RegionSpec,
     geometry: PackedGeometry,
     sourceTiming: Pick<RegionTiming, 'tiles' | 'coldStart' | 'sourceMs' | 'mergeMs'>,
-    elevation: ElevationRaster | null = null,
-    rasterGeometry: PackedGeometry | null = null
+    extra: {
+      readonly elevation?: ElevationRaster | null;
+      readonly rasterGeometry?: PackedGeometry | null;
+      readonly holes?: readonly TileId[];
+      readonly partial?: boolean;
+    } = {}
   ): Promise<MapRegion> {
+    const { elevation = null, rasterGeometry = null, holes, partial } = extra;
     const queuedAt = now();
     // Cached tile promises otherwise chain region builds/renders through
     // microtasks for seconds, starving JS input and animation-frame callbacks.
@@ -634,6 +830,8 @@ export class MapEngine {
       spec,
       geometry,
       ...(rasterGeometry ? { rasterGeometry } : {}),
+      ...(holes && holes.length > 0 ? { holes } : {}),
+      ...(partial ? { partial } : {}),
       cellField,
       places: geometry.places,
       elevation,
@@ -650,6 +848,10 @@ export class MapEngine {
  * is coming anyway (see `buildNow`).
  */
 const MIN_ZOOM_PREVIEW_TILE_ZOOM = 12;
+
+function sleep(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
 
 /**
  * How long a finished vector build waits for elevation that is still loading.

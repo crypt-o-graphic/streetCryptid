@@ -19,6 +19,7 @@ pub mod field;
 pub mod job;
 pub mod layout;
 pub mod overlays;
+pub mod par;
 pub mod request;
 pub mod scg1;
 pub mod style;
@@ -31,6 +32,9 @@ pub use request::{
 };
 
 use tiny_skia::PixmapMut;
+
+/// Rows of the field shaded as one piece of work.
+const FIELD_BAND_ROWS: usize = 32;
 
 /// Everything one picture is drawn from.
 pub struct RenderInput<'a> {
@@ -94,9 +98,22 @@ pub fn render_marked(
         .collect();
     let parsed: Vec<scg1::Tile> = tiles.iter().map(|(_, tile)| *tile).collect();
 
-    let mask = textures::mask(&parsed, spec, request.highways).ok_or(RenderError::Size)?;
+    // The mask and the ground read the same tiles and write different pictures: side by side.
+    let (mask, ground) = if input.threads > 1 {
+        std::thread::scope(|scope| {
+            let ground = scope.spawn(|| textures::ground(&parsed, spec));
+            let mask = textures::mask(&parsed, spec, request.highways);
+            (mask, ground.join().ok().flatten())
+        })
+    } else {
+        (
+            textures::mask(&parsed, spec, request.highways),
+            textures::ground(&parsed, spec),
+        )
+    };
+    let mask = mask.ok_or(RenderError::Size)?;
     mark("mask");
-    let ground = textures::ground(&parsed, spec).ok_or(RenderError::Size)?;
+    let ground = ground.ok_or(RenderError::Size)?;
     mark("ground");
     let cells = if input.cells.is_empty() {
         None
@@ -130,20 +147,17 @@ pub fn render_marked(
         height,
         offset: [layout.offset_x as f32, layout.offset_y as f32],
     };
-    let threads = input.threads.clamp(1, height);
-    if threads == 1 {
-        field::shade(&inputs, frame, 0..height, &mut rgba);
-    } else {
-        let band = height.div_ceil(threads);
-        std::thread::scope(|scope| {
-            for (i, rows) in rgba.chunks_mut(band * width * 4).enumerate() {
-                let inputs = &inputs;
-                let from = i * band;
-                let to = (from + band).min(height);
-                scope.spawn(move || field::shade(inputs, frame, from..to, rows));
-            }
-        });
-    }
+    // Small bands from a queue, so a slow core holds back a few rows and not a share.
+    par::bands(
+        &mut rgba,
+        width,
+        FIELD_BAND_ROWS,
+        input.threads,
+        |first, rows| {
+            let to = first + rows.len() / (width * 4);
+            field::shade(&inputs, frame, first..to, rows);
+        },
+    );
     mark("field");
     drop(mask);
     drop(ground);
@@ -153,6 +167,7 @@ pub fn render_marked(
             pixmap,
             layout: &layout,
             spec,
+            threads: input.threads.max(1),
         };
         // Structures sit directly on the dot field, under the exploration line work: the
         // ghost lattice and the frontier rim are navigation, and must stay legible over a

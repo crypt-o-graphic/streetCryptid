@@ -3,8 +3,17 @@ import type { PackedGeometry } from './packed-geometry';
 import { EMPTY_PACKED, mergePacked } from './packed-geometry';
 import type { StreamStage } from './tile-bundle';
 
-/** Receives each preview stage's decoded geometry, coarsest first. */
-export type PreviewListener = (stage: StreamStage, geometry: PackedGeometry) => Promise<void>;
+/** One tile of a preview stage, decoded. Empty geometry is a tile with nothing in it. */
+export interface PreviewTile {
+  readonly tile: TileCoord;
+  readonly geometry: PackedGeometry;
+}
+
+/**
+ * Receives the decoded tiles of a preview stage as they become available: once per covering
+ * bundle per stage, so ground whose bundle is ahead is not held back by one that is not.
+ */
+export type PreviewListener = (stage: StreamStage, tiles: readonly PreviewTile[]) => Promise<void>;
 
 /**
  * Where map geometry comes from — the seam between the pure pipeline and the
@@ -18,12 +27,21 @@ export interface GeometrySource {
    */
   getTile(tile: TileCoord, signal?: AbortSignal): Promise<PackedGeometry>;
   /**
-   * Cold z14 regions only: hands `onStage` each complete coarse stage of the
-   * detail streams covering `tiles` — the z13 overview, then (SCB3) the z14
-   * structure part — while the full detail is still downloading. Resolves once
-   * no further stage will come.
+   * Cold z14 regions only: hands `onStage` what can stand in for `tiles` out of the
+   * detail streams covering them, tile by tile, while the rest is still downloading:
+   * their z13 parents from the overview, then each tile decoded from as much of it as
+   * has arrived (its ground, then its buildings too; `stage.part` names the newest).
+   * Resolves once nothing further will come.
    */
   getPreview?(tiles: readonly TileCoord[], onStage: PreviewListener): Promise<void>;
+
+  /**
+   * The map is showing, or about to show, these tiles: said once for all the tiles of a
+   * region when it is built, and again when a missing one is retried. Downloads for them
+   * go ahead of downloads for ground the map has left, which stop to make room and pick up
+   * afterwards. Asking for a tile does not say this: idle warming asks too.
+   */
+  want?(tiles: readonly TileCoord[]): void;
 
   /**
    * Best-effort cache warm for tiles likely to be needed soon (idle prefetch of

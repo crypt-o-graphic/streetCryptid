@@ -4,6 +4,22 @@ import { EMPTY_GEOMETRY, mergeGeometry } from '../geometry-source';
 import { CachedGeometrySource } from '../tile-cache';
 import type { TileCoord } from '../tile-math';
 
+const mockForgotten: number[] = [];
+jest.mock('../native-tile-store', () => ({
+  forgetTiles: (geometry: PackedGeometry) => {
+    for (const part of geometry.parts) if (part.native) mockForgotten.push(part.native.key);
+  },
+}));
+beforeEach(() => (mockForgotten.length = 0));
+
+/** A one-tile geometry Rust holds under `key`. */
+function keyed(key: number): PackedGeometry {
+  return {
+    parts: [{ native: { key, restore: async () => {} } }],
+    places: [],
+  } as unknown as PackedGeometry;
+}
+
 // ─── Fake upstream ─────────────────────────────────────────────────────────────
 
 interface FakeCall {
@@ -360,5 +376,68 @@ describe('CachedGeometrySource.prefetch', () => {
     controller.abort();
     await cache.prefetch([T1, T2], controller.signal);
     expect(upstream.callCount).toBe(0);
+  });
+});
+
+describe('CachedGeometrySource.release', () => {
+  it('lets go of every tile, here and in Rust', async () => {
+    const upstream = new FakeSource();
+    const cache = new CachedGeometrySource(upstream, 8);
+    const first = cache.getTile(T1);
+    upstream.resolveLast(keyed(1));
+    await first;
+    const second = cache.getTile(T2);
+    upstream.resolveLast(keyed(2));
+    await second;
+
+    cache.release();
+    // Rust's store belongs to the process: without this an unmounted map left its tiles
+    // there until new decodes happened to push them out.
+    expect(mockForgotten).toEqual([1, 2]);
+    expect(cache.has(T1)).toBe(false);
+    expect(cache.has(T2)).toBe(false);
+  });
+
+  it('does not keep a tile that was on the wire when the map went away', async () => {
+    const upstream = new FakeSource();
+    const cache = new CachedGeometrySource(upstream, 8);
+    const asked = cache.getTile(T1);
+    cache.release();
+    const late = keyed(7);
+    upstream.resolveLast(late);
+    // Whoever was waiting still gets it.
+    expect(await asked).toBe(late);
+    expect(cache.has(T1)).toBe(false);
+    expect(mockForgotten).toEqual([7]);
+  });
+
+  it('serves the next map from the same cache', async () => {
+    const upstream = new FakeSource();
+    const cache = new CachedGeometrySource(upstream, 8);
+    cache.release();
+    const asked = cache.getTile(T1);
+    upstream.resolveLast(keyed(3));
+    await asked;
+    expect(cache.has(T1)).toBe(true);
+    expect(mockForgotten).toEqual([]);
+  });
+});
+
+describe('CachedGeometrySource.want', () => {
+  it('passes on the tiles it does not hold, and says nothing when it holds them all', async () => {
+    const wanted: TileCoord[][] = [];
+    const upstream = new FakeSource();
+    const cache = new CachedGeometrySource(
+      Object.assign(upstream, { want: (tiles: readonly TileCoord[]) => wanted.push([...tiles]) }),
+      8
+    );
+    const first = cache.getTile(T1);
+    upstream.resolveLast(makeGeometry('T1'));
+    await first;
+
+    cache.want([T1, T2]);
+    expect(wanted).toEqual([[T2]]);
+    cache.want([T1]);
+    expect(wanted).toHaveLength(1);
   });
 });
