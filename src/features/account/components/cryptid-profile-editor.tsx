@@ -1,4 +1,13 @@
-import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  lazy,
+  Suspense,
+  useCallback,
+  useEffect,
+  useMemo,
+  useRef,
+  useState,
+  type ReactNode,
+} from 'react';
 import {
   KeyboardAvoidingView,
   Platform,
@@ -227,6 +236,12 @@ export function CryptidProfileEditor({
     applyPersona(randomPersona({ avoid: { cryptidName } }));
   };
 
+  /** The icon editor's own dice: a new cryptid and title, on the signal color already chosen. */
+  const rollIcon = (): void => {
+    const { cryptidName: rolledName, sigil: rolledArt } = randomPersona({ avoid: { cryptidName } });
+    applyPersona({ cryptidName: rolledName, sigil: rolledArt });
+  };
+
   const useGeneratedCryptid = (generated: GeneratedCryptid): void => {
     applyPersona({ cryptidName: generated.name, sigil: generated.sigil });
     setActiveEditor('icon');
@@ -397,28 +412,36 @@ export function CryptidProfileEditor({
 
       {activeEditor === 'icon' ? (
         <View style={[styles.inlineEditor, { backgroundColor: theme.background }]}>
-          {Platform.OS !== 'ios' ? (
-            <Pressable
-              accessibilityHint="Draws an icon from a description, on this phone"
-              accessibilityLabel="Generate a profile icon"
-              accessibilityRole="button"
+          {/* Its own dice, not only the one on the preview: beside the fields (an unfolded
+              iPhone, a tablet) opening this editor stretches the preview card and scrolls its
+              corner off the screen, which left nobody a way to roll the art they were editing. */}
+          <View style={styles.iconActions}>
+            <IconAction
+              accessibilityHint="Draws a new cryptid with a new name, and keeps your signal color"
+              accessibilityLabel="Randomize icon"
               disabled={saving}
-              onPress={() => setGeneratorOpen(true)}
-              style={({ pressed }) => [
-                styles.iconActionButton,
-                {
-                  backgroundColor: theme.backgroundElement,
-                  borderColor: theme.backgroundSelected,
-                  opacity: saving ? 0.38 : pressed ? 0.62 : 1,
-                },
-              ]}
+              label="Randomize"
+              onPress={rollIcon}
+              testID="randomize-icon"
             >
-              <ThemedText style={[styles.iconActionGlyph, { color }]}>{'{*}'}</ThemedText>
-              <ThemedText type="small" style={styles.iconActionLabel}>
-                Generate
-              </ThemedText>
-            </Pressable>
-          ) : null}
+              <SymbolView
+                name={{ ios: 'dice', android: 'casino', web: 'casino' }}
+                size={26}
+                tintColor={color}
+              />
+            </IconAction>
+            {Platform.OS !== 'ios' ? (
+              <IconAction
+                accessibilityHint="Draws an icon from a description, on this phone"
+                accessibilityLabel="Generate a profile icon"
+                disabled={saving}
+                label="Generate"
+                onPress={() => setGeneratorOpen(true)}
+              >
+                <ThemedText style={[styles.iconActionGlyph, { color }]}>{'{*}'}</ThemedText>
+              </IconAction>
+            ) : null}
+          </View>
 
           {/* Custom is not a mode any more — the fields below ARE the custom
               option, and they stay open so a rolled or generated icon can be
@@ -748,6 +771,51 @@ function SettingRow({
   );
 }
 
+/** One of the ways to fill the icon in without drawing it: a glyph over its name. */
+function IconAction({
+  accessibilityHint,
+  accessibilityLabel,
+  children,
+  disabled,
+  label,
+  onPress,
+  testID,
+}: {
+  accessibilityHint: string;
+  accessibilityLabel: string;
+  children: ReactNode;
+  disabled: boolean;
+  label: string;
+  onPress: () => void;
+  testID?: string;
+}) {
+  const theme = useTheme();
+  return (
+    <Pressable
+      accessibilityHint={accessibilityHint}
+      accessibilityLabel={accessibilityLabel}
+      accessibilityRole="button"
+      accessibilityState={{ disabled }}
+      disabled={disabled}
+      onPress={onPress}
+      testID={testID}
+      style={({ pressed }) => [
+        styles.iconActionButton,
+        {
+          backgroundColor: theme.backgroundElement,
+          borderColor: theme.backgroundSelected,
+          opacity: disabled ? 0.38 : pressed ? 0.62 : 1,
+        },
+      ]}
+    >
+      <View style={styles.iconActionGlyphSlot}>{children}</View>
+      <ThemedText type="small" style={styles.iconActionLabel}>
+        {label}
+      </ThemedText>
+    </Pressable>
+  );
+}
+
 function FieldNote({
   issues,
   hint,
@@ -962,15 +1030,24 @@ const styles = StyleSheet.create({
     paddingHorizontal: Spacing.one,
     paddingVertical: Spacing.two,
   },
+  iconActions: {
+    flexDirection: 'row',
+    gap: Spacing.two,
+  },
   iconActionButton: {
     alignItems: 'center',
     borderRadius: 12,
     borderWidth: 1,
+    flex: 1,
     gap: Spacing.one,
     justifyContent: 'center',
     minHeight: 88,
-    minWidth: 120,
     padding: Spacing.two,
+  },
+  iconActionGlyphSlot: {
+    alignItems: 'center',
+    height: 34,
+    justifyContent: 'center',
   },
   iconActionGlyph: {
     fontFamily: Fonts.mono,
