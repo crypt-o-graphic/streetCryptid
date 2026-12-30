@@ -52,7 +52,7 @@ interface FriendsIslandProps {
   readonly updating: boolean;
   onSelect(friendId: string): void;
   onOpenProfile(friendId: string): void;
-  /** Opens the pairing screen. Rendered as the one glyph beside the count. */
+  /** Opens the pairing screen: a glyph beside the count, or the whole point of an empty list. */
   onOpenPairing(): void;
 }
 
@@ -75,6 +75,11 @@ interface FriendsIslandProps {
  * SOMEONE / OPEN PAIRING", which said the same thing twice and cost a row of roster to do it. It
  * is a glyph on the header line now, present at every detent including the collapsed one, so the
  * roster starts with friends rather than with an advertisement for the pairing screen.
+ *
+ * With no friends at all, the advertisement is the content. That state used to be "0 NEARBY", a
+ * grey line and the same small glyph, and people did not find their way from it to a first friend.
+ * It is a filled button now: in the body when there is a body, on the header line when minimized,
+ * and never both.
  *
  * The drawer owns minimizing through its grip; there is no collapse control in here.
  */
@@ -110,22 +115,36 @@ export function FriendsList(props: FriendsIslandProps) {
   );
 }
 
-function FriendsHeaderRow({ friends, theme, updating, onOpenPairing }: FriendsIslandProps) {
+function FriendsHeaderRow({
+  friends,
+  minimized,
+  theme,
+  updating,
+  onOpenPairing,
+}: FriendsIslandProps) {
   const { chrome } = theme;
   const nearby = friends.filter((friend) => friend.nearby).length;
+  if (friends.length === 0) {
+    return (
+      <View style={islandBody.header}>
+        <View accessible accessibilityRole="summary" style={islandBody.summary}>
+          <Text numberOfLines={1} style={[styles.title, { color: chrome.ink }]}>
+            NO CRYPTIDS YET
+          </Text>
+        </View>
+        {minimized ? <AddFriend compact onPress={onOpenPairing} theme={theme} /> : null}
+      </View>
+    );
+  }
   return (
     <View style={islandBody.header}>
       <View
         accessible
         accessibilityRole="summary"
-        accessibilityLabel={
-          friends.length === 0
-            ? 'No cryptids yet!'
-            : `${friends.length} friend${friends.length === 1 ? '' : 's'}, ${updating ? 'updating' : `${nearby} nearby`}.`
-        }
+        accessibilityLabel={`${friends.length} friend${friends.length === 1 ? '' : 's'}, ${updating ? 'updating' : `${nearby} nearby`}.`}
         style={islandBody.summary}
       >
-        {updating && friends.length > 0 ? (
+        {updating ? (
           <>
             <HexShimmer color={chrome.green} count={3} size={14} />
             <Text style={[styles.title, { color: chrome.ink }]}>NEARBY</Text>
@@ -134,9 +153,8 @@ function FriendsHeaderRow({ friends, theme, updating, onOpenPairing }: FriendsIs
           <Text style={[styles.title, { color: chrome.ink }]}>{nearby} NEARBY</Text>
         )}
       </View>
-      {/* The pairing screen's only entrance. Kept on the header line at every
-          detent: it is the answer to an empty roster, and the roster is at its
-          emptiest exactly when the panel is smallest. */}
+      {/* The pairing screen's only entrance once there is a friend to list, so it is on the
+          header line at every detent. */}
       <Pressable
         accessibilityHint="Opens the active pairing screen and starts nearby listening"
         accessibilityLabel="Open pairing"
@@ -158,12 +176,61 @@ function FriendsHeaderRow({ friends, theme, updating, onOpenPairing }: FriendsIs
   );
 }
 
-function FriendsRows({ friends, theme, updating, onSelect, onOpenProfile }: FriendsIslandProps) {
+/** The way to a first friend. Filled, because on an empty roster it is the only thing to do. */
+function AddFriend({
+  compact = false,
+  onPress,
+  theme,
+}: {
+  readonly compact?: boolean;
+  readonly theme: CryptidTheme;
+  onPress(): void;
+}) {
+  const { chrome } = theme;
+  return (
+    <Pressable
+      accessibilityHint="Opens the pairing screen, where you shake your phones together"
+      accessibilityLabel="Open pairing"
+      accessibilityRole="button"
+      hitSlop={compact ? 8 : undefined}
+      onPress={onPress}
+      style={({ pressed }) => [
+        styles.addFriend,
+        compact ? styles.addFriendCompact : null,
+        { backgroundColor: chrome.green, opacity: pressed ? 0.7 : 1 },
+      ]}
+    >
+      <SymbolView
+        name={{ ios: 'person.badge.plus', android: 'person_add', web: 'person_add' }}
+        size={compact ? 16 : 22}
+        tintColor={ON_GREEN}
+      />
+      <Text style={[styles.addFriendLabel, compact ? styles.addFriendLabelCompact : null]}>
+        {compact ? 'ADD' : 'ADD A FRIEND'}
+      </Text>
+    </Pressable>
+  );
+}
+
+function FriendsRows({
+  friends,
+  theme,
+  updating,
+  onOpenPairing,
+  onOpenProfile,
+  onSelect,
+}: FriendsIslandProps) {
   const { chrome } = theme;
   const { distanceUnit, ready: displayPreferencesReady } = useDisplayPreferences();
   const sortedFriends = [...friends].sort((a, b) => Number(b.online) - Number(a.online));
   return friends.length === 0 ? (
-    <Text style={[styles.empty, { color: chrome.steel }]}>No cryptids yet!</Text>
+    <View style={styles.empty}>
+      <Text style={[styles.emptyCopy, { color: chrome.steel }]}>
+        Find someone with streetCryptid and shake your phones together. Then you’re on each other’s
+        maps.
+      </Text>
+      <AddFriend onPress={onOpenPairing} theme={theme} />
+    </View>
   ) : (
     <View style={styles.list}>
       {sortedFriends.map((friend, index) => (
@@ -307,6 +374,9 @@ export function compactDistance(
 /** Shared by the status line and its shimmer, so a row does not move when the words arrive. */
 const STATUS_LINE_HEIGHT = 12;
 
+/** Ink on a filled green button, in both themes. The pairing screen's buttons use the same. */
+const ON_GREEN = '#07131f';
+
 const styles = StyleSheet.create({
   // `islandBody.expanded`'s padding, divided between the floated header and the list under it.
   headerPad: {
@@ -331,11 +401,43 @@ const styles = StyleSheet.create({
     width: 30,
   },
   empty: {
-    fontFamily: 'IBMPlexMono_400Regular',
-    fontSize: 12,
-    lineHeight: 18,
+    gap: Spacing.three,
     paddingBottom: Spacing.two,
     paddingTop: Spacing.one,
+  },
+  emptyCopy: {
+    fontFamily: 'IBMPlexMono_400Regular',
+    fontSize: 13,
+    lineHeight: 19,
+  },
+  addFriend: {
+    alignItems: 'center',
+    borderRadius: Spacing.three,
+    flexDirection: 'row',
+    gap: Spacing.two,
+    justifyContent: 'center',
+    minHeight: 52,
+    paddingHorizontal: Spacing.three,
+  },
+  // The collapsed row is exactly 30pt tall (`COLLAPSED_ROW_HEIGHT`), so this may be no taller.
+  addFriendCompact: {
+    borderRadius: 15,
+    gap: 6,
+    height: 30,
+    minHeight: 30,
+    paddingHorizontal: 12,
+  },
+  addFriendLabel: {
+    color: ON_GREEN,
+    fontFamily: 'Rajdhani_700Bold',
+    fontSize: 20,
+    letterSpacing: 1.5,
+    lineHeight: 24,
+  },
+  addFriendLabelCompact: {
+    fontSize: 14,
+    letterSpacing: 1,
+    lineHeight: 18,
   },
   list: {
     paddingBottom: Spacing.half,

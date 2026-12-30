@@ -123,7 +123,20 @@ describe('CryptidProfileEditor', () => {
     });
     expect(text()).not.toContain('This is how you appear to friends.');
     expect(text()).not.toContain('Rolls a cryptid');
-    expect(text()).not.toContain('Random');
+  });
+
+  // On an unfolded iPhone the icon editor stretches the preview card and scrolls its dice away.
+  it.each(['ios', 'android'])('rolls new art from inside the icon editor on %s', async (os) => {
+    Object.defineProperty(Platform, 'OS', { value: os, configurable: true });
+    const onSave = render();
+    openIcon();
+    press('randomize-icon');
+
+    expect(input('Custom profile icon name').props.value).not.toBe(savedProfile().cryptidName);
+    expect(input('Custom ASCII profile icon').props.value).not.toBe(savedProfile().sigil);
+    expect(previewColor()).toBe('#44AAFF');
+    expect(find('save-profile').props.disabled).toBe(false);
+    expect(onSave).not.toHaveBeenCalled();
   });
 
   it.each([

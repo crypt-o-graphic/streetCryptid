@@ -45,6 +45,15 @@ appId: com.unrealjune.streetcryptid
     commands:
       - tapOn: 'Settings'
       - tapOn: 'Pair'
+      # Where the radio is up the links are folded away under the shake; a simulator without
+      # Bluetooth shows them directly. Text and not testID, for the reason given under ROLE
+      # DETECTION below, and `.` for the `?` because selectors are regexes.
+      - runFlow:
+          when:
+            visible: 'Not together. Use a link'
+            timeout: 5000
+          commands:
+            - tapOn: 'Not together. Use a link'
       - tapOn: 'Make a link'
       - tapOn: 'Copy'
       # Read the displayed token, not the clipboard: the iOS Simulator's

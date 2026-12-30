@@ -54,10 +54,12 @@ import { PersonaReveal } from '../components/persona-reveal';
 import { PairingQr } from '../components/pairing-qr';
 import { PairingSignalField, type PairingFieldMode } from '../components/pairing-signal-field';
 import { PressableAction } from '../components/pressable-action';
+import { ShakingPhones } from '../components/shaking-phones';
 
 const INVITE_TTL_SECONDS = 120;
 const SHARE_SUBJECT = 'Find me on streetCryptid';
 const QR_SIZE = 88;
+const SHAKE_GLYPH_SIZE = 52;
 /** Content swaps are quick enough not to feel like a page load, slow enough to read as a move. */
 const SWAP_IN_MS = 260;
 const SWAP_OUT_MS = 160;
@@ -70,6 +72,22 @@ const SIDE_BY_SIDE_MIN_WIDTH = 720;
 const SIDE_PANEL_MAX_WIDTH = 440;
 /** The header row (back button) plus breathing room, which the side-by-side field fits under. */
 const SIDE_FIELD_CHROME = 96;
+
+/**
+ * The stages of pairing with someone beside you. On these the links fold away behind one line
+ * (`linksOpen`): they used to be the only buttons on the screen, with the shake written above them
+ * in 10pt, so people standing next to each other made links. Stages where shaking cannot work
+ * (`unavailable`, `radio-unsupported`) are not here and keep their links in the open.
+ */
+const NEARBY_STAGES: ReadonlySet<ActivePairingStage> = new Set([
+  'loading',
+  'radio-off',
+  'bump-starting',
+  'bump-armed',
+  'bump-searching',
+  'bump-waiting',
+  'bump-failed',
+]);
 
 function formatClock(seconds: number): string {
   return `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, '0')}`;
@@ -131,6 +149,8 @@ export default function ActivePairingScreen() {
   const [scanning, setScanning] = useState(false);
   const [dismissedLink, setDismissedLink] = useState<string | null>(null);
   const [linkNotice, setLinkNotice] = useState<string | null>(null);
+  /** Whether the links are unfolded on a nearby stage. */
+  const [linksOpen, setLinksOpen] = useState(false);
   const [working, setWorking] = useState<
     'link' | 'cancel-link' | 'redeem' | 'retry' | 'accept-friend' | 'reject-friend' | null
   >(null);
@@ -328,6 +348,9 @@ export default function ActivePairingScreen() {
     void warningHaptic();
   }, [stage]);
 
+  // `checking` and `off` last a moment while the accelerometer starts, and are not a phone that
+  // cannot feel a shake.
+  const canShake = !['unavailable', 'denied', 'error'].includes(bump.sensor.status);
   const presentation: PairingPresentation = useMemo(() => {
     switch (stage) {
       case 'discovered':
@@ -520,7 +543,8 @@ export default function ActivePairingScreen() {
         return {
           mode: 'SHAKE MISSED',
           status: 'NOTHING FOUND',
-          detail: 'No phone replied. Make sure you both shake at the same time.',
+          detail:
+            'No phone replied. Check that this screen is open on both phones, then shake them at the same time.',
           caption: 'NO CONTACT',
           readout: '',
           fieldMode: 'scatter',
@@ -542,8 +566,8 @@ export default function ActivePairingScreen() {
       case 'bump-searching':
         return {
           mode: 'READY TO SHAKE',
-          status: 'SEARCHING',
-          detail: '',
+          status: 'LOOKING FOR THEIR PHONE',
+          detail: 'Stay close and keep both phones open.',
           caption: 'SEARCHING',
           readout: '',
           fieldMode: 'sweep',
@@ -560,18 +584,31 @@ export default function ActivePairingScreen() {
           tone: 'signal',
         };
       case 'bump-armed':
+        if (!canShake) {
+          return {
+            mode: 'READY TO PAIR',
+            status: 'ADD SOMEONE NEXT TO YOU',
+            detail:
+              'This phone can’t feel a shake. Open this screen on both phones, stand close, then tap PAIR NOW.',
+            caption: 'READY',
+            readout: '',
+            fieldMode: 'pulse',
+            tone: 'signal',
+          };
+        }
         return {
           mode: 'READY TO SHAKE',
-          status: 'SHAKE TO ADD A NEARBY FRIEND',
-          detail: '',
-          caption: 'SHAKE TO START',
-          readout: '',
+          status: 'ADD SOMEONE NEXT TO YOU',
+          detail: 'Open this screen on both phones, stand close, then shake them at the same time.',
+          caption: 'BOTH PHONES AT ONCE',
+          readout: 'SHAKE',
           fieldMode: 'pulse',
           tone: 'signal',
         };
     }
   }, [
     bump.error,
+    canShake,
     service.error,
     failure,
     inputError,
@@ -701,6 +738,7 @@ export default function ActivePairingScreen() {
     setLinkNotice(null);
     clearPairingFailure();
     setIntent('bump');
+    setLinksOpen(false);
   };
 
   /**
@@ -729,6 +767,7 @@ export default function ActivePairingScreen() {
       setDismissedLink(link);
       setInputError(null);
       setIntent('bump');
+      setLinksOpen(false);
     } catch (cancelError: unknown) {
       setLinkNotice(
         cancelError instanceof Error
@@ -827,11 +866,48 @@ export default function ActivePairingScreen() {
     return () => subscription.remove();
   }, [close, decideFriend, friend, scanning, verification, verify]);
 
+  const nearbyStage = NEARBY_STAGES.has(stage);
+  const showShake = stage === 'bump-armed' && canShake;
   const showPasteRow =
+    (!nearbyStage || linksOpen) &&
     !shownFriend &&
     !verification &&
     !activeSession &&
     !['link-live', 'link-creating', 'redeeming', 'pair-failed'].includes(stage);
+
+  const pasteRow = showPasteRow ? (
+    <View style={styles.inputRow}>
+      <TextInput
+        accessibilityLabel="Pairing link or code"
+        autoCapitalize="none"
+        autoCorrect={false}
+        editable={!working}
+        onChangeText={(value) => {
+          setInput(value);
+          setInputError(null);
+        }}
+        onSubmitEditing={() => void submitInput()}
+        placeholder="Pairing link or code"
+        placeholderTextColor={chrome.steel}
+        returnKeyType="go"
+        selectionColor={signal}
+        style={[
+          styles.input,
+          { borderColor: inputError ? chrome.amber : chrome.hairline, color: chrome.ink },
+        ]}
+        value={input}
+      />
+      <PressableAction
+        accessibilityLabel="Pair using this link or code"
+        accessibilityRole="button"
+        disabled={Boolean(working)}
+        onPress={() => void submitInput()}
+        style={[styles.pairButton, { borderColor: signal }]}
+      >
+        <Text style={[styles.buttonLabel, { color: signal }]}>PAIR</Text>
+      </PressableAction>
+    </View>
+  ) : null;
 
   // One key per distinct thing the stage can show. Changing it crossfades the stage; leaving it
   // alone (a countdown tick, a rising peer count) lets the existing content update in place.
@@ -913,12 +989,25 @@ export default function ActivePairingScreen() {
                   size={fieldSize}
                 />
                 <View pointerEvents="none" style={styles.readout}>
+                  {showShake ? <ShakingPhones color={signal} size={SHAKE_GLYPH_SIZE} /> : null}
                   {presentation.readout ? (
-                    <Text style={[styles.readoutText, { color: chrome.ink }]}>
+                    <Text
+                      style={[
+                        styles.readoutText,
+                        showShake ? styles.readoutShake : null,
+                        { color: chrome.ink },
+                      ]}
+                    >
                       {presentation.readout}
                     </Text>
                   ) : null}
-                  <Text style={[styles.readoutCaption, { color: chrome.steel }]}>
+                  <Text
+                    style={[
+                      styles.readoutCaption,
+                      showShake ? styles.readoutShakeCaption : null,
+                      { color: showShake ? chrome.ink : chrome.steel },
+                    ]}
+                  >
                     {presentation.caption}
                   </Text>
                 </View>
@@ -953,14 +1042,29 @@ export default function ActivePairingScreen() {
                 >
                   <Text
                     style={[
-                      verification ? styles.statusSentence : styles.statusLabel,
-                      { color: verification ? chrome.ink : toneColor },
+                      verification
+                        ? styles.statusSentence
+                        : nearbyStage
+                          ? styles.statusHeadline
+                          : styles.statusLabel,
+                      {
+                        color:
+                          verification || (nearbyStage && presentation.tone === 'signal')
+                            ? chrome.ink
+                            : toneColor,
+                      },
                     ]}
                   >
                     {presentation.status}
                   </Text>
                   {presentation.detail ? (
-                    <Text style={[styles.detail, { color: chrome.steel }]}>
+                    <Text
+                      style={[
+                        styles.detail,
+                        nearbyStage ? styles.detailNearby : null,
+                        { color: chrome.steel },
+                      ]}
+                    >
                       {presentation.detail}
                     </Text>
                   ) : null}
@@ -1034,39 +1138,7 @@ export default function ActivePairingScreen() {
               </Animated.View>
             ) : null}
 
-            {showPasteRow ? (
-              <View style={styles.inputRow}>
-                <TextInput
-                  accessibilityLabel="Pairing link or code"
-                  autoCapitalize="none"
-                  autoCorrect={false}
-                  editable={!working}
-                  onChangeText={(value) => {
-                    setInput(value);
-                    setInputError(null);
-                  }}
-                  onSubmitEditing={() => void submitInput()}
-                  placeholder="Pairing link or code"
-                  placeholderTextColor={chrome.steel}
-                  returnKeyType="go"
-                  selectionColor={signal}
-                  style={[
-                    styles.input,
-                    { borderColor: inputError ? chrome.amber : chrome.hairline, color: chrome.ink },
-                  ]}
-                  value={input}
-                />
-                <PressableAction
-                  accessibilityLabel="Pair using this link or code"
-                  accessibilityRole="button"
-                  disabled={Boolean(working)}
-                  onPress={() => void submitInput()}
-                  style={[styles.pairButton, { borderColor: signal }]}
-                >
-                  <Text style={[styles.buttonLabel, { color: signal }]}>PAIR</Text>
-                </PressableAction>
-              </View>
-            ) : null}
+            {nearbyStage ? null : pasteRow}
 
             {friend || !verification ? (
               <PairingRepeaterCards
@@ -1181,25 +1253,18 @@ export default function ActivePairingScreen() {
               ) : stage === 'service-failed' ? (
                 <Action color={signal} label="TRY AGAIN" onPress={retryService} />
               ) : stage === 'bump-failed' || stage === 'bump-waiting' ? (
-                <>
-                  <Action
-                    color={chrome.steel}
-                    label="MAKE A LINK"
-                    onPress={() => void createAndShareLink()}
-                    outline
-                  />
-                  <Action color={signal} label="TRY AGAIN" onPress={() => void retryBump()} />
-                </>
-              ) : stage === 'bump-armed' && bump.sensor.status !== 'ready' ? (
-                <>
-                  <Action
-                    color={chrome.steel}
-                    label="MAKE A LINK"
-                    onPress={() => void createAndShareLink()}
-                    outline
-                  />
-                  <Action color={signal} label="PAIR NOW" onPress={() => void bump.commit()} />
-                </>
+                <Action color={signal} label="TRY AGAIN" onPress={() => void retryBump()} />
+              ) : stage === 'bump-armed' ? (
+                // The same search a shake starts. Always here, not only on a phone without the
+                // sensor: people look for a button, and the only one used to make a link. Outlined
+                // beside a shake, so SHAKE stays the loudest thing on the screen.
+                <Action
+                  accessibilityLabel="pair now"
+                  color={signal}
+                  label={canShake ? 'OR TAP TO PAIR' : 'PAIR NOW'}
+                  onPress={() => void bump.commit()}
+                  outline={canShake}
+                />
               ) : stage === 'link-expired' ||
                 stage === 'link-failed' ||
                 stage === 'redeem-failed' ? (
@@ -1216,10 +1281,7 @@ export default function ActivePairingScreen() {
                     onPress={() => void createAndShareLink()}
                   />
                 </>
-              ) : stage === 'bump-armed' ||
-                stage === 'bump-starting' ||
-                stage === 'unavailable' ||
-                stage === 'radio-unsupported' ? (
+              ) : stage === 'unavailable' || stage === 'radio-unsupported' ? (
                 <Action
                   color={chrome.steel}
                   label="MAKE A LINK"
@@ -1228,6 +1290,42 @@ export default function ActivePairingScreen() {
                 />
               ) : null}
             </View>
+
+            {nearbyStage && !friend && !verification ? (
+              <>
+                <PressableAction
+                  accessibilityHint="For someone who isn’t next to you"
+                  accessibilityLabel="Not together? Use a link"
+                  accessibilityRole="button"
+                  accessibilityState={{ expanded: linksOpen }}
+                  haptic="selection"
+                  onPress={() => {
+                    Keyboard.dismiss();
+                    setLinksOpen((open) => !open);
+                  }}
+                  style={styles.linksToggle}
+                  testID="pairing-links-toggle"
+                >
+                  <Text style={[styles.linksToggleLabel, { color: chrome.steel }]}>
+                    Not together? <Text style={styles.linksToggleAction}>Use a link</Text>
+                  </Text>
+                </PressableAction>
+                {linksOpen ? (
+                  <View style={[styles.links, { borderTopColor: chrome.hairline }]}>
+                    {pasteRow}
+                    <View style={styles.actions}>
+                      <Action
+                        color={chrome.steel}
+                        disabled={Boolean(working)}
+                        label="MAKE A LINK"
+                        onPress={() => void createAndShareLink()}
+                        outline
+                      />
+                    </View>
+                  </View>
+                ) : null}
+              </>
+            ) : null}
 
             {verify.queued > 0 ? (
               <ThemedText type="code" themeColor="textSecondary" style={styles.queue}>
@@ -1404,11 +1502,21 @@ const styles = StyleSheet.create({
     letterSpacing: 2,
     lineHeight: 50,
   },
+  readoutShake: {
+    fontSize: 68,
+    letterSpacing: 6,
+    lineHeight: 70,
+    // The tracking after the last letter would push the word left of the phones above it.
+    paddingLeft: 6,
+  },
   readoutCaption: {
     fontFamily: 'IBMPlexMono_600SemiBold',
     fontSize: 9,
     letterSpacing: 1.8,
     textAlign: 'center',
+  },
+  readoutShakeCaption: {
+    fontSize: 12,
   },
   panel: {
     borderRadius: 26,
@@ -1441,6 +1549,12 @@ const styles = StyleSheet.create({
     fontSize: 10,
     letterSpacing: 1.2,
   },
+  statusHeadline: {
+    fontFamily: 'Rajdhani_700Bold',
+    fontSize: 22,
+    letterSpacing: 1,
+    lineHeight: 26,
+  },
   statusSentence: {
     fontFamily: 'IBMPlexMono_600SemiBold',
     fontSize: 13,
@@ -1450,6 +1564,10 @@ const styles = StyleSheet.create({
     fontFamily: 'IBMPlexMono_400Regular',
     fontSize: 11,
     lineHeight: 15,
+  },
+  detailNearby: {
+    fontSize: 13,
+    lineHeight: 19,
   },
   smallClock: {
     fontFamily: 'IBMPlexMono_500Medium',
@@ -1536,6 +1654,24 @@ const styles = StyleSheet.create({
     fontWeight: '700',
     letterSpacing: 0.6,
     textAlign: 'center',
+  },
+  linksToggle: {
+    alignItems: 'center',
+    justifyContent: 'center',
+    marginTop: Spacing.one,
+    minHeight: 44,
+  },
+  linksToggleLabel: {
+    fontFamily: 'IBMPlexMono_400Regular',
+    fontSize: 12,
+  },
+  linksToggleAction: {
+    fontFamily: 'IBMPlexMono_600SemiBold',
+    textDecorationLine: 'underline',
+  },
+  links: {
+    borderTopWidth: StyleSheet.hairlineWidth,
+    paddingBottom: Spacing.two,
   },
   queue: {
     paddingTop: Spacing.two,

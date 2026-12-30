@@ -28,10 +28,11 @@ jest.mock('react-native-reanimated', () => {
  * drawer's live height morphs it (`drawer-progress.ts`), so these cover what it SAYS rather than
  * which of two shapes it took.
  */
-function island(props: { sectorsVisible: boolean; coverage: number }) {
+function island(props: { sectorsVisible: boolean; coverage: number; footprints?: boolean }) {
   return (
     <CoverageIsland
       coverage={props.coverage}
+      footprints={props.footprints ?? true}
       placeName="Mercer Island"
       sectorsVisible={props.sectorsVisible}
       signal="#2F9E6A"
@@ -61,6 +62,18 @@ describe('CoverageIsland', () => {
     expect(pcts.filter((node) => !isInvisible(node.props.style))).toHaveLength(1);
   });
 
+  it('is only the place name when Footprints is off', () => {
+    act(() => {
+      renderer = create(island({ sectorsVisible: true, coverage: 0.42, footprints: false }));
+    });
+    expect(findText(renderer, 'Mercer Island')).toHaveLength(1);
+    expect(findText(renderer, 'PERCENT EXPLORED')).toHaveLength(0);
+    expect(findText(renderer, '42%')).toHaveLength(0);
+    expect(
+      renderer.root.findByProps({ accessibilityRole: 'summary' }).props.accessibilityLabel
+    ).toBe('Mercer Island.');
+  });
+
   it('carries no collapse control of its own — the drawer owns that', () => {
     act(() => {
       renderer = create(island({ sectorsVisible: true, coverage: 0.42 }));
@@ -83,7 +96,7 @@ describe('CoverageIsland', () => {
     expect(findText(renderer, 'Mercer Island')).toHaveLength(1);
     expect(
       renderer.root.findByProps({ accessibilityRole: 'summary' }).props.accessibilityLabel
-    ).toBe('Mercer Island. Sector coverage is hidden at this zoom.');
+    ).toBe('Mercer Island. Zoom in to see how much you have explored.');
   });
 
   it('keeps the number mounted, holding its last value, while the drawer is forced shut', () => {

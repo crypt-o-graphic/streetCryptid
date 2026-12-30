@@ -10,6 +10,13 @@ import { createPersistentKV } from '@/features/social/net/persistence';
  */
 export const REPEATERS_INTRO_KEY = 'whatsNew.repeaters-2026-12';
 
+/**
+ * Whether the announcement is running. The repeaters campaign ended on 2026-12-30, so nobody is
+ * shown it. The sheet and this hook stay for the next one: write its rows in
+ * `repeaters-intro-sheet.tsx`, give it a new key above, and set this to `true`.
+ */
+export const REPEATERS_INTRO_LIVE: boolean = false;
+
 export async function loadRepeatersIntroSeen(kv: PersistentKV): Promise<boolean> {
   return (await kv.get(REPEATERS_INTRO_KEY)) !== null;
 }
@@ -26,9 +33,13 @@ export async function markRepeatersIntroSeen(kv: PersistentKV, now = Date.now())
  * drawn, because a background launch or a glance at a pocketed phone has not told anyone anything.
  * Hidden until the read lands (a flash of a banner someone already closed is worse than a beat of
  * waiting), hidden if the read fails, and hidden on web: repeaters need the installed app, and the
- * store screenshots are taken from the web build.
+ * store screenshots are taken from the web build. While the campaign is off nothing is read or
+ * spent, so an ended campaign leaves no mark on a phone that never saw it.
  */
-export function useRepeatersIntro(kv?: PersistentKV): {
+export function useRepeatersIntro(
+  kv?: PersistentKV,
+  live: boolean = REPEATERS_INTRO_LIVE
+): {
   readonly visible: boolean;
   readonly dismiss: () => void;
 } {
@@ -36,18 +47,18 @@ export function useRepeatersIntro(kv?: PersistentKV): {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
-    let live = true;
+    if (!live || Platform.OS === 'web') return;
+    let mounted = true;
     loadRepeatersIntroSeen(store).then(
       (seen) => {
-        if (live) setVisible(!seen);
+        if (mounted) setVisible(!seen);
       },
       () => undefined
     );
     return () => {
-      live = false;
+      mounted = false;
     };
-  }, [store]);
+  }, [live, store]);
 
   const dismiss = useCallback(() => {
     setVisible(false);

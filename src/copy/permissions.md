@@ -12,6 +12,9 @@ How this file is read:
   joined with spaces; a blank line starts a new paragraph.
 - `### card: <LABEL> (amber|green)` adds a card under the open row, in the order written. The
   colour is the label's.
+- `### card: <LABEL> (amber, footprints switch)` puts the Footprints on/off switch on the card.
+- `### waiting` is what the row says after an iPhone has been asked and hasn’t told us the answer. It
+  is read both behind the question and once it has closed, so write it to make sense in both.
 - `### note` is the line under the cards. `### note-ios`, `### note-android` and `### note-web`
   replace it on that platform; a platform with neither shows no note.
 - **Leave a field empty, or delete it, and the app leaves that text out.** A card with no text is
@@ -24,9 +27,9 @@ How this file is read:
 <!--
 The open `location` row IS the background-location disclosure Google Play requires before the OS
 prompt, and the store declaration's video records it (docs/play-store/record-location-disclosure-video.md).
-Changing its title, its two cards or its action means re-recording that video and re-checking the
-declaration. The web drivers (store-shots, map-bench, island-preview) also find the button by the
-text "Turn on location".
+Changing its title, its two cards (the Footprints switch included) or its action means re-recording
+that video and re-checking the declaration. The web drivers (store-shots, map-bench, island-preview)
+also find the button by the text "Turn on location".
 -->
 
 ## page
@@ -59,6 +62,18 @@ Not now
 <!-- The short label on the side rail in landscape. -->
 
 OK
+
+### open-settings
+
+<!-- Under Continue, once an iPhone has been asked and hasn't said yes. -->
+
+Open Settings
+
+### rail-settings
+
+<!-- The same, on the side rail. Eight letters fit. -->
+
+Settings
 
 ### allowed
 
@@ -96,21 +111,24 @@ Location
 
 streetCryptid uses your location while the app is closed or in the background.
 
-### summary
-
-Share with friends and fill in your map.
-
 ### card: FRIEND LOCATION SHARING (green)
 
 Only friends you’ve paired with can see your location, even while the app is in the background.
 
-### card: TERRITORY EXPLORATION (amber)
+### card: FOOTPRINTS (amber, footprints switch)
 
-To show where you’ve explored, the app needs your location in the background.
+Your own map colors in as you go. To mark the places you’ve been, the app needs your location in the
+background. This stays on your phone.
+
+### waiting
+
+Choose “Allow While Using App.” If your phone didn’t ask, you can turn location on in
+Settings.
 
 ### note-ios
 
-Next, your phone will ask to allow location access, then ask again for background access.
+Next, your phone will ask about location. Choose “Allow While Using App.” “Allow Once” ends when you
+leave the app, and your phone can’t offer “Always Allow” after it.
 
 ### note
 
@@ -134,13 +152,18 @@ Allow all the time
 
 Most of your walking happens while the app is closed. Background access lets it keep up.
 
-### summary
+### waiting
 
-Keep working while the app is closed.
+Choose “Change to Always Allow.” If your phone didn’t ask, open Settings, tap Location and choose
+“Always.” To go on without it, tap Continue.
 
 ### note-ios
 
-Next, your phone will ask whether to change to “Always Allow.” Every so often iOS asks again and shows a map of where the app used your location. Choose “Always Allow” again. With “While Using,” you vanish from your friends’ maps whenever the app is closed.
+Next, your phone will ask one more time. Choose “Change to Always Allow.” With “Keep Only While
+Using,” you vanish from your friends’ maps whenever the app is closed.
+
+Every so often your phone asks again and shows a map of where the app used your location. Choose
+“Always Allow” then, too.
 
 ### note-android
 
@@ -164,13 +187,13 @@ Bluetooth for pairing
 
 Pair your phones by shaking them next to each other. It all happens over Bluetooth.
 
-### summary
-
-Pair with a friend in person.
-
 ### note-android
 
 Android calls this “Nearby devices.”
+
+### waiting
+
+Choose “Allow” to pair by shaking phones. If you already answered, tap Continue.
 
 ### note-ios
 
@@ -195,11 +218,11 @@ Phones on your Wi-Fi
 When a friend is on the same Wi-Fi, your phones can talk directly, so fewer updates go missing and
 less goes over the internet.
 
-### summary
-
-Reach friends on the same Wi-Fi directly.
-
 ### card: THE SHORT WAY ROUND (green)
+
+### waiting
+
+Choose “Allow” to reach friends on your Wi-Fi. If you already answered, tap Continue.
 
 ### note-ios
 
@@ -223,10 +246,6 @@ A notification while sharing
 
 Android requires a notification while streetCryptid uses your location in the background.
 
-### summary
-
-Show when sharing is on.
-
 ### card: ALWAYS VISIBLE (amber)
 
 It stays up for as long as sharing is on, so you can always tell.
@@ -249,10 +268,6 @@ Turn GPS off when you stop
 
 Your phone can tell when you are walking, driving or sitting still. streetCryptid uses that to
 switch GPS off while you stay put and back on when you move, which saves battery and data.
-
-### summary
-
-Use GPS only while you are moving.
 
 ### card: STAYS ON YOUR PHONE (green)
 
@@ -279,10 +294,6 @@ Keep sharing when the app is closed
 ### lede
 
 To keep sharing when the app is closed, set battery use to Unrestricted.
-
-### summary
-
-Keep sharing on in the background.
 
 ### note
 

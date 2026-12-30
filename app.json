@@ -21,7 +21,7 @@
         "usesNonExemptEncryption": false
       },
       "infoPlist": {
-        "NSBluetoothAlwaysUsageDescription": "streetCryptid uses Bluetooth while you arm Bump to find the phone you tap and start an encrypted pairing.",
+        "NSBluetoothAlwaysUsageDescription": "streetCryptid uses Bluetooth to find the phone next to yours when you shake them together to pair, and to start an encrypted connection.",
         "NSLocalNetworkUsageDescription": "streetCryptid finds friends' phones on the same Wi-Fi so it can share your location directly, without routing through a relay.",
         "NSBonjourServices": ["_irohv1._udp", "_streetcryptid._tcp"],
         "UIBackgroundModes": ["location", "processing", "remote-notification"],
@@ -117,8 +117,8 @@
       [
         "expo-location",
         {
-          "locationWhenInUsePermission": "streetCryptid shares your location only with friends you choose.",
-          "locationAlwaysAndWhenInUsePermission": "Your paired friends see where you are even while the app is closed. Keep “Always Allow”: with “While Using,” you disappear from their maps whenever streetCryptid is not open.",
+          "locationWhenInUsePermission": "Choose “Allow While Using App” so your friends can find you. Only friends you’ve paired with can see your location. “Allow Once” stops as soon as you leave the app.",
+          "locationAlwaysAndWhenInUsePermission": "Choose “Always Allow” so your paired friends can see where you are while the app is closed. With “While Using,” you disappear from their maps whenever streetCryptid is not open.",
           "isIosBackgroundLocationEnabled": true,
           "isAndroidBackgroundLocationEnabled": true,
           "isAndroidForegroundServiceEnabled": true,

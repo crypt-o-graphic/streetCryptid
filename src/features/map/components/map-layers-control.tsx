@@ -11,6 +11,8 @@ import { FAB_RADIUS, IslandPressable, islandStyles, useGlassAvailable } from './
 
 interface MapLayersControlProps {
   readonly layers: MapLayerToggles;
+  /** Whether Footprints is on at all (`useFootprints`). Off, there is no layer to show or hide. */
+  readonly footprints: boolean;
   readonly theme: CryptidTheme;
   /**
    * Whether the panel is open. Owned by the screen rather than by this control: the panel is a
@@ -26,7 +28,7 @@ interface MapLayersControlProps {
 }
 
 const LAYERS: { readonly id: MapLayerId; readonly title: string }[] = [
-  { id: 'exploration', title: 'Exploration' },
+  { id: 'exploration', title: 'Footprints' },
   { id: 'highways', title: 'Highways' },
   { id: 'transit', title: 'Transit' },
   { id: 'structures', title: 'Buildings' },
@@ -53,6 +55,7 @@ function tint(color: string, alpha: number): string | undefined {
 /** A compact map-layer control that expands in place instead of opening a modal. */
 export function MapLayersControl({
   layers,
+  footprints,
   theme,
   expanded,
   opens,
@@ -62,11 +65,12 @@ export function MapLayersControl({
   const { chrome } = theme;
   const glass = useGlassAvailable();
   // The FAB reads lit while anything the panel can switch off is still on.
-  const anyEnabled = LAYERS.some((layer) => layers[layer.id]);
+  const available = footprints ? LAYERS : LAYERS.filter((layer) => layer.id !== 'exploration');
+  const anyEnabled = available.some((layer) => layers[layer.id]);
 
   const panel = expanded ? (
     <View style={styles.panel}>
-      {LAYERS.map((layer) => (
+      {available.map((layer) => (
         <LayerToggle
           checked={layers[layer.id]}
           key={layer.id}

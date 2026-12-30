@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { Switch, Text } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { PERMISSION_STEP_COPY as COPY, PERMISSIONS_PAGE_COPY } from '@/copy/permissions';
@@ -55,9 +55,25 @@ describe('PermissionJourneyScreen', () => {
     renderer.root.findAllByType(Text).map((node) => [node.props.children].flat().join(''));
   const byTestId = (id: string) => renderer.root.findAll((node) => node.props.testID === id);
 
-  function render(rows: PermissionJourneyRow[], platform: 'android' | 'ios' = 'android') {
+  const onChoice = jest.fn();
+  const onOpenSettings = jest.fn();
+  const setFootprints = jest.fn();
+
+  function render(
+    rows: PermissionJourneyRow[],
+    platform: 'android' | 'ios' = 'android',
+    props: Partial<Parameters<typeof PermissionJourneyScreen>[0]> = {}
+  ) {
     const element = (
-      <PermissionJourneyScreen rows={rows} platform={platform} busy={false} onChoice={jest.fn()} />
+      <PermissionJourneyScreen
+        rows={rows}
+        platform={platform}
+        busy={false}
+        footprints={{ on: true, ready: true, setOn: setFootprints }}
+        onChoice={onChoice}
+        onOpenSettings={onOpenSettings}
+        {...props}
+      />
     );
     act(() => {
       if (renderer) renderer.update(element);
@@ -66,14 +82,18 @@ describe('PermissionJourneyScreen', () => {
   }
 
   beforeEach(() => {
+    jest.clearAllMocks();
     renderer = undefined as unknown as ReactTestRenderer;
   });
 
-  it('opens the current row in full, with the rows to come as one line each', () => {
+  it('opens the current row in full, with nothing to read on the rows to come but their names', () => {
     render(FIRST);
     expect(texts()).toContain(COPY.location.title);
-    expect(texts()).toContain(COPY['background-location'].summary);
-    expect(texts()).not.toContain(COPY['background-location'].title);
+    for (const step of ['background-location', 'bluetooth'] as const) {
+      expect(texts()).toContain(COPY[step].name);
+      expect(texts()).not.toContain(COPY[step].title);
+      expect(texts()).not.toContain(COPY[step].lede);
+    }
     expect(texts()).toContain(COPY.location.action);
     expect(byTestId('permission-step-location').length).toBeGreaterThan(0);
   });
@@ -86,7 +106,6 @@ describe('PermissionJourneyScreen', () => {
     expect(texts()).not.toContain(COPY.location.lede);
     expect(texts()).toContain(PERMISSIONS_PAGE_COPY.outcome.allowed);
     expect(texts()).toContain(COPY['background-location'].title);
-    expect(texts()).not.toContain(COPY['background-location'].summary);
     expect(byTestId('permission-step-background-location').length).toBeGreaterThan(0);
   });
 
@@ -94,5 +113,41 @@ describe('PermissionJourneyScreen', () => {
     render(FIRST, 'ios');
     expect(texts()).not.toContain(COPY.location.action);
     expect(byTestId('permission-step-skip')).toHaveLength(0);
+  });
+
+  it('puts the Footprints switch on the location card, where it is explained', () => {
+    render(FIRST, 'ios');
+    const toggle = renderer.root.findByType(Switch);
+    expect(toggle.props.value).toBe(true);
+    act(() => toggle.props.onValueChange(false));
+    expect(setFootprints).toHaveBeenCalledWith(false);
+
+    render(FIRST, 'ios', { footprints: { on: true, ready: false, setOn: setFootprints } });
+    expect(renderer.root.findByType(Switch).props.disabled).toBe(true);
+    render(SECOND, 'ios');
+    expect(renderer.root.findAllByType(Switch)).toHaveLength(0);
+  });
+
+  it('says what to choose while an iPhone has not answered, with a way to Settings', () => {
+    render(SECOND, 'ios', { waiting: true });
+    expect(byTestId('permission-step-waiting').length).toBeGreaterThan(0);
+    expect(texts()).toContain(COPY['background-location'].waiting);
+    expect(texts()).not.toContain(COPY['background-location'].note.ios);
+    // Still nothing of the next one.
+    expect(texts()).not.toContain(COPY.bluetooth.lede);
+
+    const press = (id: string) =>
+      act(() =>
+        renderer.root
+          .findAll(
+            (node) => node.props.testID === id && typeof node.props.onPress === 'function'
+          )[0]
+          .props.onPress()
+      );
+    press('permission-step-settings');
+    expect(onOpenSettings).toHaveBeenCalledTimes(1);
+    expect(onChoice).not.toHaveBeenCalled();
+    press('permission-step-continue');
+    expect(onChoice).toHaveBeenCalledWith(true);
   });
 });

@@ -33,6 +33,8 @@ interface CoverageIslandProps {
    * without a number to put in it.
    */
   readonly sectorsVisible: boolean;
+  /** Whether Footprints is on. Off, there is no coverage to read out and the place name is all. */
+  readonly footprints: boolean;
   /**
    * Your chosen signal color. The flip-dot bar counts ground *you* covered, so
    * it fills in your color rather than the canvas amber, which now belongs only
@@ -65,6 +67,7 @@ export function CoverageIsland({
   placeName,
   coverage,
   sectorsVisible,
+  footprints,
   signal,
 }: CoverageIslandProps) {
   const { chrome } = theme;
@@ -76,9 +79,11 @@ export function CoverageIsland({
   const pct = Math.round(shown * 100);
   const lit = Math.round(shown * SEGMENTS);
   const hero = placeName ?? '—';
-  const summary = sectorsVisible
-    ? `${hero}. ${pct} percent of visible sectors explored.`
-    : `${hero}. Sector coverage is hidden at this zoom.`;
+  const summary = !footprints
+    ? `${hero}.`
+    : sectorsVisible
+      ? `${hero}. ${pct} percent of the area on screen explored.`
+      : `${hero}. Zoom in to see how much you have explored.`;
 
   const progress = useDrawerProgress();
   // Where the two rows sit in the expanded layout, measured rather than derived from font
@@ -148,41 +153,45 @@ export function CoverageIsland({
         </View>
       </View>
 
-      <Animated.View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        onLayout={onReadoutLayout}
-        style={readoutStyle}
-      >
-        <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
-          PERCENT EXPLORED
-        </Text>
-        <View style={styles.barRow} onLayout={onBarLayout}>
-          <View style={styles.bar}>
-            {Array.from({ length: SEGMENTS }, (_, i) => (
-              <View
-                key={i}
-                style={[styles.seg, { backgroundColor: i < lit ? signal : chrome.seg }]}
-              />
-            ))}
-          </View>
-          {/* The percentage's slot in the row, holding an invisible copy so the row keeps the
+      {footprints ? (
+        <>
+          <Animated.View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            onLayout={onReadoutLayout}
+            style={readoutStyle}
+          >
+            <Text style={[styles.sub, { color: chrome.steel }]} numberOfLines={1}>
+              PERCENT EXPLORED
+            </Text>
+            <View style={styles.barRow} onLayout={onBarLayout}>
+              <View style={styles.bar}>
+                {Array.from({ length: SEGMENTS }, (_, i) => (
+                  <View
+                    key={i}
+                    style={[styles.seg, { backgroundColor: i < lit ? signal : chrome.seg }]}
+                  />
+                ))}
+              </View>
+              {/* The percentage's slot in the row, holding an invisible copy so the row keeps the
               number's height. The visible one floats, so it can leave. */}
-          <Text style={[styles.pct, styles.pctSlot]}>{pct}%</Text>
-        </View>
-      </Animated.View>
+              <Text style={[styles.pct, styles.pctSlot]}>{pct}%</Text>
+            </View>
+          </Animated.View>
 
-      {/* One percentage with two homes: at the end of the collapsed line, and in the bar row's
+          {/* One percentage with two homes: at the end of the collapsed line, and in the bar row's
           slot. It rests at the line and is carried down to the slot as the drawer opens. */}
-      <Animated.View
-        accessibilityElementsHidden
-        importantForAccessibility="no-hide-descendants"
-        pointerEvents="none"
-        style={[styles.pctFloat, pctStyle]}
-        testID="coverage-island-pct"
-      >
-        <Text style={[styles.pct, { color: chrome.ink }]}>{pct}%</Text>
-      </Animated.View>
+          <Animated.View
+            accessibilityElementsHidden
+            importantForAccessibility="no-hide-descendants"
+            pointerEvents="none"
+            style={[styles.pctFloat, pctStyle]}
+            testID="coverage-island-pct"
+          >
+            <Text style={[styles.pct, { color: chrome.ink }]}>{pct}%</Text>
+          </Animated.View>
+        </>
+      ) : null}
     </View>
   );
 }

@@ -60,6 +60,19 @@ Read the exact versioned docs at https://docs.expo.dev/versions/v58.0.0/ before 
   over the location disclosure, and iOS raised its Bluetooth and local-network alerts whenever the
   node first touched the radio or the LAN — which is why iOS now triggers both on purpose
   (`OnboardingPermissions.swift`; `_streetcryptid._tcp` must stay in `NSBonjourServices`).
+  **A step moves on when its answer is certain, not when the request returns.** On iOS the request
+  can resolve while the alert is still up (expo-location waits 1.5 s for the app to resign active,
+  then answers "denied"), so `requestPermissionStep` returns `settled`, and an unsettled row stays
+  open, polling `readPermissionAnswer`, until the OS says so or the person presses Continue. Later
+  rows show a name and a lock, never their text. `onboarding.permission{permission.settled_by}`
+  says which one ended it.
+- **"Footprints" is what the app calls exploration**, and it has two switches that differ. The one
+  on the location card at sign-up and in Settings → App & Data (`useFootprints`, saved by
+  `exploration-store.ts`) stops RECORDING: every write path checks it, and a fix from before it was
+  last switched on is never added later. The map's layer toggle only hides. Off deletes nothing.
+- **Pairing in person is the first thing the pairing screen says; links are folded under it**
+  (`NEARBY_STAGES`), because people standing side by side were making links. Links stay in the open
+  only where shaking cannot work. The shake and its button run the same search.
 
 ## Developer telemetry (OTEL)
 

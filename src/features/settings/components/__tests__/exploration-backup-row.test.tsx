@@ -39,14 +39,14 @@ describe('ExplorationBackupRow', () => {
   it('reports how many hexes were backed up', async () => {
     const onExport = jest.fn(async () => ({ status: 'shared' as const, cells: 1234 }));
     await render({ onExport });
-    await act(async () => press(renderer, 'Back up explored hexes'));
+    await act(async () => press(renderer, 'Back up footprints'));
     expect(onExport).toHaveBeenCalled();
     expect(hasText(renderer, `Backed up ${(1234).toLocaleString()} hexes.`)).toBe(true);
   });
 
   it('says there is nothing to back up yet', async () => {
     await render();
-    await act(async () => press(renderer, 'Back up explored hexes'));
+    await act(async () => press(renderer, 'Back up footprints'));
     expect(hasText(renderer, 'Nothing to back up yet — go uncover some hexes.')).toBe(true);
   });
 
@@ -58,13 +58,13 @@ describe('ExplorationBackupRow', () => {
       rejected: 1,
     }));
     await render({ onRestore });
-    await act(async () => press(renderer, 'Restore explored hexes'));
+    await act(async () => press(renderer, 'Restore footprints'));
     expect(hasText(renderer, 'Restored 2 hexes, 3 already known, 1 unreadable.')).toBe(true);
   });
 
   it('leaves the status idle when the picker is cancelled', async () => {
     await render();
-    await act(async () => press(renderer, 'Restore explored hexes'));
+    await act(async () => press(renderer, 'Restore footprints'));
     expect(hasText(renderer, 'Ready')).toBe(true);
   });
 
@@ -74,17 +74,17 @@ describe('ExplorationBackupRow', () => {
       message: 'That file is not a streetCryptid backup.',
     }));
     await render({ onRestore });
-    await act(async () => press(renderer, 'Restore explored hexes'));
+    await act(async () => press(renderer, 'Restore footprints'));
     expect(hasText(renderer, 'That file is not a streetCryptid backup.')).toBe(true);
   });
 
   it('disables both actions while a backup action runs', async () => {
     await render({ busy: true });
     expect(
-      renderer.root.findByProps({ accessibilityLabel: 'Back up explored hexes' }).props.disabled
+      renderer.root.findByProps({ accessibilityLabel: 'Back up footprints' }).props.disabled
     ).toBe(true);
     expect(
-      renderer.root.findByProps({ accessibilityLabel: 'Restore explored hexes' }).props.disabled
+      renderer.root.findByProps({ accessibilityLabel: 'Restore footprints' }).props.disabled
     ).toBe(true);
   });
 });

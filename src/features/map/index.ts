@@ -10,6 +10,7 @@ export { LocateMeControl } from './components/locate-me-control';
 export { MapDrawer, type DrawerDetent } from './components/map-drawer';
 export { CompassControl } from './components/compass-control';
 export { MapLayersControl } from './components/map-layers-control';
+export { useFootprints } from './hooks/use-footprints';
 export { useMapLayers } from './hooks/use-map-layers';
 export { SettingsControl } from './components/settings-control';
 export { MapView } from './render/map-view';

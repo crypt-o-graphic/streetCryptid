@@ -5,6 +5,7 @@ import { InMemoryKV } from '@/features/social/net/background/persistent-kv';
 
 import {
   REPEATERS_INTRO_KEY,
+  REPEATERS_INTRO_LIVE,
   loadRepeatersIntroSeen,
   markRepeatersIntroSeen,
   useRepeatersIntro,
@@ -26,12 +27,14 @@ jest.mock('@/features/social/net/persistence', () => ({
 
 function Probe({
   kv,
+  live = true,
   onIntro,
 }: {
   kv: InMemoryKV;
+  live?: boolean;
   onIntro: (i: ReturnType<typeof useRepeatersIntro>) => void;
 }) {
-  const intro = useRepeatersIntro(kv);
+  const intro = useRepeatersIntro(kv, live);
   onIntro(intro);
   return null;
 }
@@ -63,6 +66,17 @@ describe('repeaters intro', () => {
     await act(async () => intro?.dismiss());
     expect(intro?.visible).toBe(false);
     expect(await loadRepeatersIntroSeen(kv)).toBe(true);
+  });
+
+  it('is off: the campaign is over, and an unseen phone is neither shown it nor marked', async () => {
+    expect(REPEATERS_INTRO_LIVE).toBe(false);
+    const kv = new InMemoryKV();
+    let intro: ReturnType<typeof useRepeatersIntro> | undefined;
+    await act(async () => {
+      renderer = create(<Probe kv={kv} live={REPEATERS_INTRO_LIVE} onIntro={(i) => (intro = i)} />);
+    });
+    expect(intro?.visible).toBe(false);
+    expect(await loadRepeatersIntroSeen(kv)).toBe(false);
   });
 
   it('stays hidden for a phone that already closed it', async () => {

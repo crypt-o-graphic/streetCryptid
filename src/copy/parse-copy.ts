@@ -14,14 +14,27 @@ import type { PermissionPlatform, PermissionStepId } from '@/features/social/cor
 
 export type CardTone = 'amber' | 'green';
 
+/** A choice the app itself offers on a card, beside what the card says about it. */
+export type CardSwitch = 'footprints';
+
+export interface StepCard {
+  readonly label: string;
+  readonly body: string;
+  readonly tone: CardTone;
+  readonly switch?: CardSwitch;
+}
+
 export interface StepCopyText {
   readonly name: string;
   /** The heading once the row is open. */
   readonly title?: string;
   readonly lede?: string;
-  /** One line under the name while the step is still to come. */
-  readonly summary?: string;
-  readonly cards: readonly { label: string; body: string; tone: CardTone }[];
+  /**
+   * Shown once the prompt has been raised and iOS has not said what was chosen. It is read both
+   * behind the alert and after it, so it has to make sense in both places.
+   */
+  readonly waiting?: string;
+  readonly cards: readonly StepCard[];
   /** `default` is every platform without its own line; a platform with neither shows none. */
   readonly note: Partial<Record<PermissionPlatform | 'default', string>>;
   readonly action: string;
@@ -34,6 +47,8 @@ export interface PageCopyText {
   readonly continue: string;
   readonly notNow: string;
   readonly railOk: string;
+  readonly openSettings: string;
+  readonly railSettings: string;
   readonly outcome: {
     readonly allowed: string;
     readonly refused: string;
@@ -182,11 +197,11 @@ export function copySchemaType(schema: CopySchema): string {
 }
 
 const NOTE = /^note(?:-(ios|android|web))?$/;
-const CARD = /^card:\s*(.+?)\s*\((amber|green)\)$/;
+const CARD = /^card:\s*(.+?)\s*\((amber|green)(?:,\s*(footprints) switch)?\)$/;
 
 const STEP_FIELDS: FieldRules = {
   required: ['name', 'action'],
-  optional: ['title', 'lede', 'summary'],
+  optional: ['title', 'lede', 'waiting'],
 };
 
 function stepCopy(id: string, fields: Field[]): StepCopyText {
@@ -198,7 +213,14 @@ function stepCopy(id: string, fields: Field[]): StepCopyText {
     const platform = NOTE.exec(field.key);
     if (card) {
       // A card with no text is a card taken off the page.
-      if (field.text) cards.push({ label: card[1], tone: card[2] as CardTone, body: field.text });
+      if (field.text) {
+        cards.push({
+          label: card[1],
+          tone: card[2] as CardTone,
+          body: field.text,
+          ...(card[3] ? { switch: card[3] as CardSwitch } : {}),
+        });
+      }
     } else if (platform) {
       const which = (platform[1] ?? 'default') as PermissionPlatform | 'default';
       if (which in note) throw new Error(`line ${field.line}: "${field.key}" appears twice`);
@@ -209,7 +231,7 @@ function stepCopy(id: string, fields: Field[]): StepCopyText {
     name: text.name,
     ...(text.title ? { title: text.title } : {}),
     ...(text.lede ? { lede: text.lede } : {}),
-    ...(text.summary ? { summary: text.summary } : {}),
+    ...(text.waiting ? { waiting: text.waiting } : {}),
     cards,
     note,
     action: text.action,
@@ -223,6 +245,8 @@ const PAGE_FIELDS: FieldRules = {
     'continue',
     'not-now',
     'rail-ok',
+    'open-settings',
+    'rail-settings',
     'allowed',
     'refused',
     'asked',
@@ -261,6 +285,8 @@ export function parsePermissionsCopy(
       continue: page.continue,
       notNow: page['not-now'],
       railOk: page['rail-ok'],
+      openSettings: page['open-settings'],
+      railSettings: page['rail-settings'],
       outcome: {
         allowed: page.allowed,
         refused: page.refused,
