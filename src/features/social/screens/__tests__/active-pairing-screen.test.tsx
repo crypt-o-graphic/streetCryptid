@@ -29,6 +29,7 @@ jest.mock('../../components/pressable-action', () => ({
 jest.mock('../../components/pairing-signal-field', () => ({
   PairingSignalField: () => null,
 }));
+jest.mock('../../components/shaking-phones', () => ({ ShakingPhones: () => null }));
 jest.mock('../../components/pairing-qr', () => ({ PairingQr: () => null }));
 jest.mock('../../components/pairing-figure-view', () => ({
   PairingFigureView: () => null,
@@ -56,6 +57,7 @@ const mockBump = {
   error: null as string | null,
   sensor: { status: 'ready' },
   arm: jest.fn(async () => {}),
+  commit: jest.fn(async () => {}),
   /** What the screen asked for: whether Bump may hold the radio open. */
   lastActive: null as boolean | null,
 };
@@ -141,6 +143,7 @@ describe('ActivePairingScreen', () => {
     mockSharing.service = service();
     mockBump.error = null;
     mockBump.lastActive = null;
+    mockBump.sensor = { status: 'ready' };
     mockSharing.cancelPairInvite.mockResolvedValue('cancelled');
     mockSharing.createPairInvite.mockResolvedValue(LINK);
     mockSharing.acknowledgeDiscoveredFriend.mockResolvedValue(undefined);
@@ -382,17 +385,72 @@ describe('ActivePairingScreen', () => {
     expect(action('try again')).toBeTruthy();
   });
 
-  it('removes the top status and presents making a link as a secondary action', async () => {
-    await act(async () => {
-      renderer = create(<ActivePairingScreen />);
+  /**
+   * People standing next to each other were making links, because MAKE A LINK was the only button
+   * here and the shake was a line of 10pt text above it.
+   */
+  describe('with someone beside you', () => {
+    async function open() {
+      await act(async () => {
+        renderer = create(<ActivePairingScreen />);
+      });
+      return JSON.stringify(renderer.toJSON());
+    }
+
+    it('says SHAKE, and keeps the links folded away', async () => {
+      const text = await open();
+      expect(text).toContain('"SHAKE"');
+      expect(text).toContain('BOTH PHONES AT ONCE');
+      expect(text).toContain('Open this screen on both phones');
+      expect(text).not.toContain('READY TO SHAKE');
+      expect(action('make a link')).toBeUndefined();
+      expect(action('Pairing link or code')).toBeUndefined();
     });
-    const text = JSON.stringify(renderer.toJSON());
-    expect(text).toContain('SHAKE TO ADD A NEARBY FRIEND');
-    expect(text).toContain('SHAKE TO START');
-    expect(text).not.toContain('READY TO SHAKE');
-    expect(text).not.toContain('top edges');
-    const button = action('make a link');
-    expect(button.props.style[1].backgroundColor).toBe('transparent');
+
+    it('starts the same search from a button as from a shake', async () => {
+      await open();
+      await act(async () => action('pair now').props.onPress());
+      expect(mockBump.commit).toHaveBeenCalledTimes(1);
+    });
+
+    it('does not ask for a shake the phone cannot feel', async () => {
+      mockBump.sensor = { status: 'unavailable' };
+      const text = await open();
+      expect(text).not.toContain('"SHAKE"');
+      expect(text).toContain('can’t feel a shake');
+      expect(action('pair now')).toBeTruthy();
+    });
+
+    it('unfolds both halves of a link on request, still as the secondary action', async () => {
+      await open();
+      const toggle = () => action('Not together? Use a link');
+      expect(toggle().props.accessibilityState).toEqual({ expanded: false });
+      await act(async () => toggle().props.onPress());
+      expect(toggle().props.accessibilityState).toEqual({ expanded: true });
+      expect(action('Pairing link or code')).toBeTruthy();
+      expect(action('make a link').props.style[1].backgroundColor).toBe('transparent');
+      await act(async () => toggle().props.onPress());
+      expect(action('make a link')).toBeUndefined();
+    });
+
+    it('offers another shake after a miss, not a link', async () => {
+      mockSharing.pairing = { ...pairing(), bump: { ...pairing().bump, stage: 'failed' } };
+      await open();
+      expect(action('try again')).toBeTruthy();
+      expect(action('make a link')).toBeUndefined();
+      expect(action('Not together? Use a link')).toBeTruthy();
+    });
+
+    it('leaves the links in the open where shaking cannot work at all', async () => {
+      for (const without of [{ available: false }, { radio: 'unsupported' as const }]) {
+        mockSharing.pairing = { ...pairing(), ...without };
+        await open();
+        expect(action('make a link')).toBeTruthy();
+        expect(action('Pairing link or code')).toBeTruthy();
+        expect(action('Not together? Use a link')).toBeUndefined();
+        await act(async () => renderer.unmount());
+      }
+    });
   });
 
   it('cancels a live link exactly once and releases the screen', async () => {
@@ -403,7 +461,8 @@ describe('ActivePairingScreen', () => {
       cancel.props.onPress();
     });
     expect(mockSharing.cancelPairInvite).toHaveBeenCalledTimes(1);
-    expect(JSON.stringify(renderer.toJSON())).toContain('SHAKE TO ADD A NEARBY FRIEND');
+    expect(JSON.stringify(renderer.toJSON())).toContain('BOTH PHONES AT ONCE');
+    expect(action('make a link')).toBeUndefined();
     expect(JSON.stringify(renderer.toJSON())).not.toContain(LINK);
   });
 
@@ -430,6 +489,7 @@ describe('ActivePairingScreen', () => {
     await act(async () => {
       renderer = create(<ActivePairingScreen />);
     });
+    await act(async () => action('Not together? Use a link').props.onPress());
     await act(async () => action('make a link').props.onPress());
     await act(async () => action('Close pairing').props.onPress());
     await act(async () => finishMint(LINK));

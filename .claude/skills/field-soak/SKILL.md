@@ -105,8 +105,9 @@ through June.
 ### Pairing with someone (≈2 minutes, needs them answering on Discord)
 
 1. `fs launch "pairing <name>"`, go to the FRIENDS tab (`fs tap 270 632`), then press
-   `Open pairing` and `make a link`. A share sheet opens: dismiss it with `fs tap 187 100`
-   (the dimmed area above it).
+   `Open pairing`, `Not together? Use a link` (the links are folded under the shake while
+   Bluetooth is on) and `make a link`. A share sheet opens: dismiss it with `fs tap 187 100` (the
+   dimmed area above it).
 2. `fs ui` now shows the link as `StaticText 'https://streetcrypt.id/pair#token=…'` and an expiry
    timer (about 2 min). Copy the whole URL into a file and `fs say --reply-to <id> @file`, with a
    line telling them it is one-time and expires fast.
