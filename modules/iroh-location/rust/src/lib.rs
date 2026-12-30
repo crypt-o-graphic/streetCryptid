@@ -80,6 +80,8 @@ pub mod wake_publish;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod widget_map;
 #[cfg(not(target_arch = "wasm32"))]
+pub mod widget_picture;
+#[cfg(not(target_arch = "wasm32"))]
 pub mod widget_receive;
 #[cfg(not(target_arch = "wasm32"))]
 pub mod widget_scene;

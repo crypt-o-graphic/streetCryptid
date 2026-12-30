@@ -99,6 +99,7 @@ classify() {
         app=true; native=true; ble=true
         ;;
       modules/iroh-location/rust/* | modules/iroh-location/rust-wasm/* | \
+      modules/iroh-location/map-render/* | \
       modules/iroh-location/ios/generated/* | modules/iroh-location/android/src/main/java/uniffi/* | \
       scripts/* | .config/* | .cargo/*)
         app=true; native=true

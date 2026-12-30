@@ -19,6 +19,7 @@
  *   bun scripts/map-shot.ts --places pacific --zooms 3 --cryptids
  *   bun scripts/map-shot.ts --places seattle --zooms 17 --labels --transit
  *   bun scripts/map-shot.ts --places kyoto --zooms 9.5,12 --labels --terrain-url https://…/terrain
+ *   bun scripts/map-shot.ts --places seattle --zooms 15 --dump   # + inputs for map-render-shot
  *
  * `--exploration` seeds the deterministic demo walk at the place and renders the
  * real exploration layer — the same `buildCellField` → cell-state texture →
@@ -151,6 +152,7 @@ import {
 } from '../src/features/map/tiles/tile-bundle';
 import { tilesCovering, type DataZoomRange } from '../src/features/map/tiles/tile-math';
 import { CryptidThemes } from '../src/constants/cryptid-theme';
+import { rebaseGeometry, writeDump } from './map-parity/dump';
 import { BUILT_IN_MAP_COLOR_SCHEMES } from '../src/features/map/theme/map-color-schemes';
 
 /** The planet bake's data zooms (mirrors `features/map/config.ts`, which pulls in RN). */
@@ -316,7 +318,9 @@ async function main(): Promise<void> {
       const spec = process.env.SC_SHOT_TILE_ZOOM
         ? { ...baseSpec, tileZoom: Number(process.env.SC_SHOT_TILE_ZOOM) }
         : baseSpec;
-      const geometry = await loadGeometry(source, spec);
+      // A dump is drawn again by the Rust renderer, so both get the tiles a phone has.
+      const loaded = await loadGeometry(source, spec);
+      const geometry = args.dump ? rebaseGeometry(loaded) : loaded;
       // The ladder decides the resolution; `spec.cellRes` is null once the
       // camera drops below its coarsest rung, which is exactly when the layer
       // should vanish from the shot too.
@@ -324,7 +328,8 @@ async function main(): Promise<void> {
         args.exploration && spec.cellRes !== null
           ? buildCellField(grid, spec.rect, spec.cellRes, exploration!, rollup!)
           : null;
-      const png = renderShot({
+      const elevation = elevationSource ? await elevationSource.elevationFor(spec) : null;
+      const { png, regionPng } = renderShot({
         CanvasKit,
         effect: compile(DOT_FIELD_SKSL),
         materialEffect: compile(DOT_MATERIAL_SKSL),
@@ -335,7 +340,7 @@ async function main(): Promise<void> {
         palette,
         layers,
         cellField,
-        elevation: elevationSource ? await elevationSource.elevationFor(spec) : null,
+        elevation,
         typeface,
         boldTypeface,
         // The real selectors, called exactly as the app calls them.
@@ -356,6 +361,21 @@ async function main(): Promise<void> {
       const suffix = selectedScheme ? `-${selectedScheme.id}-${args.mode ?? 'light'}` : '';
       const file = join(outDir, `${place.id}-z${zoom}${suffix}.png`);
       await writeFile(file, png);
+      if (args.dump) {
+        // The region bitmap itself (what a renderer returns), and what it was drawn from.
+        const base = file.replace(/\.png$/, '');
+        await writeFile(`${base}.region.png`, regionPng);
+        await writeDump(base, {
+          spec,
+          palette,
+          geometry,
+          elevation,
+          cellField,
+          highways: layers.highways ?? false,
+          transit: args.transit ?? false,
+          structures: !args.noStructures,
+        });
+      }
       console.log(
         `${file}  ${place.label} z${zoom}  mask ${spec.maskWidth}x${spec.maskHeight}` +
           (args.exploration
@@ -472,7 +492,7 @@ function renderShot({
   labels,
   cryptids,
   chrome,
-}: ShotInput): Uint8Array {
+}: ShotInput): { png: Uint8Array; regionPng: Uint8Array } {
   const mask = buildMask(CanvasKit, geometry, spec, layers);
   const maskPaths = buildMaskPaths(geometry, spec, layers);
   const ground = buildGround(CanvasKit, maskPaths, spec);
@@ -561,6 +581,7 @@ function renderShot({
   if (args.transit)
     drawTransitLines(CanvasKit, rasterCanvas, geometry, spec, palette, layout.pixelRatio);
   const regionImage = rasterSurface.makeImageSnapshot();
+  const regionPng = regionImage.encodeToBytes() as Uint8Array;
 
   // Photograph the same padded bitmap and pixel grid the app displays, not a
   // viewport-only shader draw that hides region-replacement sampling errors.
@@ -618,7 +639,7 @@ function renderShot({
   ground.delete();
   terrain.image.delete();
   cells.delete();
-  return png as Uint8Array;
+  return { png: png as Uint8Array, regionPng };
 }
 
 /**
@@ -1217,6 +1238,8 @@ interface Args {
   transit?: boolean;
   highways?: boolean;
   noStructures?: boolean;
+  /** Also write each region bitmap and its inputs, for `map-render-shot`. */
+  dump?: boolean;
   legacyRivers?: boolean;
   /** A `/terrain` base url (e.g. a local fixture-server -terrain) to shade parkland from. */
   terrainUrl?: string;
@@ -1242,6 +1265,7 @@ function parseArgs(argv: readonly string[]): Args {
       out.mode = mode;
     } else if (arg === '--highways') out.highways = true;
     else if (arg === '--no-structures') out.noStructures = true;
+    else if (arg === '--dump') out.dump = true;
     else if (arg === '--legacy-rivers') out.legacyRivers = true;
     else if (arg === '--terrain-url') out.terrainUrl = argv[++i];
     else throw new Error(`unknown flag ${arg}`);

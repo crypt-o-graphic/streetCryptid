@@ -1,0 +1,26 @@
+[package]
+name = "sc-map-render"
+version = "0.1.0"
+edition = "2021"
+publish = false
+license = "AGPL-3.0-or-later"
+description = "streetCryptid's map region renderer: tiles, elevation and the cell field to pixels, on the CPU, for the app, the web build and the widgets"
+
+[lib]
+name = "sc_map_render"
+
+[features]
+# The host tools (`map-render-shot`): PNG in and out, and the parity diff.
+cli = ["dep:png"]
+
+[dependencies]
+# A port of Skia's CPU scan converter, stroker and dasher: the same anti-aliasing the app's
+# Skia gave the mask, so the port is compared against it pixel for pixel.
+tiny-skia = { version = "0.11", default-features = false, features = ["std", "simd"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+png = { version = "0.17", optional = true }
+
+[[bin]]
+name = "map-render-shot"
+required-features = ["cli"]

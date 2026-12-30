@@ -10,6 +10,7 @@ on:
       - justfile
       - modules/iroh-location/rust-wasm/**
       - modules/iroh-location/rust/src/**
+      - modules/iroh-location/map-render/**
 
 jobs:
   copilot-setup-steps:

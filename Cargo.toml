@@ -13,6 +13,7 @@
 resolver = "2"
 members = [
   "modules/iroh-location/rust",
+  "modules/iroh-location/map-render",
   "modules/iroh-location/rust-wasm",
   "repeater/protocol",
   "repeater/server",

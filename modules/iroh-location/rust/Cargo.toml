@@ -100,6 +100,8 @@ thiserror = "2"
 # crate from the same tree. Pure (no iroh, no I/O), so it brings no second iroh into the build. Its
 # golden vectors (repeater/protocol/tests) hold the wire for phones already in the field.
 streetcryptid-repeater = { path = "../../../repeater/protocol" }
+# The map renderer: the widgets' pictures (src/widget_picture.rs) and the app's regions.
+sc-map-render = { path = "../map-render" }
 # SCB3 map tiles arrive as per-tile gzip members (src/mvt.rs `decode_tile`). The pure-Rust
 # backend keeps iOS, Android and host builds free of a C toolchain.
 flate2 = { version = "1", default-features = false, features = ["rust_backend"] }
