@@ -1,6 +1,6 @@
 # streetCryptid Privacy Policy
 
-**Effective date:** 2026-12-16
+**Effective date:** 2026-12-30
 **Contact:** mail.junephilip@gmail.com
 
 ## The short version
@@ -121,6 +121,10 @@ Data reaches the following parties only as described above:
   is also deleted when Apple reports it no longer works, or after 30 days without a renewal from
   the app.
 - Uninstalling the app removes all locally stored data from your device.
+- **Footprints** marks the places you have been on your own map. The record stays on
+  your device. You can turn it off when you set up the app or at any time in Settings → App &
+  Data. While it is off no new places are added to it, and places you visit in the meantime are
+  not added later. What was already recorded is hidden, not deleted.
 - You can export the hexes you have explored to a file from Settings, and
   restore that file on another device. The file contains only the identifiers of
   hexes you have visited — no times, no route, and nothing about anyone else —

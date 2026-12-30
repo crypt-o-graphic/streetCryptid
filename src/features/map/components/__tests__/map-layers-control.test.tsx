@@ -30,6 +30,7 @@ describe('MapLayersControl', () => {
       renderer = create(
         <MapLayersControl
           expanded
+          footprints
           layers={layers}
           onChange={onChange}
           onExpandedChange={jest.fn()}
@@ -46,6 +47,7 @@ describe('MapLayersControl', () => {
       renderer = create(
         <MapLayersControl
           expanded={false}
+          footprints
           layers={layers}
           onChange={jest.fn()}
           onExpandedChange={onExpandedChange}
@@ -69,6 +71,7 @@ describe('MapLayersControl', () => {
       renderer = create(
         <MapLayersControl
           expanded
+          footprints
           layers={layers}
           onChange={jest.fn()}
           onExpandedChange={onExpandedChange}
@@ -90,6 +93,7 @@ describe('MapLayersControl', () => {
       renderer = create(
         <MapLayersControl
           expanded
+          footprints
           layers={layers}
           onChange={jest.fn()}
           onExpandedChange={jest.fn()}
@@ -117,14 +121,34 @@ describe('MapLayersControl', () => {
     expect(onChange).toHaveBeenCalledWith('highways', false);
   });
 
-  it('toggles the exploration layer off', () => {
+  it('toggles the footprints layer off', () => {
     const onChange = jest.fn();
     expand(onChange);
 
     act(() =>
-      renderer.root.findByProps({ accessibilityLabel: 'Exploration layer' }).props.onPress()
+      renderer.root.findByProps({ accessibilityLabel: 'Footprints layer' }).props.onPress()
     );
     expect(onChange).toHaveBeenCalledWith('exploration', false);
+  });
+
+  it('has no footprints layer to toggle when Footprints is switched off', () => {
+    act(() => {
+      renderer = create(
+        <MapLayersControl
+          expanded
+          footprints={false}
+          layers={layers}
+          onChange={jest.fn()}
+          onExpandedChange={jest.fn()}
+          opens="down"
+          theme={CryptidThemes.daybreak}
+        />
+      );
+    });
+    expect(renderer.root.findAllByProps({ accessibilityLabel: 'Footprints layer' })).toHaveLength(
+      0
+    );
+    expect(renderer.root.findByProps({ accessibilityLabel: 'Peaks layer' })).toBeTruthy();
   });
 
   it('toggles the transit layer on', () => {

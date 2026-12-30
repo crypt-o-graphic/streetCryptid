@@ -16,6 +16,8 @@ import { latLonToWorld } from '../core/mercator';
  *  - `backfillFromTrail`, a cursor-driven scan of the persisted `self` trail
  *    that folds in fixes published while the app was backgrounded or dead.
  *
+ * Both stop at one switch, `setRecording`, which people see as "Footprints".
+ *
  * Follows the lazy-native expo-sqlite pattern of social/net/persistence.ts:
  * the DB opens on first use, every access is guarded, and builds without the
  * native module degrade to in-memory. Logic runs against the narrow
@@ -28,6 +30,7 @@ const DB_NAME = 'streetcryptid.exploration.db';
 export const EXPLORATION_ACCURACY_MAX_M = 100;
 
 const BACKFILL_CURSOR_KEY = 'backfill.cursor';
+const RECORDING_KEY = 'recording';
 
 /**
  * Timestamp written for cells folded in from a backup. A backup carries no
@@ -36,6 +39,24 @@ const BACKFILL_CURSOR_KEY = 'backfill.cursor';
  * A later real fix in the cell touches `last_ts` as usual.
  */
 export const IMPORTED_CELL_TS = 0;
+
+/**
+ * Whether places are being recorded at all: the switch the app calls Footprints. Not the map's
+ * layer toggle, which only hides what is still being recorded.
+ */
+export interface ExplorationRecording {
+  readonly on: boolean;
+  /** The saved choice has been read, or could not be. Until then `on` is the default. */
+  readonly ready: boolean;
+}
+
+/** The saved half: `since` is when recording was last switched on, 0 if it never was off. */
+interface SavedRecording {
+  readonly on: boolean;
+  readonly since: number;
+}
+
+const RECORDING_DEFAULT: SavedRecording = { on: true, since: 0 };
 
 /** Minimal storage port: SQLite in the app, a Map fake in tests. */
 export interface ExplorationDb {
@@ -82,6 +103,19 @@ export interface ExplorationStore {
    * {@link recordFixes}. Lets the map fold them in without a reload.
    */
   subscribe(listener: (added: readonly CellIndex[]) => void): () => void;
+  /** The switch as last read or set; identity-stable between changes. */
+  recording(): ExplorationRecording;
+  /** Read the saved switch. Idempotent, never rejects. */
+  loadRecording(): Promise<void>;
+  /**
+   * Start or stop recording. Off means nothing is written from any source; what was already
+   * explored stays. Switching on again starts from now: the trail kept while it was off is never
+   * folded in, because off has to have meant it. Shows at once; rejects, and goes back to what it
+   * was, if the choice could not be saved.
+   */
+  setRecording(on: boolean, now?: number): Promise<void>;
+  /** Observe {@link recording}. */
+  subscribeRecording(listener: () => void): () => void;
 }
 
 export interface ExplorationImportResult {
@@ -124,6 +158,12 @@ class DbExplorationStore implements ExplorationStore {
   private readonly listeners = new Set<(added: readonly CellIndex[]) => void>();
   private dbPromise: Promise<ExplorationDb | null> | undefined;
   private knownPromise: Promise<Set<CellIndex>> | undefined;
+  private readonly recordingListeners = new Set<() => void>();
+  private recordingPromise: Promise<void> | undefined;
+  private recordingState: ExplorationRecording = { on: RECORDING_DEFAULT.on, ready: false };
+  private recordingSince = RECORDING_DEFAULT.since;
+  /** Bumped by every choice, so a slow read or a failed save never undoes a later one. */
+  private recordingChoice = 0;
 
   constructor(
     private readonly grid: H3Grid,
@@ -159,11 +199,63 @@ class DbExplorationStore implements ExplorationStore {
     return this.known();
   }
 
+  recording(): ExplorationRecording {
+    return this.recordingState;
+  }
+
+  loadRecording(): Promise<void> {
+    this.recordingPromise ??= (async () => {
+      const choice = this.recordingChoice;
+      let saved: SavedRecording;
+      try {
+        saved = parseRecording(await (await this.db()).getKv(RECORDING_KEY));
+      } catch {
+        // Unreadable is not "on": a switch someone turned off must not record because of an error.
+        saved = { on: false, since: 0 };
+      }
+      if (choice === this.recordingChoice) this.applyRecording(saved);
+    })();
+    return this.recordingPromise;
+  }
+
+  async setRecording(on: boolean, now = Date.now()): Promise<void> {
+    const choice = ++this.recordingChoice;
+    await this.loadRecording();
+    // A later choice made while this one waited for the read has already been applied.
+    if (choice !== this.recordingChoice) return;
+    const before: SavedRecording = { on: this.recordingState.on, since: this.recordingSince };
+    if (this.recordingState.ready && before.on === on) return;
+    const next: SavedRecording = { on, since: on ? now : before.since };
+    this.applyRecording(next);
+    try {
+      await (await this.db()).setKv(RECORDING_KEY, JSON.stringify(next));
+    } catch (error) {
+      if (choice === this.recordingChoice) this.applyRecording(before);
+      throw error;
+    }
+  }
+
+  subscribeRecording(listener: () => void): () => void {
+    this.recordingListeners.add(listener);
+    return () => this.recordingListeners.delete(listener);
+  }
+
+  private applyRecording({ on, since }: SavedRecording): void {
+    this.recordingSince = since;
+    if (this.recordingState.ready && this.recordingState.on === on) return;
+    this.recordingState = { on, ready: true };
+    for (const listener of this.recordingListeners) listener();
+  }
+
   async recordFix(fix: LocationFix): Promise<CellIndex | null> {
     if (fix.accuracyM > EXPLORATION_ACCURACY_MAX_M) return null;
     const cell = this.grid.cellAt(latLonToWorld({ lat: fix.lat, lon: fix.lon }), H3_DISPLAY_RES);
+    await this.loadRecording();
     const known = await this.known();
     const db = await this.db();
+    // Read last, with nothing awaited before the write: a fix already on its way in when the
+    // switch goes off is not recorded either.
+    if (!this.recordingState.on || fix.ts < this.recordingSince) return null;
     if (known.has(cell)) {
       // Best-effort freshness; losing a touch never loses exploration.
       await db.touchCell(cell, fix.ts).catch(() => {});
@@ -185,8 +277,13 @@ class DbExplorationStore implements ExplorationStore {
   }
 
   async backfillFromTrail(storage: TrailStorage): Promise<CellIndex[]> {
+    await this.loadRecording();
+    if (!this.recordingState.on) return [];
     const db = await this.db();
-    const cursor = Number((await db.getKv(BACKFILL_CURSOR_KEY)) ?? 0);
+    const cursor = Math.max(
+      Number((await db.getKv(BACKFILL_CURSOR_KEY)) ?? 0),
+      this.recordingSince
+    );
     const points = await storage.selfRange(cursor);
     const added: CellIndex[] = [];
     let maxTs = cursor - 1;
@@ -258,6 +355,16 @@ class DbExplorationStore implements ExplorationStore {
   private notify(added: readonly CellIndex[]): void {
     for (const listener of this.listeners) listener(added);
   }
+}
+
+/** Nothing saved is the default; something saved that cannot be read is off, like a failed read. */
+function parseRecording(raw: string | null): SavedRecording {
+  if (raw === null) return RECORDING_DEFAULT;
+  const saved = JSON.parse(raw) as Partial<Record<keyof SavedRecording, unknown>> | null;
+  return {
+    on: saved?.on === true,
+    since: typeof saved?.since === 'number' && Number.isFinite(saved.since) ? saved.since : 0,
+  };
 }
 
 // ─── In-memory ExplorationDb (fallback + tests) ───────────────────────────────

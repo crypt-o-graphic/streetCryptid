@@ -39,6 +39,7 @@ import {
   MapView,
   rgbToHex,
   SettingsControl,
+  useFootprints,
   useMapLayers,
   useMapTheme,
   type DrawerDetent,
@@ -138,7 +139,10 @@ export default function MapScreenBody() {
   }
   const selectedEndpoint = selection.selectedId;
   const { layers, ready: layersReady, setLayer } = useMapLayers();
-  const explorationEnabled = layers.exploration;
+  // Off in Settings (or never on, from signing up) is off everywhere: no layer to switch, no
+  // percentage, nothing on the map. The layer toggle hides what is still being recorded.
+  const footprints = useFootprints();
+  const explorationEnabled = layers.exploration && footprints.on;
   // The layers panel is a popover over the map, so the screen owns whether it is open: it closes
   // on the next thing the user touches — the canvas, the drawer, Settings, locate — rather than
   // only on a second press of its own button. `useState`'s bail-out makes the already-closed case
@@ -469,8 +473,10 @@ export default function MapScreenBody() {
   // The SETTLED name and percentage: this label is a prop on the map, and a live one would
   // re-render the whole map at every neighbourhood or step a pan crosses.
   const mapAccessibilityLabel = placeName
-    ? `Map near ${placeName}. ${settledPct} percent of visible sectors explored. ${
-        explorationEnabled ? 'Exploration overlay on.' : 'Exploration overlay off.'
+    ? `Map near ${placeName}. ${
+        footprints.on ? `${settledPct} percent of the area on screen explored. ` : ''
+      }${
+        explorationEnabled ? 'Footprints shown.' : 'Footprints hidden.'
       } ${layers.highways ? 'Highways shown.' : 'Highways hidden.'} ${
         layers.transit ? 'Transit overlay on.' : 'Transit overlay off.'
       } ${layers.structures ? 'Buildings shown.' : 'Buildings hidden.'} ${
@@ -506,9 +512,11 @@ export default function MapScreenBody() {
     const timer = setTimeout(() => setAnchorWaitOver(true), MAP_ANCHOR_WAIT_MS);
     return () => clearTimeout(timer);
   }, []);
-  // It waits for the saved layers under the same limit, or it would draw its first region with the
-  // default ones and then all over again.
-  const mapReady = anchorWaitOver || (layersReady && (sessionFocus !== null || selfCenterSeen));
+  // It waits for the saved layers (and the Footprints switch) under the same limit, or it would draw
+  // its first region with the default ones and then all over again.
+  const mapReady =
+    anchorWaitOver ||
+    (layersReady && footprints.ready && (sessionFocus !== null || selfCenterSeen));
   // Off screen for 20 s, or under memory pressure off screen, the map unmounts and gives its
   // Skia surface, region bitmaps and tile cache back (`map-release.ts`): jetsam takes the biggest
   // background process first, and a killed one stops sharing. It remounts on the way back.
@@ -552,12 +560,13 @@ export default function MapScreenBody() {
   // measurable (`sectorsVisible`), ME has nothing to expand INTO, so it is pinned at `collapsed`
   // and, with one stop, shows no grip. The pin is drawn, never stored (see `onDetentChange`
   // below), so zooming back in returns whatever size the user left. Everywhere else the size is
-  // the user's — zoom never moves it.
+  // the user's — zoom never moves it. With Footprints off there is no percentage at any zoom, so
+  // it is the same line for the same reason.
   const drawerMax: DrawerDetent = detailPresence
     ? 'mid'
     : rosterOpen
       ? 'full'
-      : sectorsVisible
+      : sectorsVisible && footprints.on
         ? 'peek'
         : 'collapsed';
   // ...and how far down. ME and FRIENDS both collapse to their one-line summary; a friend's pane
@@ -585,6 +594,7 @@ export default function MapScreenBody() {
   const layersControl = (opens: 'up' | 'down') => (
     <MapLayersControl
       expanded={layersOpen}
+      footprints={footprints.on}
       layers={layers}
       onChange={setLayer}
       onExpandedChange={setLayersOpen}
@@ -636,7 +646,9 @@ export default function MapScreenBody() {
   // In the drawer the roster's title row floats over its list (see `MapDrawer`'s `header`).
   const drawerRoster = !detailPresence && rosterOpen;
   // The bodies, shared by the drawer (one at a time, behind the tabs) and the wide column (both).
-  const meBody = () => <MeIsland readouts={readouts} signal={selfSignal} theme={theme} />;
+  const meBody = () => (
+    <MeIsland footprints={footprints.on} readouts={readouts} signal={selfSignal} theme={theme} />
+  );
   const friendsBody = (bodyDetent: DrawerDetent, bodyMinimized: boolean) =>
     detailPresence ? (
       <FriendDetailIsland
@@ -899,10 +911,12 @@ const selectCoverage = (readout: LiveReadout) => readout.coverage;
  * pan, and this is the only component that re-renders for it.
  */
 function MeIsland({
+  footprints,
   readouts,
   signal,
   theme,
 }: {
+  footprints: boolean;
   readouts: LiveReadoutStore;
   signal: string;
   theme: CryptidTheme;
@@ -910,6 +924,7 @@ function MeIsland({
   return (
     <CoverageIsland
       coverage={useLiveReadout(readouts, selectCoverage)}
+      footprints={footprints}
       placeName={useLiveReadout(readouts, selectPlaceName)}
       sectorsVisible={useLiveReadout(readouts, selectSectorsVisible)}
       signal={signal}

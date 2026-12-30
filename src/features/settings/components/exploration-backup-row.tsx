@@ -47,7 +47,7 @@ function restoreStatus(outcome: ExplorationRestoreOutcome): string {
 }
 
 /**
- * Export/restore for your explored hexes — the app's only user-carried data.
+ * Export/restore for your footprints (the hexes you have explored) — the app's only user-carried data.
  *
  * The copy is explicit about what the file holds because the honest answer is
  * the selling point: hexes, and nothing else. No times, no track, no friends.
@@ -84,17 +84,17 @@ export function ExplorationBackupRow({
   return (
     <View style={[styles.container, { borderColor: theme.backgroundSelected }]}>
       <View style={styles.copy}>
-        <ThemedText type="smallBold">Explored hexes</ThemedText>
+        <ThemedText type="smallBold">Back up your footprints</ThemedText>
         <ThemedText type="small" themeColor="textSecondary">
-          Back up your explored hexes to a file. Export is unencrypted. Be careful with the file!
-          Restoring adds to existing exploration areas
+          Save the hexes you have explored to a file. It is not encrypted, so be careful where you
+          put it. Restoring adds to what is already on your map.
         </ThemedText>
       </View>
 
       <View style={styles.actions}>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Back up explored hexes"
+          accessibilityLabel="Back up footprints"
           accessibilityState={{ disabled: busy }}
           disabled={busy}
           onPress={() => void act(onExport, exportStatus, 'Backing up…')}
@@ -106,7 +106,7 @@ export function ExplorationBackupRow({
         </Pressable>
         <Pressable
           accessibilityRole="button"
-          accessibilityLabel="Restore explored hexes"
+          accessibilityLabel="Restore footprints"
           accessibilityState={{ disabled: busy }}
           disabled={busy}
           onPress={() => void act(onRestore, restoreStatus, 'Restoring…')}

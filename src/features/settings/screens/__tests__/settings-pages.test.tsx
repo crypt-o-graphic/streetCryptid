@@ -22,6 +22,10 @@ jest.mock('react-native-safe-area-context', () => ({
 jest.mock('@/features/map/hooks/use-exploration-backup', () => ({
   useExplorationBackup: () => ({ busy: false, exportBackup: jest.fn(), restoreBackup: jest.fn() }),
 }));
+const mockFootprints = { on: true, ready: true, setOn: jest.fn() };
+jest.mock('@/features/map/hooks/use-footprints', () => ({
+  useFootprints: () => mockFootprints,
+}));
 jest.mock('../../components/map-color-scheme-row', () => ({ MapColorSchemeRow: () => null }));
 jest.mock('../../components/distance-units-row', () => ({ DistanceUnitsRow: () => null }));
 jest.mock('../../components/debug-location-controls', () => ({
@@ -74,15 +78,18 @@ describe('settings pages', () => {
     ).toEqual(['LIGHT & DARK', 'COLOR THEME', 'DISTANCE UNITS']);
   });
 
-  it('groups backups separately from app provenance', () => {
+  it('groups footprints, their switch and their backup, apart from app provenance', () => {
     act(() => {
       renderer = create(<AppDataScreen />);
     });
     expect(renderer.root.findByType(SettingsPage).props.subtitle).toBeUndefined();
     expect(
       renderer.root.findAllByType(SettingsSection).map((section) => section.props.label)
-    ).toEqual(['BACKUPS', 'APP']);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Export is unencrypted');
+    ).toEqual(['FOOTPRINTS', 'APP']);
+    expect(JSON.stringify(renderer.toJSON())).toContain('It is not encrypted');
+    const toggle = renderer.root.findAllByProps({ accessibilityLabel: 'Footprints' })[0];
+    act(() => toggle.props.onValueChange(false));
+    expect(mockFootprints.setOn).toHaveBeenCalledWith(false);
   });
 
   it('shows enabled transports before detailed status', () => {

@@ -7,12 +7,13 @@ import { useLocationSharing } from '@/features/social/hooks/use-location-sharing
 import { AppProvenanceDetails } from '../components/app-provenance';
 import { AuthorIdRow } from '../components/author-id-row';
 import { ExplorationBackupRow } from '../components/exploration-backup-row';
+import { FootprintsRow } from '../components/footprints-row';
 import { SettingsPage, SettingsSection } from '../components/settings-page';
 import { TelemetrySharingRow } from '../components/telemetry-sharing-row';
 
 /**
- * What this install is holding and what it is running: the exploration history you
- * can carry to another phone, the author ID your friends' trails are keyed to, and
+ * What this install is holding and what it is running: whether it keeps your footprints,
+ * the copy of them you can carry to another phone, the author ID your friends' trails are keyed to, and
  * the exact build — which is the first thing anyone asks for when a device stops
  * publishing.
  */
@@ -25,7 +26,8 @@ export default function AppDataScreen() {
 
   return (
     <SettingsPage title="App & Data">
-      <SettingsSection label="BACKUPS">
+      <SettingsSection label="FOOTPRINTS">
+        <FootprintsRow accent={chrome.green} />
         <ExplorationBackupRow
           accent={chrome.green}
           warningColor={chrome.amber}

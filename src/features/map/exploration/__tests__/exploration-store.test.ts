@@ -229,3 +229,105 @@ describe('exportCells / importCells', () => {
     expect(seen).toHaveLength(0);
   });
 });
+
+// The switch people see as Footprints: off has to mean nothing is written, from any source, and
+// that nothing from the time it was off turns up later.
+describe('the recording switch', () => {
+  const HERE = [47.62, -122.32] as const;
+  const THERE = [47.64, -122.35] as const;
+
+  it('is on until someone turns it off, and the choice survives a relaunch', async () => {
+    const db = new InMemoryExplorationDb();
+    const { store } = makeStore(db);
+    expect(store.recording()).toEqual({ on: true, ready: false });
+    await store.loadRecording();
+    expect(store.recording()).toEqual({ on: true, ready: true });
+
+    await store.setRecording(false, 5000);
+    const relaunched = makeStore(db).store;
+    await relaunched.loadRecording();
+    expect(relaunched.recording()).toEqual({ on: false, ready: true });
+  });
+
+  it('records nothing from any source while off, and keeps what was there', async () => {
+    const { db, store } = makeStore();
+    await store.recordFix(fixAt(...HERE, 1000));
+    await store.setRecording(false, 2000);
+
+    expect(await store.recordFix(fixAt(...THERE, 3000))).toBeNull();
+    expect(await store.recordFixes([fixAt(...THERE, 3000)])).toEqual([]);
+    const trail = new InMemoryTrailStorage();
+    await seedTrail(trail, [fixAt(...THERE, 3000)]);
+    expect(await store.backfillFromTrail(trail)).toEqual([]);
+
+    expect(db.cells.size).toBe(1);
+    expect([...db.cells.values()][0].lastTs).toBe(1000);
+    expect((await store.load()).size).toBe(1);
+  });
+
+  it('is off before the first read lands, for a phone that turned it off', async () => {
+    const db = new InMemoryExplorationDb();
+    await makeStore(db).store.setRecording(false, 1000);
+    // No loadRecording first: a background wake records before any screen asks.
+    expect(await makeStore(db).store.recordFix(fixAt(...HERE, 2000))).toBeNull();
+    expect(db.cells.size).toBe(0);
+  });
+
+  it('starts again from now: what happened while it was off never comes back', async () => {
+    const { db, store } = makeStore();
+    const trail = new InMemoryTrailStorage();
+    await store.setRecording(false, 1000);
+    await seedTrail(trail, [fixAt(...HERE, 2000)]);
+    await store.setRecording(true, 3000);
+
+    expect(await store.backfillFromTrail(trail)).toEqual([]);
+    // The native drain can hand over a position from before the switch, too.
+    expect(await store.recordFixes([fixAt(...HERE, 2500)])).toEqual([]);
+    expect(db.cells.size).toBe(0);
+    expect(await store.recordFixes([fixAt(...THERE, 3500)])).toHaveLength(1);
+  });
+
+  it('still restores a backup while off', async () => {
+    const { store } = makeStore();
+    await store.setRecording(false, 1000);
+    const cell = grid.cellAt(latLonToWorld({ lat: HERE[0], lon: HERE[1] }), H3_DISPLAY_RES);
+    expect((await store.importCells([cell])).added).toEqual([cell]);
+  });
+
+  it('does not record when the saved choice cannot be read', async () => {
+    const db = new InMemoryExplorationDb();
+    jest.spyOn(db, 'getKv').mockRejectedValue(new Error('disk'));
+    const { store } = makeStore(db);
+    expect(await store.recordFix(fixAt(...HERE))).toBeNull();
+    expect(store.recording()).toEqual({ on: false, ready: true });
+  });
+
+  it('goes back to what it was, and says so, when the choice cannot be saved', async () => {
+    const db = new InMemoryExplorationDb();
+    const { store } = makeStore(db);
+    await store.loadRecording();
+    const seen: boolean[] = [];
+    store.subscribeRecording(() => seen.push(store.recording().on));
+    jest.spyOn(db, 'setKv').mockRejectedValueOnce(new Error('full'));
+
+    await expect(store.setRecording(false)).rejects.toThrow('full');
+    expect(seen).toEqual([false, true]);
+    expect(await store.recordFix(fixAt(...HERE))).not.toBeNull();
+  });
+
+  it('tells its listeners once per change, with a stable snapshot between', async () => {
+    const { store } = makeStore();
+    await store.loadRecording();
+    const listener = jest.fn();
+    const stop = store.subscribeRecording(listener);
+    const before = store.recording();
+    await store.setRecording(true);
+    expect(store.recording()).toBe(before);
+    expect(listener).not.toHaveBeenCalled();
+    await store.setRecording(false);
+    expect(listener).toHaveBeenCalledTimes(1);
+    stop();
+    await store.setRecording(true);
+    expect(listener).toHaveBeenCalledTimes(1);
+  });
+});
