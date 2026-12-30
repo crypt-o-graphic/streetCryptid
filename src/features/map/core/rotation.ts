@@ -14,12 +14,17 @@ import type { ViewTransform } from './camera';
  * Every function that runs per frame is a worklet, and pure.
  */
 
-/** Two fingers must turn this far before the map does, so a pinch stays a pinch. */
-export const ROTATE_ENGAGE_RAD = (8 * Math.PI) / 180;
-/** ...and this far once the same two fingers are plainly zooming. */
-export const ROTATE_ENGAGE_ZOOMING_RAD = (22 * Math.PI) / 180;
-/** Zoom levels a gesture may travel before it counts as plainly zooming. */
-const ZOOMING_LEVELS = 0.3;
+/** Two fingers must turn this far before the map does, so a pan or a pinch stays one. */
+export const ROTATE_ENGAGE_RAD = (12 * Math.PI) / 180;
+/**
+ * ...and this many times as far around as they have gone apart or together. For fingers a span `r`
+ * apart, a turn of θ moves them r·θ around and a zoom by `s` moves them r·|ln s| along, so radians
+ * and |ln s| compare directly. A thumb and finger never pinch in a straight line through each
+ * other: the line between them swings 15 to 30° over an ordinary pinch.
+ */
+const TURN_PER_ZOOM = 1.5;
+/** ...but never further than this, so a gesture that zoomed first can still turn. */
+export const ROTATE_ENGAGE_MAX_RAD = (40 * Math.PI) / 180;
 /** Let go within this of north and the map settles on north. */
 export const NORTH_SNAP_RAD = (7 * Math.PI) / 180;
 /** Rotation since the last prefetch check that is worth another one. */
@@ -41,11 +46,21 @@ export function uprightAngle(angle: number): number {
   return angle - Math.PI * Math.round(angle / Math.PI);
 }
 
-/** Whether a two-finger turn of `turned` radians, over a `scale` zoom so far, is a rotation. */
-export function rotationEngages(turned: number, scale: number): boolean {
+/**
+ * How far a pinch has zoomed at its furthest, as |ln scale|, given `scale` now. The furthest and not
+ * the latest, or pinching out and back in would forget it had zoomed. `scale` is the fingers' own,
+ * not the map's: at the zoom limits the map stands still and the fingers do not.
+ */
+export function furthestZoom(soFar: number, scale: number): number {
   'worklet';
-  const zooming = Math.abs(Math.log2(scale)) > ZOOMING_LEVELS;
-  return Math.abs(turned) >= (zooming ? ROTATE_ENGAGE_ZOOMING_RAD : ROTATE_ENGAGE_RAD);
+  return Math.max(soFar, Math.abs(Math.log(scale)));
+}
+
+/** Whether a two-finger turn of `turned` radians is a rotation, `zoomed` ({@link furthestZoom}) in. */
+export function rotationEngages(turned: number, zoomed: number): boolean {
+  'worklet';
+  const needed = Math.max(ROTATE_ENGAGE_RAD, TURN_PER_ZOOM * zoomed);
+  return Math.abs(turned) >= Math.min(needed, ROTATE_ENGAGE_MAX_RAD);
 }
 
 /** A screen-space displacement (or velocity) in north-up view space. */

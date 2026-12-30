@@ -55,6 +55,7 @@ import {
 import {
   NORTH_EPSILON_RAD,
   NORTH_SNAP_RAD,
+  furthestZoom,
   normalizeRotation,
   ROTATE_STRIDE_RAD,
   rotateAbout,
@@ -459,7 +460,8 @@ export function MapView({
   const { animateNorth, stopNorth } = useNorthAnimation(k, tx, ty, rotation);
   /** This two-finger gesture has turned far enough to be a rotation. */
   const rotating = useSharedValue(false);
-  const scaleAtTouch = useSharedValue(1);
+  /** How far these fingers have pinched at the furthest (`furthestZoom`). */
+  const pinchedBy = useSharedValue(0);
   const {
     animate: animateCamera,
     stop: stopCameraAnimation,
@@ -1103,6 +1105,9 @@ export function MapView({
     const beginTouch = () => {
       'worklet';
       stopFling();
+      // Here and not when the rotation begins: iOS begins that only once it recognises a turn,
+      // which is part-way through the pinch it has to be judged against.
+      pinchedBy.value = 0;
       runOnJS(onInteraction)();
     };
 
@@ -1161,6 +1166,7 @@ export function MapView({
     const pinch = Gesture.Pinch()
       .onBegin(beginTouch)
       .onChange((e) => {
+        pinchedBy.value = furthestZoom(pinchedBy.value, e.scale);
         const focal = northUp(e.focalX, e.focalY);
         const t = applyPinch(
           { k: k.value, tx: tx.value, ty: ty.value },
@@ -1178,12 +1184,11 @@ export function MapView({
     const rotate = Gesture.Rotation()
       .onBegin(() => {
         rotating.value = false;
-        scaleAtTouch.value = k.value;
       })
       .onChange((e) => {
         if (!rotating.value) {
           // The turn it took to get here is dropped, not caught up on: the map starts from still.
-          if (!rotationEngages(e.rotation, k.value / scaleAtTouch.value)) return;
+          if (!rotationEngages(e.rotation, pinchedBy.value)) return;
           rotating.value = true;
           stopNorth();
           return;
