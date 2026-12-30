@@ -469,17 +469,29 @@ export class BundleFetchByteSource implements TileByteSource {
     if (pending) return pending;
     addMapPerfMetric('coarseRequests', 1, metrics);
 
-    const request = this.opts.coarseUpstream
-      .getTileBytes(tile)
-      .then(async (bytes) => {
+    // The tile is the answer the moment it has arrived; the store gets it beside that, not
+    // in front of it. A write waits its turn behind every other write to the store, and a
+    // z8 tile used to sit there while a dense city's bundle was being put away.
+    const request = this.opts.coarseUpstream.getTileBytes(tile).then(
+      (bytes) => {
         const storeStarted = metrics ? perfNow() : 0;
-        await this.opts.store.putMany(this.opts.sourceId, [{ tile, bytes }], this.now());
-        if (metrics) addMapPerfMetric('storeWriteMs', perfNow() - storeStarted, metrics);
+        void this.opts.store
+          .putMany(this.opts.sourceId, [{ tile, bytes }], this.now())
+          .then(() => {
+            if (metrics) addMapPerfMetric('storeWriteMs', perfNow() - storeStarted, metrics);
+          })
+          .catch(() => {})
+          // Until it is stored, a second asker shares this answer rather than fetching again.
+          .finally(() => {
+            if (this.inFlight.get(key) === request) this.inFlight.delete(key);
+          });
         return new Map([[tileKey, partsOf(bytes)]]);
-      })
-      .finally(() => {
-        this.inFlight.delete(key);
-      });
+      },
+      (error: unknown) => {
+        if (this.inFlight.get(key) === request) this.inFlight.delete(key);
+        throw error;
+      }
+    );
 
     this.inFlight.set(key, request);
     return request;

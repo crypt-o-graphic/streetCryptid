@@ -143,6 +143,44 @@ class SplitBundleSource implements TileBundleSource {
 const T14: TileCoord = { z: 14, x: 2625, y: 5723 };
 
 describe('BundleFetchByteSource — privacy contract', () => {
+  it('answers a coarse tile without waiting for the store to take it', async () => {
+    const { store, source } = makeSource();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const put = store.putMany.bind(store);
+    // The store is busy: a dense bundle is being put away in front of this write.
+    jest.spyOn(store, 'putMany').mockImplementation(async (...args) => {
+      await held;
+      return put(...args);
+    });
+    const tile = { z: 8, x: 40, y: 98 };
+
+    await expect(source.getTileBytes(tile)).resolves.toEqual([tagBytes(tile)]);
+    expect(await store.get('planet-z10-v1', tile)).toBeNull();
+
+    release();
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    expect((await store.get('planet-z10-v1', tile))?.bytes).toEqual(tagBytes(tile));
+  });
+
+  it('shares one answer between askers while a coarse tile is being stored', async () => {
+    const { coarse, store, source } = makeSource();
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const put = store.putMany.bind(store);
+    jest.spyOn(store, 'putMany').mockImplementation(async (...args) => {
+      await held;
+      return put(...args);
+    });
+    const tile = { z: 8, x: 40, y: 98 };
+
+    await source.getTileBytes(tile);
+    // Not in the store yet, and not fetched a second time either.
+    await expect(source.getTileBytes(tile)).resolves.toEqual([tagBytes(tile)]);
+    expect(coarse.requested).toHaveLength(1);
+    release();
+  });
+
   it('shares one detail stream with its complete, durably stored coarse preview', async () => {
     let publish!: NonNullable<Parameters<TileBundleSource['getBundle']>[1]>;
     let finish!: (entries: readonly TileBundleEntry[]) => void;

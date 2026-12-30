@@ -121,6 +121,92 @@ describe('createTileByteStore — eviction', () => {
   });
 });
 
+describe('createTileByteStore — eviction in one pass', () => {
+  it('asks the database to trim once for a put, however far over it lands', async () => {
+    const db = new InMemoryTileDb();
+    const trim = jest.spyOn(db, 'trimTo');
+    const total = jest.spyOn(db, 'totalBytes');
+    const store = createTileByteStore({ openDb: async () => db, maxBytes: 100, now: () => 0 });
+    // A full store of small old rows, then one bundle three hundred rows over.
+    await store.putMany(
+      'planet-v1',
+      Array.from({ length: 100 }, (_, x) => ({ tile: { z: 14, x, y: 0 }, bytes: bytesOf(1) })),
+      1
+    );
+    trim.mockClear();
+    total.mockClear();
+
+    await store.putMany(
+      'planet-v1',
+      Array.from({ length: 30 }, (_, x) => ({ tile: { z: 14, x, y: 1 }, bytes: bytesOf(3) })),
+      2
+    );
+
+    expect(trim).toHaveBeenCalledTimes(1);
+    // It used to add the table up again for every row it deleted.
+    expect(total).toHaveBeenCalledTimes(1);
+    expect(await db.totalBytes()).toBeLessThanOrEqual(100);
+    // The bundle that just landed is the newest thing there: all of it stays.
+    for (let x = 0; x < 30; x++) {
+      expect(await store.get('planet-v1', { z: 14, x, y: 1 })).not.toBeNull();
+    }
+  });
+
+  it('deletes no more than the excess asks for', async () => {
+    const db = new InMemoryTileDb();
+    await db.upsertMany('s', [{ tile: T1, bytes: bytesOf(10) }], 1);
+    await db.upsertMany('s', [{ tile: T2, bytes: bytesOf(10) }], 2);
+    await db.upsertMany('s', [{ tile: T3, bytes: bytesOf(10) }], 3);
+
+    expect(await db.trimTo(30)).toBe(0);
+    expect(await db.trimTo(29)).toBe(1);
+    expect(await db.get('s', T1)).toBeNull();
+    expect(await db.get('s', T2)).not.toBeNull();
+  });
+
+  it('SqliteTileDb trims with one statement, and none when under the cap', async () => {
+    const run: unknown[][] = [];
+    let total = 500;
+    const db = {
+      getFirstAsync: async () => ({ total }),
+      runAsync: async (...args: unknown[]) => {
+        run.push(args);
+        return { changes: 7 };
+      },
+    } as unknown as SqliteDb;
+    const tiles = new SqliteTileDb(db);
+
+    expect(await tiles.trimTo(400)).toBe(7);
+    expect(run).toHaveLength(1);
+    expect(String(run[0][0])).toMatch(/^DELETE FROM tiles/);
+    // The bytes to free, not a row count.
+    expect(run[0][1]).toBe(100);
+
+    total = 300;
+    expect(await tiles.trimTo(400)).toBe(0);
+    expect(run).toHaveLength(1);
+  });
+
+  it('keeps the rows a failed database write left in memory bounded', async () => {
+    const broken = new InMemoryTileDb();
+    jest.spyOn(broken, 'upsertMany').mockRejectedValue(new Error('SQLITE_BUSY'));
+    const store = createTileByteStore({ openDb: async () => broken });
+    const mib = 1024 * 1024;
+
+    // Forty megabytes the database refused: more than the stand-in rows may hold.
+    for (let x = 0; x < 40; x++) {
+      await store.putMany('planet-v1', [{ tile: { z: 14, x, y: 0 }, bytes: bytesOf(mib) }], x);
+    }
+
+    let held = 0;
+    for (let x = 0; x < 40; x++) {
+      if (await store.get('planet-v1', { z: 14, x, y: 0 })) held++;
+    }
+    expect(held).toBeLessThanOrEqual(16);
+    expect(await store.get('planet-v1', { z: 14, x: 39, y: 0 })).not.toBeNull();
+  });
+});
+
 describe('createTileByteStore — degradation', () => {
   it('openDb resolving null falls back to a working in-memory store', async () => {
     const store = createTileByteStore({ openDb: async () => null });
@@ -241,7 +327,7 @@ describe('createTileByteStore — degradation', () => {
       touch: () => Promise.reject(new Error('io')),
       upsertMany: () => Promise.reject(new Error('io')),
       totalBytes: () => Promise.reject(new Error('io')),
-      evictOldest: () => Promise.reject(new Error('io')),
+      trimTo: () => Promise.reject(new Error('io')),
       deleteSource: () => Promise.reject(new Error('io')),
     };
     const store = createTileByteStore({ openDb: async () => broken });

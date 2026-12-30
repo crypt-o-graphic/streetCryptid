@@ -125,6 +125,14 @@ const SEATTLE_HOME = latLonToWorld({ lat: 47.6205, lon: -122.3169 }); // Capitol
  * requests become one fixed z10 bundle request, and repeat visits are served
  * from SQLite.
  */
+let tileStore: TileByteStore | undefined;
+
+/** The app's one tile store, opened on first use and kept for the life of the process. */
+function sharedTileStore(): TileByteStore {
+  tileStore ??= createTileByteStore();
+  return tileStore;
+}
+
 export function createMapDataset(): MapDataset {
   const tileUrl = process.env.EXPO_PUBLIC_TILE_URL;
 
@@ -140,11 +148,15 @@ export function createMapDataset(): MapDataset {
     };
   }
 
-  const source = createPlanetGeometrySource(tileUrl);
+  // One store for both tilesets. They share a database, and each store keeps its own
+  // write queue and connection: with two, a terrain write and a vector write met as
+  // SQLITE_BUSY, and the loser's rows went to memory instead of to disk.
+  const store = sharedTileStore();
+  const source = createPlanetGeometrySource(tileUrl, store);
 
   return {
     source,
-    elevation: createTerrainElevationSource(tileUrl),
+    elevation: createTerrainElevationSource(tileUrl, store),
     dataZooms: PLANET_DATA_ZOOMS,
     bounds: WORLD_RECT,
     minZoom: PLANET_CAMERA_MIN_ZOOM,

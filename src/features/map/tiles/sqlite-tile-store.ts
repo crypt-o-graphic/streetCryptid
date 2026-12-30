@@ -16,8 +16,21 @@ import type { TileCoord } from './tile-math';
 
 const DB_NAME = 'streetcryptid.tiles.db';
 
-/** Bounded storage for unpacked privacy bundles plus lightweight coarse planet tiles. */
-export const TILE_STORE_MAX_BYTES = 128 * 1024 * 1024;
+/**
+ * Bounded storage for unpacked privacy bundles plus lightweight coarse planet tiles.
+ *
+ * One z10 family of a dense city is about 30 MB (Tokyo, Manhattan). At 128 MiB the store
+ * held four of them, so an evening of looking at cities evicted the ground the user lives
+ * on, and every landing bundle had to make room for itself.
+ */
+export const TILE_STORE_MAX_BYTES = 512 * 1024 * 1024;
+
+/**
+ * What the in-memory rows may hold when they stand in for a database that failed a write.
+ * They are a way to keep serving, not a second store: unbounded, one refused 30 MB bundle
+ * stayed in the JS heap for the life of the process.
+ */
+const FALLBACK_MAX_BYTES = 16 * 1024 * 1024;
 
 /** Reads only bump last_used when it's this stale, to keep read paths write-light. */
 const TOUCH_INTERVAL_MS = 24 * 60 * 60 * 1000;
@@ -38,8 +51,11 @@ export interface TileDb {
     fetchedAt: number
   ): Promise<void>;
   totalBytes(): Promise<number>;
-  /** Delete up to `n` least-recently-used rows; resolves to how many were deleted. */
-  evictOldest(n: number): Promise<number>;
+  /**
+   * Delete least-recently-used rows until the rows left hold at most `maxBytes`; resolves
+   * to how many were deleted. One pass, however far over the store is.
+   */
+  trimTo(maxBytes: number): Promise<number>;
   /** Delete every row in a namespace (a retired tileset representation). */
   deleteSource(source: string): Promise<void>;
 }
@@ -85,6 +101,8 @@ class DbTileByteStore implements TileByteStore {
       // in-memory rows its failed writes landed in.
       row = await this.fallback.get(sourceId, tile);
     }
+    // A write the database refused is in memory, and only there.
+    if (!row && db !== this.fallback) row = await this.fallback.get(sourceId, tile);
     if (!row) return null;
     const now = this.now();
     if (now - row.lastUsed > TOUCH_INTERVAL_MS) {
@@ -127,15 +145,17 @@ class DbTileByteStore implements TileByteStore {
     const db = (await this.db()) ?? this.fallback;
     try {
       await db.upsertMany(sourceId, entries, fetchedAt);
-      // Evict singly: a put only ever overshoots by one bundle's worth, and
-      // row-at-a-time keeps the cap exact instead of dumping a whole batch.
-      // Zero-size rows (persisted empties) don't shrink the total, so the
-      // loop guard is "did anything delete", not "did the total drop".
-      while ((await db.totalBytes()) > this.maxBytes) {
-        if ((await db.evictOldest(1)) === 0) break;
-      }
+      // In one pass. This used to delete a row, add the table up again and repeat, and a
+      // put overshoots by a whole bundle: a dense city's 30 MB landing in a full store was
+      // a thousand deletes, each behind a scan of every row. That took 27 s on a laptop
+      // and far longer on a phone, and every tile read and write waited behind it: on
+      // 2026-12-30 a Pixel sat 75 s on a z8 region whose tiles the server sent in 0.3 s.
+      await db.trimTo(this.maxBytes);
     } catch {
       await this.fallback.upsertMany(sourceId, entries, fetchedAt);
+      if (db !== this.fallback) {
+        await this.fallback.trimTo(Math.min(this.maxBytes, FALLBACK_MAX_BYTES));
+      }
     }
   }
 }
@@ -175,12 +195,20 @@ export class InMemoryTileDb implements TileDb {
     return total;
   }
 
-  async evictOldest(n: number): Promise<number> {
-    const oldest = [...this.rows.entries()]
-      .sort((a, b) => a[1].lastUsed - b[1].lastUsed)
-      .slice(0, n);
-    for (const [key] of oldest) this.rows.delete(key);
-    return oldest.length;
+  async trimTo(maxBytes: number): Promise<number> {
+    let excess = (await this.totalBytes()) - maxBytes;
+    if (excess <= 0) return 0;
+    const oldest = [...this.rows.entries()].sort((a, b) => a[1].lastUsed - b[1].lastUsed);
+    let deleted = 0;
+    for (const [key, row] of oldest) {
+      // Empty rows among the oldest go too: they free nothing, and nothing newer is kept
+      // at their expense.
+      if (excess <= 0) break;
+      this.rows.delete(key);
+      excess -= row.bytes?.byteLength ?? 0;
+      deleted += 1;
+    }
+    return deleted;
   }
 
   async deleteSource(source: string): Promise<void> {
@@ -217,6 +245,8 @@ async function openSqliteTileDb(): Promise<TileDb | null> {
   }
   try {
     const db = await mod.openDatabaseAsync(DB_NAME);
+    // The index holds age and size together, so the total and the rows to evict are read
+    // off it. From the table, each is a walk past every tile's bytes.
     await db.execAsync(
       `CREATE TABLE IF NOT EXISTS tiles (
          source TEXT NOT NULL,
@@ -229,7 +259,8 @@ async function openSqliteTileDb(): Promise<TileDb | null> {
          last_used INTEGER NOT NULL,
          PRIMARY KEY (source, z, x, y)
        );
-       CREATE INDEX IF NOT EXISTS tiles_lru ON tiles (last_used);`
+       CREATE INDEX IF NOT EXISTS tiles_lru_size ON tiles (last_used, size);
+       DROP INDEX IF EXISTS tiles_lru;`
     );
     return new SqliteTileDb(db);
   } catch {
@@ -319,12 +350,21 @@ export class SqliteTileDb implements TileDb {
     return Number(row?.total ?? 0);
   }
 
-  async evictOldest(n: number): Promise<number> {
+  async trimTo(maxBytes: number): Promise<number> {
+    const excess = (await this.totalBytes()) - maxBytes;
+    if (excess <= 0) return 0;
+    // The oldest rows whose sizes add up to the excess: every row with less than the
+    // excess in front of it, oldest first.
     const res = await this.db.runAsync(
       `DELETE FROM tiles WHERE rowid IN (
-         SELECT rowid FROM tiles ORDER BY last_used ASC LIMIT ?
+         SELECT rowid FROM (
+           SELECT rowid, COALESCE(SUM(size) OVER (
+             ORDER BY last_used, rowid ROWS BETWEEN UNBOUNDED PRECEDING AND 1 PRECEDING
+           ), 0) AS ahead
+           FROM tiles
+         ) WHERE ahead < ?
        )`,
-      n
+      excess
     );
     return res.changes;
   }
