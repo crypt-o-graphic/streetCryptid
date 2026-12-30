@@ -122,3 +122,11 @@ entry says which of them survive on top of 0.5.1-beta.8.
   * src/platform/apple/central.rs — `PendingConnect` now holds the peripheral
     returned by upstream's `known_peripheral`.
   * src/platform/android/l2cap_state.rs, build.rs, Cargo.toml — unchanged.
+
+2026-12-29 — Short service UUIDs on Apple:
+
+  * src/platform/apple/helpers.rs — a UUID built on the Bluetooth Base UUID is
+    handed to CoreBluetooth in its 16- or 32-bit form, which is all it then
+    costs in an advertisement (CoreBluetooth keeps the 16 bytes of the long
+    form), and one received in that form is read back in full. It used to fail
+    to parse and was dropped from the advertised services.

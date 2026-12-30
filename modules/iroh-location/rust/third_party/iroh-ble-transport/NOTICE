@@ -234,3 +234,15 @@ No other upstream source files were modified (src/transport/mod.rs gained the `s
   * src/transport/routing.rs — a test that a handshake-verified device takes the
     scan hint from a link still coming up.
   * src/transport/pipe.rs — removed an initial value of `end` nothing read.
+
+2026-12-29 — The app can advertise a few bytes beside the key UUID:
+
+  * src/transport/transport.rs — `BleTransport::advertise_beside_key` and the
+    builder option of the same name: service UUIDs advertised after the key
+    UUID, replaced while running. The app says there whether its pairing window
+    is open. The transport keeps a handle to its radio interface for this.
+  * src/transport/interface.rs, src/transport/driver.rs —
+    `BleInterface::advertise_beside_key` (a no-op by default). The driver's
+    advertising config is now behind a lock held across each restart, survives
+    an adapter power cycle, and goes back on the air with the key UUID alone
+    when the stack refuses the rest.

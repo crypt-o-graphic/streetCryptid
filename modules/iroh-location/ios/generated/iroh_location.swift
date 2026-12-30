@@ -1428,8 +1428,9 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
     
     /**
      * Perform one foreground Bump rendezvous attempt using the same scanner/advertiser as the
-     * iroh BLE transport. The scan is refreshed, fresh peers are ranked by RSSI, ambiguous crowds
-     * fail closed, and the strongest peer's full identity is read + checked against its advertised
+     * iroh BLE transport. The scan is refreshed, phones that are not pairing are left out (`bump`),
+     * the rest are ranked by RSSI, ambiguous crowds fail closed, and the strongest peer's full
+     * identity is read + checked against its advertised
      * prefix. No friendship is granted here; the returned endpoint still enters the authenticated
      * nearby pairing + mandatory SAS flow.
      */
@@ -3310,8 +3311,9 @@ open func repeaterRosters()async throws  -> [RepeaterRoster]  {
     
     /**
      * Perform one foreground Bump rendezvous attempt using the same scanner/advertiser as the
-     * iroh BLE transport. The scan is refreshed, fresh peers are ranked by RSSI, ambiguous crowds
-     * fail closed, and the strongest peer's full identity is read + checked against its advertised
+     * iroh BLE transport. The scan is refreshed, phones that are not pairing are left out (`bump`),
+     * the rest are ranked by RSSI, ambiguous crowds fail closed, and the strongest peer's full
+     * identity is read + checked against its advertised
      * prefix. No friendship is granted here; the returned endpoint still enters the authenticated
      * nearby pairing + mandatory SAS flow.
      */
@@ -14492,7 +14494,7 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_method_locationnode_repeater_rosters() != 50455) {
         return InitializationResult.apiChecksumMismatch
     }
-    if (uniffi_iroh_location_checksum_method_locationnode_resolve_bump_peer() != 55036) {
+    if (uniffi_iroh_location_checksum_method_locationnode_resolve_bump_peer() != 14079) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_respond_pair() != 4487) {

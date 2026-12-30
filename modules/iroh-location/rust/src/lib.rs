@@ -20,6 +20,11 @@
 mod alloc_stats;
 /// The phone's half of the stash's `POST /v1/batch` (module docs).
 mod ble;
+#[cfg_attr(
+    not(any(target_os = "android", target_vendor = "apple")),
+    allow(dead_code)
+)]
+mod bump;
 /// How each repeater (and the stash) has been doing for this phone, for its card (module docs).
 mod carrier_stats;
 /// QUIC bytes per (ALPN, remote) for `net.conns`, from an endpoint hook (see the module docs).
@@ -3269,8 +3274,7 @@ impl LocationNode {
         #[cfg(any(target_os = "android", target_vendor = "apple"))]
         let ble = if ble_enabled {
             let pair = Arc::clone(&self.pair);
-            let (b, handle) =
-                ble::attach(builder, endpoint_id, move || pair.holds_ble_for_pairing()).await;
+            let (b, handle) = ble::attach(builder, endpoint_id, pair).await;
             builder = b;
             handle
         } else {
@@ -4942,8 +4946,9 @@ impl LocationNode {
     }
 
     /// Perform one foreground Bump rendezvous attempt using the same scanner/advertiser as the
-    /// iroh BLE transport. The scan is refreshed, fresh peers are ranked by RSSI, ambiguous crowds
-    /// fail closed, and the strongest peer's full identity is read + checked against its advertised
+    /// iroh BLE transport. The scan is refreshed, phones that are not pairing are left out (`bump`),
+    /// the rest are ranked by RSSI, ambiguous crowds fail closed, and the strongest peer's full
+    /// identity is read + checked against its advertised
     /// prefix. No friendship is granted here; the returned endpoint still enters the authenticated
     /// nearby pairing + mandatory SAS flow.
     pub async fn resolve_bump_peer(&self, timeout_ms: u64) -> BumpResolution {
@@ -4980,19 +4985,22 @@ impl LocationNode {
             pairing_holds_ble = self.pair.holds_ble_for_pairing(),
             ms = tracing::field::Empty,
             // Filled by `BleHandle::resolve_bump_peer`: what the scan heard at all (`heard`), how
-            // many of those advertised an iroh key, their RSSIs strongest first, and whether the
-            // winner was named from what the transport already knew or by a GATT probe (each
-            // probe is its own `ble.probe` span).
+            // many phones advertised an iroh key, their RSSIs strongest first with what each one's
+            // Bump window was (`candidate_state`, in the same order), and whether the winner was
+            // named from what the transport already knew or by a GATT probe (each probe is its own
+            // `ble.probe` span).
             scan_ms = tracing::field::Empty,
             scan_started = tracing::field::Empty,
             heard = tracing::field::Empty,
             iroh_devices = tracing::field::Empty,
             candidate_rssi = tracing::field::Empty,
+            candidate_state = tracing::field::Empty,
             resolved_via = tracing::field::Empty,
             probes = tracing::field::Empty,
         );
+        let friends = self.known_friends().await;
         let started = std::time::Instant::now();
-        let resolution = resolve_bump_with(&handle, timeout)
+        let resolution = resolve_bump_with(&handle, &friends, timeout)
             .instrument(span.clone())
             .await;
         let linked = handle
@@ -7163,8 +7171,12 @@ impl LocationNode {
 }
 
 /// One Bump search, as the app's [`BumpResolution`] (see [`LocationNode::resolve_bump_peer`]).
-async fn resolve_bump_with(handle: &BleHandle, timeout: std::time::Duration) -> BumpResolution {
-    match handle.resolve_bump_peer(timeout).await {
+async fn resolve_bump_with(
+    handle: &BleHandle,
+    friends: &BTreeSet<[u8; 32]>,
+    timeout: std::time::Duration,
+) -> BumpResolution {
+    match handle.resolve_bump_peer(friends, timeout).await {
         Ok(peer) => BumpResolution {
             status: "resolved".into(),
             endpoint_id: Some(peer.endpoint_id),
@@ -7187,7 +7199,7 @@ async fn resolve_bump_with(handle: &BleHandle, timeout: std::time::Duration) -> 
             device_id: None,
             rssi: None,
             peer_count: 0,
-            detail: "No fresh streetCryptid signal was found.".into(),
+            detail: "No phone with Bump open was found.".into(),
         },
         Err(ble::BumpResolveError::Ambiguous { peer_count }) => BumpResolution {
             status: "ambiguous".into(),

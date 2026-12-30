@@ -533,7 +533,7 @@ export default function ActivePairingScreen() {
           mode: 'READY TO SHAKE',
           status: 'LISTENING',
           detail:
-            'This phone did not find the other one. If the other phone found this one, pairing starts here. Keep both open.',
+            'This phone did not find the other one. Open pairing on the other phone and shake it: if it finds this one, pairing starts here.',
           caption: 'LISTENING',
           readout: '',
           fieldMode: 'pulse',

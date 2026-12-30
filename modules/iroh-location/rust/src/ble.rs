@@ -11,7 +11,8 @@
 //! ## Bump rendezvous
 //! The transport scanner already receives RSSI, but the old app flow discarded it and relied on a
 //! passive identity probe that could take longer than the motion-consent window. Bump restarts the
-//! existing scanner on demand, ranks fresh iroh advertisements by RSSI, rejects ambiguous crowds,
+//! existing scanner on demand, keeps the phones that say they are pairing too ([`crate::bump`]),
+//! ranks those by RSSI, rejects ambiguous crowds,
 //! and resolves the strongest peer's full EndpointId from the transport's own GATT service. No
 //! second advertiser/scanner is created, so Android/iOS keep one coherent BLE lifecycle.
 //!
@@ -143,9 +144,11 @@ mod imp {
     use super::{
         parse_endpoint_hint, BleCaps, BlePeerView, BumpResolveError, BumpResolvedPeer, ProbeCache,
     };
-    use std::collections::HashMap;
-    use std::sync::Arc;
-    use std::time::Duration;
+    use crate::bump::{self, Heard, Window};
+    use crate::pairing::PairCore;
+    use std::collections::{BTreeSet, HashMap};
+    use std::sync::{Arc, Weak};
+    use std::time::{Duration, Instant};
 
     use iroh::endpoint::Builder;
     use iroh::EndpointId;
@@ -154,6 +157,7 @@ mod imp {
         BleResult, BleTransport, Central, CentralConfig, CentralEvent, Peripheral, ScanFilter,
         ScanMode, IROH_IDENTITY_CHAR_UUID,
     };
+    use tokio::sync::watch;
     use tokio_stream::StreamExt;
     use uuid::Uuid;
 
@@ -178,7 +182,6 @@ mod imp {
     /// Upper bound on the best-effort disconnect that follows a probe.
     const DISCONNECT_TIMEOUT: Duration = Duration::from_secs(2);
     const REDISCOVERY_TIMEOUT: Duration = Duration::from_secs(2);
-    const AMBIGUOUS_RSSI_DELTA_DB: i16 = 7;
     const MAX_PROBE_ATTEMPTS: usize = 2;
 
     /// Live BLE handle held by a started node.
@@ -211,6 +214,7 @@ mod imp {
         let transport = BleTransport::builder()
             .central(Arc::clone(&central))
             .peripheral(Arc::clone(&peripheral))
+            .advertise_beside_key(vec![window_uuid(false)])
             .build(endpoint_id)
             .await?;
         Ok((transport, central, peripheral))
@@ -220,13 +224,14 @@ mod imp {
     /// address lookup onto `builder` (additive — N0 IP/relay transports stay intact). If the radio
     /// or permission is unavailable, log the failure and return the untouched IP/relay builder.
     ///
-    /// While `pairing_holds_ble()` is true the transport keeps its links for the pairing protocol
+    /// While `pair.holds_ble_for_pairing()` the transport keeps its links for the pairing protocol
     /// alone (`BleTransport::reserve_links_for`), so friend sync cannot crowd a Hello off a link
-    /// that carries a few kilobytes a second. See `BLE_PAIRING_HOLD_MAX` in `pairing.rs`.
+    /// that carries a few kilobytes a second, and the phone advertises itself as one that can be
+    /// bumped ([`advertise_window`]). See `BLE_PAIRING_HOLD_MAX` in `pairing.rs`.
     pub async fn attach(
         builder: Builder,
         endpoint_id: EndpointId,
-        pairing_holds_ble: impl Fn() -> bool + Send + Sync + 'static,
+        pair: Arc<PairCore>,
     ) -> (Builder, BleHandle) {
         let attached = match tokio::time::timeout(ATTACH_TIMEOUT, setup(endpoint_id)).await {
             Ok(result) => result,
@@ -242,8 +247,13 @@ mod imp {
         };
         match attached {
             Ok((transport, central, peripheral)) => {
-                transport
-                    .reserve_links_for(vec![crate::pairing::PAIR_ALPN.to_vec()], pairing_holds_ble);
+                tokio::spawn(advertise_window(
+                    Arc::downgrade(&transport),
+                    pair.watch_ble_hold(),
+                ));
+                transport.reserve_links_for(vec![crate::pairing::PAIR_ALPN.to_vec()], move || {
+                    pair.holds_ble_for_pairing()
+                });
                 let builder = builder
                     .hooks(transport.dedup_hook())
                     .add_custom_transport(transport.as_custom_transport())
@@ -264,6 +274,51 @@ mod imp {
                 (builder, disabled())
             }
         }
+    }
+
+    /// The service UUID that says whether our Bump window is open. See [`crate::bump`].
+    fn window_uuid(open: bool) -> Uuid {
+        short_uuid(if open {
+            bump::WINDOW_OPEN_UUID
+        } else {
+            bump::WINDOW_CLOSED_UUID
+        })
+    }
+
+    /// A 16-bit service UUID in full: the Bluetooth Base UUID with `short` filled in.
+    fn short_uuid(short: u16) -> Uuid {
+        Uuid::from_u128(u128::from(short) << 96 | 0x0000_0000_0000_1000_8000_0080_5F9B_34FB)
+    }
+
+    /// Keep the advertisement saying what is true of our Bump window, for the transport's life.
+    async fn advertise_window(
+        transport: Weak<BleTransport>,
+        hold: watch::Receiver<Option<Instant>>,
+    ) {
+        // `setup` put a closed window on the air.
+        bump::follow_window(hold, |open| {
+            let transport = transport.upgrade();
+            async move {
+                let Some(transport) = transport else {
+                    return false;
+                };
+                // Two messages, because Loki drops the fields.
+                match transport
+                    .advertise_beside_key(vec![window_uuid(open)])
+                    .await
+                {
+                    Ok(()) if open => tracing::info!("bump: advertising an open window"),
+                    Ok(()) => tracing::info!("bump: advertising a closed window"),
+                    // The transport went back to the key alone, which reads as an older build:
+                    // still found, only not told apart. An adapter that comes back retries.
+                    Err(error) => {
+                        tracing::warn!(%error, open, "bump: could not advertise the window");
+                    }
+                }
+                true
+            }
+        })
+        .await;
     }
 
     pub fn disabled() -> BleHandle {
@@ -310,6 +365,26 @@ mod imp {
             .iter()
             .find(|uuid| is_iroh_key_uuid(uuid))
             .copied()
+    }
+
+    /// What a phone's advertisement says about it, for [`bump::candidates`].
+    fn heard(device: &BleDevice, friends: &[EndpointId]) -> Heard {
+        let says = |open| device.services.contains(&window_uuid(open));
+        Heard {
+            rssi: device.rssi,
+            window: if says(true) {
+                Window::Open
+            } else if says(false) {
+                Window::Closed
+            } else {
+                Window::Unsaid
+            },
+            friend: advertised_key_uuid(device).is_some_and(|key| {
+                friends
+                    .iter()
+                    .any(|friend| key_uuid_matches_endpoint(&key, friend))
+            }),
+        }
     }
 
     fn matching_endpoint_hint(device: &BleDevice, value: &[u8]) -> Option<Vec<u8>> {
@@ -467,7 +542,10 @@ mod imp {
         let mut heard = 0u64;
 
         let deadline = tokio::time::Instant::now() + std::cmp::min(SCAN_WINDOW, budget);
-        let mut devices = HashMap::<String, BleDevice>::new();
+        // By key, not by address, and the latest wins: an Android phone comes back under a new
+        // address whenever its advertisement restarts, which it does as its Bump window opens and
+        // when a central connects to it, and one phone heard twice is not two to choose between.
+        let mut devices = HashMap::<Uuid, BleDevice>::new();
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
@@ -476,8 +554,8 @@ mod imp {
             match tokio::time::timeout(remaining, events.next()).await {
                 Ok(Some(CentralEvent::DeviceDiscovered(device))) => {
                     heard += 1;
-                    if advertised_key_uuid(&device).is_some() {
-                        devices.insert(device.id.to_string(), device);
+                    if let Some(key) = advertised_key_uuid(&device) {
+                        devices.insert(key, device);
                     }
                 }
                 Ok(Some(_)) => {}
@@ -536,6 +614,7 @@ mod imp {
 
         pub async fn resolve_bump_peer(
             &self,
+            friends: &BTreeSet<[u8; 32]>,
             timeout: Duration,
         ) -> Result<BumpResolvedPeer, BumpResolveError> {
             let Some(central) = self.central.clone() else {
@@ -554,35 +633,37 @@ mod imp {
             span.record("heard", scan.heard);
             span.record("iroh_devices", scan.devices.len() as u64);
             let mut devices = scan.devices;
-            if devices.is_empty() {
+            devices.sort_by_key(|device| std::cmp::Reverse(device.rssi.unwrap_or(i16::MIN)));
+            let friends: Vec<EndpointId> = friends
+                .iter()
+                .filter_map(|id| EndpointId::from_bytes(id).ok())
+                .collect();
+            let heard: Vec<Heard> = devices.iter().map(|d| heard(d, &friends)).collect();
+            // Who was heard is not recorded, only what each phone was: most are bystanders.
+            let list = |each: fn(&Heard) -> String| {
+                heard.iter().take(5).map(each).collect::<Vec<_>>().join(",")
+            };
+            let rssis = list(|h| h.rssi.map_or_else(|| "?".to_string(), |r| r.to_string()));
+            let states = list(|h| {
+                let friend = if h.friend { "+friend" } else { "" };
+                format!("{}{friend}", h.window.as_str())
+            });
+            span.record("candidate_rssi", rssis.as_str());
+            span.record("candidate_state", states.as_str());
+
+            let ranked = bump::candidates(&heard);
+            if ranked.is_empty() {
                 return Err(BumpResolveError::NoPeers);
             }
-            devices.sort_by(|left, right| {
-                right
-                    .rssi
-                    .unwrap_or(i16::MIN)
-                    .cmp(&left.rssi.unwrap_or(i16::MIN))
-            });
-            let candidates = devices
-                .iter()
-                .take(5)
-                .map(|d| d.rssi.map_or_else(|| "?".to_string(), |r| r.to_string()))
-                .collect::<Vec<_>>()
-                .join(",");
-            span.record("candidate_rssi", candidates.as_str());
-            let peer_count = u32::try_from(devices.len()).unwrap_or(u32::MAX);
-            if let [first, second, ..] = devices.as_slice() {
-                if let (Some(first_rssi), Some(second_rssi)) = (first.rssi, second.rssi) {
-                    if first_rssi.saturating_sub(second_rssi) <= AMBIGUOUS_RSSI_DELTA_DB {
-                        return Err(BumpResolveError::Ambiguous { peer_count });
-                    }
-                }
+            let peer_count = u32::try_from(ranked.len()).unwrap_or(u32::MAX);
+            if bump::is_ambiguous(&heard, &ranked) {
+                return Err(BumpResolveError::Ambiguous { peer_count });
             }
 
             let transport_peers = transport.snapshot_peers();
             let mut last_error = "no candidate could be resolved".to_string();
             let mut probes = 0u64;
-            for device in devices {
+            for device in ranked.into_iter().map(|index| &devices[index]) {
                 let key = device.id.to_string();
                 // A phone we already hold a verified link to is known by its ENDPOINT, not by the
                 // address it advertises now: Android re-advertises under a new address the moment
@@ -596,7 +677,7 @@ mod imp {
                     .find(|peer| peer.device_id == device.id)
                     .and_then(|peer| peer.verified_endpoint)
                     .or_else(|| {
-                        let key_uuid = advertised_key_uuid(&device)?;
+                        let key_uuid = advertised_key_uuid(device)?;
                         transport_peers
                             .iter()
                             .filter_map(|peer| peer.verified_endpoint)
@@ -605,7 +686,7 @@ mod imp {
                     .map(|endpoint| endpoint.as_bytes().to_vec())
                     .or_else(|| self.probe_cache.cached(&key));
                 if let Some(endpoint_id) = known {
-                    if matching_endpoint_hint(&device, &endpoint_id).is_some() {
+                    if matching_endpoint_hint(device, &endpoint_id).is_some() {
                         span.record("resolved_via", "known");
                         return Ok(BumpResolvedPeer {
                             device_id: key,
@@ -640,7 +721,7 @@ mod imp {
                         disconnected = tracing::field::Empty,
                     );
                     let probed = tracing::Instrument::instrument(
-                        probe_endpoint_hint(&central, transport, &device, timeout - elapsed),
+                        probe_endpoint_hint(&central, transport, device, timeout - elapsed),
                         probe_span.clone(),
                     )
                     .await;
@@ -698,6 +779,7 @@ mod imp {
 #[cfg(not(any(target_os = "android", target_vendor = "apple")))]
 mod imp {
     use super::{BleCaps, BlePeerView, BumpResolveError, BumpResolvedPeer};
+    use std::collections::BTreeSet;
     use std::time::Duration;
 
     /// Host stub: no BLE radio on this platform.
@@ -728,6 +810,7 @@ mod imp {
         #[allow(clippy::unused_async)]
         pub async fn resolve_bump_peer(
             &self,
+            _friends: &BTreeSet<[u8; 32]>,
             _timeout: Duration,
         ) -> Result<BumpResolvedPeer, BumpResolveError> {
             Err(BumpResolveError::Unavailable)

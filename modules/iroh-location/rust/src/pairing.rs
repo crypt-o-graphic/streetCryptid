@@ -68,7 +68,7 @@ use iroh_tickets::Ticket;
 use rand::rngs::OsRng;
 use rand::RngCore;
 use serde::{Deserialize, Serialize};
-use tokio::sync::Mutex;
+use tokio::sync::{watch, Mutex};
 use tracing::Instrument;
 use x25519_dalek::{PublicKey as XPublicKey, StaticSecret as XStaticSecret};
 
@@ -1561,8 +1561,9 @@ pub struct PairCore {
     notices: Mutex<VecDeque<PairNotice>>,
     runtime: Mutex<Option<PairRuntime>>,
     pairing_ready: AtomicBool,
-    /// Until when BLE is kept for pairing alone. See [`BLE_PAIRING_HOLD_MAX`].
-    ble_hold_until: std::sync::Mutex<Option<Instant>>,
+    /// Until when BLE is kept for pairing alone. See [`BLE_PAIRING_HOLD_MAX`]. A `watch` because
+    /// the advertisement follows it ([`Self::watch_ble_hold`]).
+    ble_hold_until: watch::Sender<Option<Instant>>,
     /// Whether this node has been seen fully online (relay handshake complete) at least once,
     /// and whether a full relay wait has already been spent and lost. See
     /// [`Self::our_endpoint_ticket`] for why both are worth remembering.
@@ -1581,7 +1582,7 @@ impl PairCore {
             notices: Mutex::new(VecDeque::new()),
             runtime: Mutex::new(None),
             pairing_ready: AtomicBool::new(false),
-            ble_hold_until: std::sync::Mutex::new(None),
+            ble_hold_until: watch::Sender::new(None),
             endpoint_was_online: AtomicBool::new(false),
             endpoint_wait_spent: AtomicBool::new(false),
         })
@@ -1626,17 +1627,13 @@ impl PairCore {
     }
 
     fn hold_ble_for_pairing(&self, until: Option<Instant>) {
-        let mut held = self
-            .ble_hold_until
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner);
+        let held = self.ble_hold_until.send_replace(until);
         // Two messages rather than one with a field: Loki keeps the message and drops the fields.
         match (held.is_some(), until.is_some()) {
             (false, true) => tracing::info!("pairing: BLE reserved for pairing"),
             (true, false) => tracing::info!("pairing: BLE released for friend sync"),
             _ => {}
         }
-        *held = until;
     }
 
     /// Whether BLE links are being kept for the pairing protocol alone right now: a Bump window is
@@ -1644,9 +1641,16 @@ impl PairCore {
     /// per connection (`ble::attach`), so it must stay cheap and must never await.
     pub fn holds_ble_for_pairing(&self) -> bool {
         self.ble_hold_until
-            .lock()
-            .unwrap_or_else(std::sync::PoisonError::into_inner)
+            .borrow()
             .is_some_and(|until| Instant::now() < until)
+    }
+
+    /// Follow [`Self::holds_ble_for_pairing`]: the time it ends, or `None` while it is false. This
+    /// is what the phone tells others in range about itself (`ble::advertise_window`), so a phone
+    /// is a Bump target exactly while its own window is open and it is not already pairing.
+    #[allow(dead_code)]
+    pub fn watch_ble_hold(&self) -> watch::Receiver<Option<Instant>> {
+        self.ble_hold_until.subscribe()
     }
 
     pub fn pairing_ready(&self) -> bool {
