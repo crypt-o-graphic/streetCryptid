@@ -144,7 +144,38 @@ enum Loader {
       listRows: UInt32(list?.rows ?? 0))
   }
 
+  /// One pass at a time. WidgetKit asks every placed widget for its timeline together, and
+  /// each ask was a pull of its own: eight widgets were eight endpoints, 2 s each on a
+  /// simulator with one friend (2026-12-29), and their memory at once when they overlapped.
+  private actor Turn {
+    private var busy = false
+    private var waiting: [CheckedContinuation<Void, Never>] = []
+    func enter() async {
+      guard busy else { return busy = true }
+      await withCheckedContinuation { waiting.append($0) }
+    }
+    func leave() {
+      if waiting.isEmpty { busy = false } else { waiting.removeFirst().resume() }
+    }
+  }
+  private static let turn = Turn()
+  /// At most one dial a minute, whichever widget asks first: the rest read what it opened
+  /// (the sessions hold it). Kept in the group, so a new extension process knows too.
+  private static let pullEvery: TimeInterval = 60
+  private static let pulledAtKey = "sc.widget.pulled_at"
+
   static func load(_ asks: [WidgetAsk], pull: Bool) async -> Scene {
+    await turn.enter()
+    let scene = await loadInTurn(asks, pull: pull)
+    await turn.leave()
+    return scene
+  }
+
+  private static func loadInTurn(_ asks: [WidgetAsk], pull wanted: Bool) async -> Scene {
+    let pulledAt = WakeShared.defaults?.double(forKey: pulledAtKey) ?? 0
+    let sincePull = Date().timeIntervalSince1970 - pulledAt
+    // A clock that went backwards must not stop the pulls.
+    let pull = wanted && !(0..<pullEvery).contains(sincePull)
     // Counted before anything else: a pass iOS kills leaves nothing but this (`WidgetLedger`).
     WidgetLedger.begin()
     let began = Date()
@@ -172,6 +203,9 @@ enum Loader {
       stateRoot: root.path, identitySeed: seed, dataPath: data.path, cacheDir: cache.path,
       pull: pull, budgetMs: pullBudgetMs, asks: asks)
     let read = scene.read
+    if read.outcome == "pulled" {
+      WakeShared.defaults?.set(Date().timeIntervalSince1970, forKey: pulledAtKey)
+    }
     (pullMs, tilesMs) = (Int(read.totalMs), Int(scene.totalMs))
     (namespaces, answered) = (Int(read.namespaces), Int(read.answered))
     guard read.outcome != "not_ready" else {
