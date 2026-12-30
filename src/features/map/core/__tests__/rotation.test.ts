@@ -11,6 +11,7 @@ import {
 import { applyPan, makeViewLimits, turnedLimits } from '../gesture';
 import { computeRegionSpec, coversView, shouldPrefetchRegion } from '../region';
 import {
+  furthestZoom,
   normalizeRotation,
   projectToScreen,
   rotateAbout,
@@ -94,14 +95,6 @@ describe('rotation math', () => {
     }
   });
 
-  it('asks for a bigger turn from a pinch than from a twist', () => {
-    expect(rotationEngages(5 * DEG, 1)).toBe(false);
-    expect(rotationEngages(-9 * DEG, 1.05)).toBe(true);
-    expect(rotationEngages(9 * DEG, 1.6)).toBe(false);
-    expect(rotationEngages(9 * DEG, 0.6)).toBe(false);
-    expect(rotationEngages(25 * DEG, 1.6)).toBe(true);
-  });
-
   it('centres beside the island on a turned map too', () => {
     const camera = { ...anchor, rotation: 50 * DEG };
     const beside = centerBeside(camera, 120);
@@ -114,6 +107,67 @@ describe('rotation math', () => {
     );
     expect(d.x).toBeCloseTo(60, 4);
     expect(d.y).toBeCloseTo(0, 4);
+  });
+});
+
+describe('telling a twist from a pinch', () => {
+  type Finger = readonly [number, number];
+
+  /** Whether the map starts to turn while a finger goes along `path` and the other stays at 0,0. */
+  function turns(path: readonly Finger[]): boolean {
+    const span = ([x, y]: Finger) => Math.hypot(x, y);
+    let turned = 0;
+    let zoomed = 0;
+    for (let i = 1; i < path.length; i++) {
+      const [ax, ay] = path[i - 1]!;
+      const [bx, by] = path[i]!;
+      turned += Math.atan2(ax * by - ay * bx, ax * bx + ay * by);
+      zoomed = furthestZoom(zoomed, span(path[i]!) / span(path[0]!));
+      if (rotationEngages(turned, zoomed)) return true;
+    }
+    return false;
+  }
+
+  /** A finger moving straight, on a line that passes `offset` px beside the other finger. */
+  function pinch(from: number, to: number, offset: number): Finger[] {
+    const along = (span: number) => Math.sqrt(span * span - offset * offset);
+    return Array.from({ length: 101 }, (_, i) => [
+      along(from) + ((along(to) - along(from)) * i) / 100,
+      offset,
+    ]);
+  }
+
+  /** A finger going `degrees` around the other while the span between them scales by `zoom`. */
+  function twist(degrees: number, zoom = 1): Finger[] {
+    return Array.from({ length: 101 }, (_, i) => {
+      const a = (degrees * DEG * i) / 100;
+      const r = 160 * zoom ** (i / 100);
+      return [r * Math.cos(a), r * Math.sin(a)];
+    });
+  }
+
+  it.each([10, 20, 30, 40])('stays put through a pinch %d px off centre', (offset) => {
+    const zoomIn = pinch(60, 280, offset);
+    const zoomOut = pinch(280, 60, offset);
+    expect(turns(zoomIn)).toBe(false);
+    expect(turns(zoomOut)).toBe(false);
+    // Out and back in, letting go where it started: the zoom still counts.
+    expect(turns([...zoomIn, ...zoomOut])).toBe(false);
+    expect(turns([...zoomOut, ...zoomIn])).toBe(false);
+  });
+
+  it('turns for a twist, either way round, with the slack a hand has', () => {
+    for (const zoom of [1, 0.8, 1.25]) {
+      expect(turns(twist(25, zoom))).toBe(true);
+      expect(turns(twist(-25, zoom))).toBe(true);
+    }
+    expect(turns(twist(10))).toBe(false);
+  });
+
+  it('still turns in a gesture that zoomed a long way first', () => {
+    const [x] = pinch(60, 280, 0).at(-1)!;
+    const after = twist(45).map(([tx, ty]): Finger => [(tx * x) / 160, (ty * x) / 160]);
+    expect(turns([...pinch(60, 280, 0), ...after])).toBe(true);
   });
 });
 
