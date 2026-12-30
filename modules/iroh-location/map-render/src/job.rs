@@ -1,7 +1,7 @@
 //! One region, as the app hands it over: a description in JSON, and the bulk beside it.
 //!
-//! This is the whole of what crosses from the app to the renderer, the same on a phone
-//! (through the core's `render_map_region`) and in a browser (through the wasm build):
+//! This is the whole of what crosses from the app to the renderer (through the core's
+//! `render_map_region`):
 //! the request and each tile's address as JSON, the tiles as SCG1 buffers, the elevation
 //! as little-endian `f32` metres and the exploration cells as little-endian `f64`
 //! ([`cells_from_flat`]). What comes back is the region's bitmap and its cell-state
@@ -166,8 +166,8 @@ pub fn render_parsed<T: AsRef<[u8]>>(
 /// four little-endian `u32`s (the bitmap's width and height, the cell texture's width and
 /// height), then the bitmap, then the cell texture.
 ///
-/// One buffer each way because a byte array is the one thing every bridge the app has
-/// (the phone's module bridge, wasm) carries without wrapping.
+/// One buffer each way because a byte array is the one thing the phone's module bridge
+/// carries without wrapping.
 pub fn render_packed(job: &str, data: &[u8], threads: usize) -> Result<Vec<u8>, JobError> {
     let job: RegionJob = serde_json::from_str(job).map_err(JobError::Job)?;
     let mut rest = data;

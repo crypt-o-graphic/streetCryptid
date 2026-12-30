@@ -10,7 +10,6 @@ import { FriendsIsland, compactDistance, type MapRosterFriend } from '../friends
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 let mockDistanceUnit: DistanceUnit = 'km';
 let mockDisplayPreferencesReady = true;

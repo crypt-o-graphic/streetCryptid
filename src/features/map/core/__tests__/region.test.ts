@@ -1,21 +1,12 @@
-import { CryptidThemes } from '@/constants/cryptid-theme';
-
-import { packGeometry } from '../../tiles/packed-geometry';
-import { scaleFor, visibleWorldRect, worldToScreen } from '../camera';
-import { buildFeatureMasks } from '../masks';
+import { scaleFor, visibleWorldRect } from '../camera';
 import {
-  LUT_WIDTH,
-  buildPaletteLut,
   computeRegionSpec,
   coversView,
   needsNewRegion,
-  packMaskTexture,
   padFor,
   PREFETCH_MARGIN,
-  regionMaskCamera,
   shouldPrefetchRegion,
 } from '../region';
-import { ramp } from '../color';
 import { H3_DISPLAY_RES, H3_MIN_RENDER_ZOOM, resForZoom } from '../cell-ladder';
 import type { CameraState, Viewport } from '../types';
 
@@ -81,18 +72,6 @@ describe('computeRegionSpec', () => {
         )
       ).toBe(true);
     }
-  });
-});
-
-describe('regionMaskCamera', () => {
-  it('maps the region rect corners onto the mask raster corners', () => {
-    const spec = computeRegionSpec(camera, viewport, { dataZooms });
-    const { camera: maskCam, viewport: maskVp } = regionMaskCamera(spec);
-    const [x0, y0] = worldToScreen(maskCam, maskVp, [spec.rect.minX, spec.rect.minY]);
-    const [x1] = worldToScreen(maskCam, maskVp, [spec.rect.maxX, spec.rect.maxY]);
-    expect(x0).toBeCloseTo(0, 4);
-    expect(y0).toBeCloseTo(0, 4);
-    expect(x1).toBeCloseTo(spec.maskWidth, 4);
   });
 });
 
@@ -209,56 +188,6 @@ describe('shouldPrefetchRegion', () => {
   it('exposes a sane prefetch margin', () => {
     expect(PREFETCH_MARGIN).toBeGreaterThan(0);
     expect(PREFETCH_MARGIN).toBeLessThan(0.4); // less than the region pad, so it can fire in-region
-  });
-});
-
-describe('packMaskTexture', () => {
-  it('interleaves street/park/water into RGBA', () => {
-    const geometry = {
-      streets: [
-        { roadClass: 4 as const, points: [camera.center, [0.1597, 0.3565]] as [number, number][] },
-      ],
-      rivers: [],
-      water: [],
-      parks: [],
-      places: [],
-      transit: [],
-    };
-    const spec = computeRegionSpec(camera, viewport, { dataZooms, pad: 0.25 });
-    const { camera: maskCam, viewport: maskVp } = regionMaskCamera(spec);
-    const masks = buildFeatureMasks(packGeometry(geometry), maskCam, maskVp);
-    const packed = packMaskTexture(masks);
-    expect(packed.length).toBe(masks.streets.width * masks.streets.height * 4);
-    // find a texel with street coverage: R > 0, G = B = 0, A = 255
-    let found = false;
-    for (let i = 0, o = 0; i < masks.streets.data.length; i++, o += 4) {
-      expect(packed[o]).toBe(masks.streets.data[i]);
-      if (packed[o] > 200) {
-        expect(packed[o + 1]).toBe(0);
-        expect(packed[o + 2]).toBe(0);
-        expect(packed[o + 3]).toBe(255);
-        found = true;
-      }
-    }
-    expect(found).toBe(true);
-  });
-});
-
-describe('buildPaletteLut', () => {
-  it('bakes each ramp into its LUT row', () => {
-    const palette = CryptidThemes.daybreak.canvas;
-    const lut = buildPaletteLut(palette);
-    expect(lut.length).toBe(LUT_WIDTH * 3 * 4);
-    // spot-check row 0 (terr) endpoints against the ramp directly
-    const [r0, g0, b0] = ramp(palette.terr, 0);
-    expect(lut[0]).toBe(Math.round(r0));
-    expect(lut[1]).toBe(Math.round(g0));
-    expect(lut[2]).toBe(Math.round(b0));
-    const o = (LUT_WIDTH - 1) * 4;
-    const [r1, g1, b1] = ramp(palette.terr, 1);
-    expect(lut[o]).toBe(Math.round(r1));
-    expect(lut[o + 1]).toBe(Math.round(g1));
-    expect(lut[o + 2]).toBe(Math.round(b1));
   });
 });
 

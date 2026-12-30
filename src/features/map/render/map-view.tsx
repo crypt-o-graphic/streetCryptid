@@ -11,13 +11,7 @@ import {
   Skia,
 } from '@shopify/react-native-skia';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  Platform,
-  StyleSheet,
-  View,
-  type LayoutChangeEvent,
-  type ViewInstance,
-} from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
   cancelAnimation,
@@ -1349,48 +1343,8 @@ export function MapView({
     reducedMotion,
   ]);
 
-  // Desktop web: wheel / trackpad zoom at the cursor, like Google Maps. RN Web's
-  // <View> doesn't forward an onWheel prop to the DOM node, so bind a non-passive
-  // native 'wheel' listener to the container element directly.
-  const containerRef = useRef<ViewInstance | null>(null);
-  const wheelCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (Platform.OS !== 'web' || !limits) return;
-    const node = containerRef.current as unknown as HTMLElement | null;
-    if (!node || typeof node.addEventListener !== 'function') return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // Web runs worklets on this thread, so this stops a running camera animation synchronously.
-      stopMotion();
-      const rect = node.getBoundingClientRect();
-      const factor = Math.pow(2, -e.deltaY / 480); // one notch (±100) ≈ ±15% scale
-      const focal = unrotatePoint(
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        rotation.value,
-        limits.viewW / 2,
-        limits.viewH / 2
-      );
-      const t = applyPinch(
-        { k: k.value, tx: tx.value, ty: ty.value },
-        factor,
-        focal.x,
-        focal.y,
-        turnedLimits(limits, rotation.value)
-      );
-      k.value = t.k;
-      tx.value = t.tx;
-      ty.value = t.ty;
-      if (wheelCommitTimer.current) clearTimeout(wheelCommitTimer.current);
-      wheelCommitTimer.current = setTimeout(() => commit(t, rotation.value), 180);
-    };
-    node.addEventListener('wheel', onWheel, { passive: false });
-    return () => node.removeEventListener('wheel', onWheel);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [limits, commit, stopMotion, rotation]);
-
   // Derived (not the raw shared value): Skia's prop binding tracks derived
-  // values reliably on every platform, including web.
+  // values reliably on every platform.
   const curOpacityValue = useDerivedValue(() => curOpacity.value);
 
   const onLayout = (e: LayoutChangeEvent) => {
@@ -1402,7 +1356,6 @@ export function MapView({
 
   return (
     <View
-      ref={containerRef}
       style={[styles.fill, { backgroundColor: theme.chrome.bg }]}
       onLayout={onLayout}
       testID="map-view"

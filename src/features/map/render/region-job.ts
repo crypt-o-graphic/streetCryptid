@@ -2,8 +2,6 @@
  * What the Rust map renderer (`modules/iroh-location/map-render`) draws a region from, in the
  * form it crosses to it: a description as JSON, and one buffer holding the tiles as SCG1,
  * the elevation and the exploration cells end to end (`render_packed` in its `job.rs`).
- *
- * The same form on a phone (the module's `renderMapRegion`) and in a browser (the wasm build).
  */
 import type { RegionCellField } from '../core/cell-field';
 import type { RegionSpec } from '../core/region';

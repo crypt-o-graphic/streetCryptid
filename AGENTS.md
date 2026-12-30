@@ -4,7 +4,8 @@ One repository, four products, their website and a wake service, one Cargo works
 `docs/MONOREPO.md`):
 
 - **The app** — the Expo app at the root (`src/`, `modules/`, `app.json`, …) and its Rust core
-  (`modules/iroh-location/rust`, plus the browser bridge in `rust-wasm`). Releases as `v*` to the
+  (`modules/iroh-location/rust`). There is no web build: it was removed on 2026-12-29, unused,
+  with its wasm bridge, its CI and the Chrome-driven tools; do not add one back. Releases as `v*` to the
   stores (`release.yml`).
 - **The repeater server** — `repeater/server` (crate `trail-stash`): the hosted stash and the
   Linux/Docker repeater, with its Helm chart. Releases as `server-v*` plus the image and chart on
@@ -517,8 +518,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   keep more than the newest position (`docs/social/ONE-PATH.md`). Gossip still runs, but only inside
   iroh-docs. Until 2026-11 a parallel app gossip topic carried each fix sealed a second time, with a
   JS subscribe/topic/reachability model of its own; it was deleted, not kept as a fallback, so do
-  not add a second lane to speed delivery up — fix the docs path. Web (wasm) reads the replica and
-  does not publish (`web-no-publish`).
+  not add a second lane to speed delivery up — fix the docs path.
 - **A record is not its bytes, and a reader must fetch the bytes itself** (`TrailDocs::settle_stranded`).
   iroh-docs reconciles entry records; the content behind each is a separate iroh-blobs download
   that the engine attempts ONCE, from whichever peer handed the record over, and then waits for a
@@ -544,8 +544,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   two profile entries ran 213 of 214 pulls to the 20 s deadline: 6 s of CPU and 20 s of radio
   every 5-15 minutes, for nothing. Do not shorten the backoff back to "every pull". Do not move
   either into the replica read (a read never dials), and do not drop the `rsy` lane: a control
-  record without bytes is a restart request the leader cannot see. The web build does not run it
-  yet.
+  record without bytes is a restart request the leader cannot see.
 - **There is ONE node per process, and only `NodeHost` builds it** (`rust/src/host.rs`). The
   mounted app (every JS context, through the module's `createNode`/`shutdown`) and the native
   background runtime (`acquireBackground`) take LEASES on it; the last one out shuts it down,
@@ -1069,7 +1068,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   wildcard record that fails TLS; every phone held a doomed connection to it. Every ticket-derived
   dial (live-sync bootstrap, push, pull, docs/profile ticket import) keeps only relays in this node's
   own relay map and leaves the rest to the N0 address lookup. Retiring a relay is a config change
-  and nothing more. The wasm build leaves addresses alone (a browser can only use relays).
+  and nothing more.
 - **`process.memory` and `net.health` ride the five-minute runtime pulse, and are counters.**
   `memory.rust_live_bytes` comes from a counting `#[global_allocator]` (`alloc_stats.rs`, `otel`
   only) and is what splits Bionic's native heap into Rust's share and everyone else's;
@@ -1136,51 +1135,32 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
 
 ## Map render pipeline
 
-**Measure with `just map-bench` before and after any change to how a region is built or drawn.**
-It drives the real app (production web bundle, CanvasKit on WebGL, the wasm core) in Chrome at
-phone metrics with a 4× throttled CPU, lets the map's own scripted camera run
-(`perf/use-map-perf-runner.ts`), and prints per view: time to ready and to settled, regions
-rasterized, JS long tasks, dropped frames. `--compare old.json` diffs two runs, `--profile` writes a
-V8 CPU profile, `--shots` photographs each view. It is NOT a phone: V8 is not Hermes, CanvasKit is
-not native Skia, and web decodes tiles in JS where a phone uses the Rust decoder, so tile decode time
-on web is noise. Use it for ratios and for finding work that should not happen at all.
-`EXPO_PUBLIC_MAP_PERF_RUN` arms the camera script in any bundle and is in `FORBIDDEN_KEYS`.
+**There is one map renderer, in Rust, and no benchmark for it yet.** `just map-bench` drove the
+web build in Chrome and went with it. Until a phone benchmark exists, time a region with
+`map-render-shot <dump>.json --repeat 5 --threads 4` (below) and read the app's own region timings
+on a device. `EXPO_PUBLIC_MAP_PERF_RUN` still arms the map's scripted camera
+(`perf/use-map-perf-runner.ts`) in any bundle and is in `FORBIDDEN_KEYS`.
 
-- **A phone's map regions are drawn in Rust, off the JS thread; the web build still draws them
-  in TypeScript** (`modules/iroh-location/map-render`, `render/region-image.ts` and its
-  `.web.ts`, `render/region-job.ts`). `sc-map-render` is a line-for-line port of the dot field
-  (`dot-field-sksl.ts` → `field.rs`), the feature textures and the overlays, on tiny-skia, CPU
-  only. It is the one renderer the widgets use and the one the iOS and Android app use:
-  `useRegionBundle` packs a region as one JSON description and one buffer (the tiles' SCG1 as the
-  Rust decoder returned it, the elevation, the cells), calls `renderMapRegion`, and wraps the
-  pixels that come back as CPU images, one region at a time with only the newest waiting. The
-  web build could call the same code as wasm (`renderMapRegion` exists on the web module) and
-  does not: on the main thread it was four to five times slower per region than CanvasKit on
-  the GPU (`just map-bench`, 2026-12-29: 4.9 s of rendering against 25 s, longest task 317 ms
-  against 2.3 s). So the TypeScript renderer below is still the web's, and still the reference:
-  `bun scripts/map-shot.ts --dump` writes what a region is drawn from beside the TypeScript
-  picture, and `map-render-shot <dump>.json --compare <dump>.region.png --side out.png` draws
-  it in Rust and reports the difference (mean about 0.3 to 2 of 255 across city, mountain,
-  forest and open-water views; a change to either renderer's look goes into both). Three things
-  are drawn by hand because tiny-skia gets them wrong or slow: hairlines that cross the bitmap
-  edge (it draws them at full coverage), building outlines under a pixel, and round-capped
-  road strokes in the mask.
-
-- **A tile's Skia paths are built once per tile, never per region** (`render/tile-paths.ts`,
-  text in `render/tile-path-svg.ts`). Regions draw them under a transform. Projecting a whole region
-  into SVG text and having Skia parse it back, for every layer of every publication, was 43% of
-  region render time on the 2026-10-18 profile. A stroke width or dash interval drawn under
-  `drawTileLayers` must be divided by `k`. A blur must see one path for the whole region
-  (`assembleRegionPath`), or it draws a false park edge on every tile seam. An OUTLINED area is
-  the opposite: it must draw tile by tile under `clipToTile`, or the flat cut where a neighbour's
-  clip buffer ends is stroked as a wall through every house it crosses
+- **Map regions are drawn in Rust, off the JS thread** (`modules/iroh-location/map-render`,
+  `render/region-image.ts`, `render/region-job.ts`). `sc-map-render` draws the dot field
+  (`field.rs`), the feature textures and the overlays on tiny-skia, CPU only. It is the one
+  renderer the widgets and the app use: `useRegionBundle` packs a region as one JSON description
+  and one buffer (the tiles' SCG1 as the Rust decoder returned it, the elevation, the cells),
+  calls `renderMapRegion`, and wraps the pixels that come back as CPU images, one region at a
+  time with only the newest waiting. It began as a line-for-line port of a TypeScript/Skia
+  renderer (SkSL dot field, per-tile Skia paths), held to it within a mean of about 0.3 to 2 of
+  255 across city, mountain, forest and open-water views, light and dark; that renderer was
+  deleted on 2026-12-29, so the Rust one is now the definition of the look.
+  `bun scripts/map-shot.ts` draws any place and zoom with it on a Mac (`--dump` keeps what a
+  region was drawn from), and `map-render-shot <dump>.json --compare before.region.png --side
+out.png` diffs a change against a picture taken before it. Three things are drawn by hand
+  because tiny-skia gets them wrong or slow: hairlines that cross the bitmap edge (it draws them
+  at full coverage), building outlines under a pixel, and round-capped road strokes in the mask.
+- **A blur sees one path for the whole region, and an outlined area is drawn tile by tile.** A
+  blur over per-tile paths draws a false park edge on every tile seam. An OUTLINED area is the
+  opposite: it must draw under its tile's clip, or the flat cut where a neighbour's clip buffer
+  ends is stroked as a wall through every house it crosses
   (`bun scripts/map-shot.ts --places tileseam --zooms 17`).
-- **Say who consumes an offscreen image** (`render/offscreen.ts`). `same-thread` stays a GPU
-  texture; `ui` is read back to CPU memory because Skia's GPU contexts are per thread. RN Skia's
-  `drawAsImageFromPicture` always reads back, which stalled the JS thread on the GPU three extra
-  times per region. On web RN Skia makes a new WebGL context per offscreen surface and never frees
-  it; Chrome then drops contexts, the map's included (a white canvas with the crashed-GPU icon), so
-  `offscreen.web.ts` keeps one.
 - **No region build waits behind another one's network** (`MapEngine`). A build awaits every tile of
   its rect, and the old one-deep pipeline ran each started build to the end before the next began, so
   one cold bundle (tens of seconds on LTE) froze every later pan on one bitmap, cached ground included.
@@ -1220,7 +1200,7 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   from a route or bake that is not live yet looks exactly like a sparse tile; the terrain store
   kept such answers for 30 days and drew relief in only some DEM tiles of a view (straight edges on
   tile boundaries). Terrain trusts an empty answer for a day; bump its `sourceId` to flush one.
-- **An area's tone is its wash, and nothing else, at every zoom** (`dot-field-sksl.ts`). Do not
+- **An area's tone is its wash, and nothing else, at every zoom** (`field.rs`). Do not
   put zoom into how much ink a park or water lays down. Dots that grew with `uLod` made one forest
   more than twice as dark in a z12 region as in the z14 region over it, which read as a lighter
   patch with hex edges, and the dots loud enough to carry a tone were the static. Grain sits on
@@ -1231,13 +1211,12 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   a new canvas layer out with `drawAnchor`. `WorldLayers` is keyed by the origin so a move changes
   the group and its children in the same frame. Overlays outside the canvas stay on `anchor`,
   because they add the transform in doubles.
-- **Elevation is never resampled in JS, and never filtered by the GPU.** The DEM crop goes to the
-  GPU at its own resolution (`ElevationRaster.rect`), sampled nearest, and `terrainAt` evaluates the
+- **Elevation is never resampled in JS, and never filtered.** The DEM crop goes to the renderer
+  at its own resolution (`ElevationRaster.rect`), sampled nearest, and `terrain_at` evaluates the
   cubic spline and its exact derivative over sixteen decoded texels. Per-mask-pixel sampling in JS
   cost 1.3–2.5 s of interpreter time per region build. Filtered taps cost two artifacts: differencing
   them makes a slope that jumps at every DEM pixel (square hillshade tiles), and the height's low
-  byte wraps every 256 m, which drew ghost lines along that elevation on the iOS GPU. CanvasKit's
-  software filter does not show the second, so a CPU pixel test cannot catch it coming back.
+  byte wraps every 256 m, which drew ghost lines along that elevation.
 - **Camera animations move `(k, tx, ty)` on ONE clock** (`useCameraAnimation`), never as three
   `withTiming`s. Each `withTiming` reads its own start time when assigned, and outside Reanimated's
   frame loop (a gesture callback, a JS hop) those reads differ slightly. The focal-point error is
@@ -1272,15 +1251,11 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   `track` measurements run a macrotask after the gesture's JS hop, coalesced, so they do not
   hold up the labels that hop moves.
 
-## Store screenshots
+## Screenshot fixtures
 
-**`just store-shots` photographs the REAL app, not a mockup** — there is no iOS simulator on the
-machine this was built on, so it drives the web target (react-native-web + CanvasKit + the
-`rust-wasm` build of the location core) in Chrome over a hand-rolled CDP client
-(`scripts/cdp.ts`), at the exact pixel sizes App Store Connect demands: iPhone 6.9" 1290×2796 and,
-while `ios.supportsTablet` is true, iPad 13" 2064×2752. It then frames each capture with a
-headline in the app's own typefaces. Same argument as `map-shot.ts` one level up: use the wasm
-path we already ship rather than a device we cannot run.
+**Nothing photographs the app for the stores at the moment.** `just store-shots` and
+`just island-shots` drove the web build in Chrome and went with it (2026-12-29). The demo people
+and walk they used are still here, for a simulator run with `EXPO_PUBLIC_SCREENSHOT_FIXTURES=1`.
 
 - **The demo people and the demo walk are compiled out, not switched off.**
   `@/features/dev/fixtures` resolves to `index.noop.ts` unless
@@ -1301,19 +1276,6 @@ path we already ship rather than a device we cannot run.
   too many points and the one-awaited-`recordFix`-per-point fold starves the JS thread badly
   enough that no tile finishes and the capture comes out blank (3000 did). 400 points inside a
   450 m radius is the middle.
-- **Scenes navigate by CLICKING, never by `Page.navigate`.** A navigation reloads the document,
-  which reboots CanvasKit, the wasm node and first-run onboarding. Getting back from the pairing
-  sheet or the settings modal uses each screen's own dismiss control, never `history.back()` —
-  neither pushes a history entry, so going back walks off the origin and kills the CDP target.
-- **Anything gated on a native capability photographs its unavailable state.** The pairing screen
-  on web renders "PAIRING UNAVAILABLE — installed build required", which is true of a browser and
-  nonsense in an iOS listing, so the pairing scene drives the one-time LINK instead — same
-  handshake, same crypto, and it works here. Check any new scene for this before trusting it.
-- Tiles need `scripts/tile-proxy.ts` in front of the tileset: `/bundle/v2` already sends CORS and
-  exposes its `ETag` (the stream decoder refuses a bundle without a strong one), but the coarse
-  `/{z}/{x}/{y}` path sends no CORS headers at all. The proxy is transparent on purpose — an
-  earlier allowlisting version broke the map twice, once by dropping the ETag and once by
-  re-declaring `content-encoding` on a body `fetch` had already decoded.
 
 ## CI build profiling
 

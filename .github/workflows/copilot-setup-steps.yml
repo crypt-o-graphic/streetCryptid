@@ -8,7 +8,6 @@ on:
     paths:
       - .github/workflows/copilot-setup-steps.yml
       - justfile
-      - modules/iroh-location/rust-wasm/**
       - modules/iroh-location/rust/src/**
       - modules/iroh-location/map-render/**
 
@@ -22,16 +21,6 @@ jobs:
     steps:
       - name: Check out repository
         uses: actions/checkout@v7.0.1
-
-      - name: Restore cached Rust WASM output
-        id: rust-wasm-cache
-        continue-on-error: true
-        uses: actions/cache@v6.1.0
-        with:
-          path: modules/iroh-location/web
-          # Must stay byte-identical to the `wasm-output-*` key in ci.yml's typecheck job so this
-          # workflow and CI share one entry instead of each rebuilding the bindings.
-          key: wasm-output-${{ runner.os }}-rust-1.97.0-wasm-pack-0.15.0-binaryen-117-${{ hashFiles('Cargo.toml', 'Cargo.lock', 'third_party/**', 'modules/iroh-location/rust-wasm/Cargo.toml', 'modules/iroh-location/rust-wasm/src/**/*.rs', 'modules/iroh-location/rust/Cargo.toml', 'modules/iroh-location/rust/src/**/*.rs', 'justfile') }}
 
       - name: Install Linux build dependencies
         run: |
@@ -47,20 +36,9 @@ jobs:
         uses: taiki-e/install-action@v2.84.0
         with:
           tool: |
-            rust@1.97.0+rustfmt+wasm32-unknown-unknown
+            rust@1.97.0+rustfmt
             just@1.57.0
-            wasm-pack@0.15.0
           fallback: none
-
-      - name: Install Binaryen
-        run: |
-          curl --fail --location --silent --show-error \
-            --output /tmp/binaryen.tar.gz \
-            https://github.com/WebAssembly/binaryen/releases/download/version_117/binaryen-version_117-x86_64-linux.tar.gz
-          echo "3dc677006555b355ea2da5e82602065a161d5e83eaefd3f759afa00b96e83212  /tmp/binaryen.tar.gz" |
-            sha256sum --check
-          tar --extract --gzip --file /tmp/binaryen.tar.gz --directory /tmp
-          sudo install --mode 0755 /tmp/binaryen-version_117/bin/wasm-opt /usr/local/bin/wasm-opt
 
       - name: Install project dependencies
         run: bun install --frozen-lockfile
@@ -85,7 +63,3 @@ jobs:
           cat /tmp/expo-start.log
           echo "Expo typed-route generation timed out." >&2
           exit 1
-
-      - name: Build web bindings
-        if: steps.rust-wasm-cache.outputs.cache-hit != 'true'
-        run: just build-wasm

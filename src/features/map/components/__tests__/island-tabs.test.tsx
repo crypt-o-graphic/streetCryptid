@@ -7,7 +7,6 @@ import { IslandTabs } from '../island-tabs';
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 
 describe('IslandTabs', () => {

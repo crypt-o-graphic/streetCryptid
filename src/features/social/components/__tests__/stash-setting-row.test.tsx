@@ -3,8 +3,6 @@ import { Switch } from 'react-native';
 
 import { StashSettingRow } from '../stash-setting-row';
 
-jest.mock('@/global.css', () => ({}));
-
 describe('StashSettingRow', () => {
   let renderer: ReactTestRenderer;
 

@@ -70,7 +70,6 @@ example
 *.aab
 
 # local Expo module build outputs
-modules/iroh-location/web/
 modules/iroh-location/android/.gradle/
 modules/iroh-location/android/build/
 modules/iroh-location/android/src/main/jniLibs/
@@ -78,7 +77,7 @@ modules/iroh-location/android/.cxx/
 modules/iroh-location/ios/headers/
 modules/iroh-location/ios/IrohLocationFFI.xcframework/
 
-# Store screenshots (`just store-shots`): ignore only `raw/`, the bare captures that exist purely
+# Store screenshots: ignore only `raw/`, the bare captures that exist purely
 # to be framed. The framed plates under ios-6.9/ and ipad-13/ stay tracked — they are what gets
 # uploaded, and a listing asset is worth being able to diff.
 store/screenshots/raw/
@@ -86,10 +85,6 @@ store/screenshots/raw/
 # `just cryptid-preview` — the roster gallery. Generated from CRYPTID_FORMS on every
 # run, so it is output, never source; regenerate it rather than reading a stale copy.
 store/cryptid-preview/
-
-# `just island-shots` — captures of the drawer at each detent. A working note for
-# reviewing a UI change, not a listing asset; nothing downstream reads them.
-store/island-preview/
 
 # Run artifacts from the e2e harness: maestro-runner writes HTML/JUnit/Allure reports per test
 # run (pointed at .e2e-reports/ by lib/devices.sh), and run-matrix.sh/soak.sh write their own

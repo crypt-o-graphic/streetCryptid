@@ -9,7 +9,7 @@ import type { MapRegion } from '../../engine/map-engine';
 import { EMPTY_PACKED } from '../../tiles/packed-geometry';
 import { useRegionBundle, type RegionBundle } from '../use-region-bundle';
 
-let mockPlatform = 'web';
+let mockPlatform = 'ios';
 const mockUIJobs: (() => void)[] = [];
 
 function mockImage(): SkImage {
@@ -126,7 +126,7 @@ let root: ReactTestRenderer;
 beforeEach(async () => {
   jest.useFakeTimers();
   jest.clearAllMocks();
-  mockPlatform = 'web';
+  mockPlatform = 'ios';
   mockUIJobs.length = 0;
   mockDrawn.length = 0;
   mockFinish.length = 0;
@@ -149,31 +149,6 @@ async function draw(publication: number): Promise<RegionBundle> {
   expect(latest?.region.publication).toBe(publication);
   return latest!;
 }
-
-it('keeps retired web images alive for queued draws, then releases them exactly once', async () => {
-  const first = await draw(1);
-  const drawn = jest.fn();
-  mockUIJobs.push(() => {
-    expect(first.image?.width()).toBe(1);
-    expect(first.cellImage?.width()).toBe(1);
-    drawn();
-  });
-  const second = await draw(2);
-  const outgoing = await draw(3);
-  const current = await draw(4);
-  expect(first.image?.dispose).not.toHaveBeenCalled();
-  expect(first.cellImage?.dispose).not.toHaveBeenCalled();
-  expect(runOnUI).toHaveBeenCalledTimes(1);
-
-  while (mockUIJobs.length) mockUIJobs.shift()!();
-  expect(drawn).toHaveBeenCalledTimes(1);
-  expect(first.image?.dispose).toHaveBeenCalledTimes(1);
-  expect(first.cellImage?.dispose).toHaveBeenCalledTimes(1);
-  for (const bundle of [second, outgoing, current]) {
-    expect(bundle.image?.dispose).not.toHaveBeenCalled();
-    expect(bundle.cellImage?.dispose).not.toHaveBeenCalled();
-  }
-});
 
 it.each(['ios', 'android'])('keeps immediate wrapper release on %s', async (platform) => {
   mockPlatform = platform;

@@ -25,8 +25,7 @@ How this file is read:
 The open `location` row IS the background-location disclosure Google Play requires before the OS
 prompt, and the store declaration's video records it (docs/play-store/record-location-disclosure-video.md).
 Changing its title, its two cards or its action means re-recording that video and re-checking the
-declaration. The web drivers (store-shots, map-bench, island-preview) also find the button by the
-text "Turn on location".
+declaration.
 -->
 
 ## page

@@ -1,6 +1,6 @@
 //! streetCryptid's map, drawn: one region of tiles, elevation and exploration cells to one
-//! bitmap, on the CPU. The app, the web build (as wasm) and the home screen widgets all call
-//! [`render`], so there is one renderer and one look.
+//! bitmap, on the CPU. The app and the home screen widgets both call [`render`], so there is
+//! one renderer and one look.
 //!
 //! A region is rasterized whole, once: the result is camera-independent, and the map
 //! positions and scales that bitmap for the live camera. The heavy per-pixel work runs once
@@ -74,7 +74,7 @@ pub fn render(input: &RenderInput) -> Result<RegionImage, RenderError> {
 }
 
 /// [`render`], calling `mark` with a stage's name as each one ends (for timing it from
-/// outside: this crate reads no clock, since a browser's wasm has none).
+/// outside: this crate reads no clock).
 pub fn render_marked(
     input: &RenderInput,
     mark: &mut dyn FnMut(&'static str),
@@ -130,11 +130,7 @@ pub fn render_marked(
         height,
         offset: [layout.offset_x as f32, layout.offset_y as f32],
     };
-    let threads = if cfg!(target_arch = "wasm32") {
-        1
-    } else {
-        input.threads.clamp(1, height)
-    };
+    let threads = input.threads.clamp(1, height);
     if threads == 1 {
         field::shade(&inputs, frame, 0..height, &mut rgba);
     } else {

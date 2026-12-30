@@ -4,9 +4,8 @@ import { ONBOARDING_COPY } from '@/copy/onboarding';
 
 import { OnboardingSplash } from '../onboarding-splash';
 
-jest.mock('@/global.css', () => ({}));
 // The Skia half is a separate module (and lazily loaded on web); this pins the screen around it.
-jest.mock('../splash-canvas-loader', () => ({ SplashCanvas: () => null }));
+jest.mock('../splash-canvas', () => ({ SplashCanvas: () => null }));
 jest.mock('react-native-reanimated', () => {
   const { View } = jest.requireActual('react-native');
   const { useRef } = jest.requireActual('react');

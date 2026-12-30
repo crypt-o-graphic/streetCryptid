@@ -12,7 +12,6 @@ import { OnboardingSplash } from '../../components/onboarding-splash';
 import type { CryptidProfile } from '../../core/profile';
 import { AccountOnboardingScreen } from '../account-onboarding-screen';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-router', () => ({ useRouter: () => ({ back: jest.fn() }) }));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),

@@ -24,7 +24,7 @@ import {
   splashPings,
   type SplashRect,
 } from '../core/splash-layout';
-import { SplashCanvas } from './splash-canvas-loader';
+import { SplashCanvas } from './splash-canvas';
 
 /** The words are in `src/copy/onboarding.md`. */
 const COPY = ONBOARDING_COPY.splash;

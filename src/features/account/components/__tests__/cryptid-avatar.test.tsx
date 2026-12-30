@@ -3,8 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { CryptidAvatar } from '../cryptid-avatar';
 
-jest.mock('@/global.css', () => ({}));
-
 describe('CryptidAvatar', () => {
   let renderer: ReactTestRenderer;
 

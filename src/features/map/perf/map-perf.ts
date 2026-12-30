@@ -85,7 +85,7 @@ export interface FrameSummary {
   readonly estimatedDroppedFrames: number;
 }
 
-// Not gated on __DEV__: `just map-bench` measures a production bundle, because a dev bundle's
+// Not gated on __DEV__: a benchmark measures a production bundle, because a dev bundle's
 // React checks would swamp what it is measuring. The variable is statically inlined, so a build
 // without it compiles the runner to a no-op, and `check-release-telemetry.mjs` forbids it on
 // every store profile.

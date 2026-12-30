@@ -4,7 +4,7 @@ version = "0.1.0"
 edition = "2021"
 publish = false
 license = "AGPL-3.0-or-later"
-description = "streetCryptid's map region renderer: tiles, elevation and the cell field to pixels, on the CPU, for the app, the web build and the widgets"
+description = "streetCryptid's map region renderer: tiles, elevation and the cell field to pixels, on the CPU, for the app and the widgets"
 
 [lib]
 name = "sc_map_render"

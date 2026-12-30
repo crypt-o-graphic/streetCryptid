@@ -5,7 +5,6 @@ import type { TransportReport } from '@/features/social/net/transports';
 
 import { TransportDiagnostic } from '../transport-diagnostic';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-symbols', () => ({ SymbolView: () => null }));
 
 const REPORT: TransportReport = {

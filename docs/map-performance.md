@@ -1,5 +1,9 @@
 # Map renderer performance over time
 
+> **Historical.** These measurements are of the TypeScript/Skia region renderer and the web
+> build (`just map-bench`), both removed on 2026-12-29. Regions are now drawn by the Rust
+> renderer (`modules/iroh-location/map-render`); see "Map render pipeline" in `AGENTS.md`.
+
 ## A DEM pixel is not a tile
 
 Reported after #177: square tiles of tone about 42 pt across in forest, and ghost lines

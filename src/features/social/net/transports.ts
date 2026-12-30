@@ -177,8 +177,7 @@ function radioStatus(
 }
 
 export function buildTransportReport(input: TransportInputs): TransportReport {
-  const web = input.platformOS === 'web';
-  const native = input.nativeAvailable && !web;
+  const native = input.nativeAvailable;
   const peers = input.diagnostics?.peers ?? [];
   const friends = new Map(input.friends.map((friend) => [friend.endpointId, friend]));
 
@@ -234,24 +233,20 @@ export function buildTransportReport(input: TransportInputs): TransportReport {
   rows.push({
     id: 'direct',
     label: 'Direct (IP)',
-    status: web
-      ? 'n/a'
-      : !native
-        ? 'unavailable'
-        : !input.transportEnabled.ip
-          ? 'inactive'
-          : directActive
-            ? 'active'
-            : input.nodeReady
-              ? 'available'
-              : 'inactive',
-    detail: web
-      ? 'Not available in the browser build.'
+    status: !native
+      ? 'unavailable'
       : !input.transportEnabled.ip
-        ? TRANSPORT_DISABLED
+        ? 'inactive'
         : directActive
-          ? `${directPaths.filter(({ address }) => address.active).length} active public IP path${directPaths.filter(({ address }) => address.active).length === 1 ? '' : 's'}.`
-          : 'Ready for hole-punched peer-to-peer traffic; no active public IP path observed.',
+          ? 'active'
+          : input.nodeReady
+            ? 'available'
+            : 'inactive',
+    detail: !input.transportEnabled.ip
+      ? TRANSPORT_DISABLED
+      : directActive
+        ? `${directPaths.filter(({ address }) => address.active).length} active public IP path${directPaths.filter(({ address }) => address.active).length === 1 ? '' : 's'}.`
+        : 'Ready for hole-punched peer-to-peer traffic; no active public IP path observed.',
     groups: [
       { label: 'NODE', items: nodeItems(input) },
       {
@@ -277,24 +272,20 @@ export function buildTransportReport(input: TransportInputs): TransportReport {
   rows.push({
     id: 'lan',
     label: 'LAN (mDNS)',
-    status: web
-      ? 'n/a'
-      : !native
-        ? 'unavailable'
-        : !input.transportEnabled.ip
-          ? 'inactive'
-          : lanActive
-            ? 'active'
-            : input.nodeReady
-              ? 'available'
-              : 'inactive',
-    detail: web
-      ? 'Not available in the browser build.'
+    status: !native
+      ? 'unavailable'
       : !input.transportEnabled.ip
-        ? TRANSPORT_DISABLED
+        ? 'inactive'
         : lanActive
-          ? `${lanPaths.filter(({ address }) => address.active).length} active same-network path${lanPaths.filter(({ address }) => address.active).length === 1 ? '' : 's'}.`
-          : 'mDNS and ticket-seeded LAN dialing are ready; no active LAN path observed.',
+          ? 'active'
+          : input.nodeReady
+            ? 'available'
+            : 'inactive',
+    detail: !input.transportEnabled.ip
+      ? TRANSPORT_DISABLED
+      : lanActive
+        ? `${lanPaths.filter(({ address }) => address.active).length} active same-network path${lanPaths.filter(({ address }) => address.active).length === 1 ? '' : 's'}.`
+        : 'mDNS and ticket-seeded LAN dialing are ready; no active LAN path observed.',
     groups: [
       {
         label: 'OS SUPPORT',
@@ -325,18 +316,14 @@ export function buildTransportReport(input: TransportInputs): TransportReport {
   rows.push({
     id: 'ble',
     label: 'BLE mesh',
-    status: web
-      ? 'n/a'
-      : radioStatus(bleAvailable, bleActive, input.transportEnabled.ble, input.nodeReady),
-    detail: web
-      ? 'Not available in the browser build.'
-      : !bleAvailable
-        ? 'No BLE transport is attached to this endpoint.'
-        : !input.transportEnabled.ble
-          ? TRANSPORT_DISABLED
-          : bleActive
-            ? `${Math.max(connectedBlePeers.length, customPaths.filter(({ address }) => address.active).length)} active BLE peer${Math.max(connectedBlePeers.length, customPaths.filter(({ address }) => address.active).length) === 1 ? '' : 's'}.`
-            : `Scanning; ${input.blePeers.length} peer${input.blePeers.length === 1 ? '' : 's'} retained.`,
+    status: radioStatus(bleAvailable, bleActive, input.transportEnabled.ble, input.nodeReady),
+    detail: !bleAvailable
+      ? 'No BLE transport is attached to this endpoint.'
+      : !input.transportEnabled.ble
+        ? TRANSPORT_DISABLED
+        : bleActive
+          ? `${Math.max(connectedBlePeers.length, customPaths.filter(({ address }) => address.active).length)} active BLE peer${Math.max(connectedBlePeers.length, customPaths.filter(({ address }) => address.active).length) === 1 ? '' : 's'}.`
+          : `Scanning; ${input.blePeers.length} peer${input.blePeers.length === 1 ? '' : 's'} retained.`,
     groups: [
       {
         label: 'CAPABILITIES',
@@ -386,14 +373,12 @@ export function buildTransportReport(input: TransportInputs): TransportReport {
   rows.push({
     id: 'nearby',
     label: 'Wi-Fi Aware / Multipeer',
-    status: web
-      ? 'n/a'
-      : input.nearby === null
+    status:
+      input.nearby === null
         ? 'planned'
         : radioStatus(nearbyAvailable, input.nearby.peerCount > 0, true, input.nodeReady),
-    detail: web
-      ? 'Not available in the browser build.'
-      : input.nearby === null
+    detail:
+      input.nearby === null
         ? 'High-bandwidth nearby transport is not implemented yet.'
         : `${input.nearby.peerCount} nearby peer${input.nearby.peerCount === 1 ? '' : 's'}.`,
     groups: [

@@ -1,5 +1,11 @@
 # Bringing the repeater into this repo
 
+## Web build removal (2026-12-29)
+
+The web build is gone: `modules/iroh-location/rust-wasm` left the workspace, with `just build-wasm`,
+the wasm steps in CI and the Chrome-driven tools. Where this document names the wasm bridge, it is
+history.
+
 ## Wake service addition (2026-12-15)
 
 `wake/` is a small Rust service (crate `streetcryptid-wake`, a workspace member) that sends registered

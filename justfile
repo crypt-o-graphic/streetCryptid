@@ -71,10 +71,6 @@ android:
 ios:
     bun run ios
 
-# Open the app in a web browser.
-web:
-    bun run web
-
 # --- Native / prebuild -------------------------------------------------------
 
 # Compile & install a native Android debug build (needs Android SDK + JDK).
@@ -247,79 +243,13 @@ cryptid-preview *args:
 profile-map source="":
     bun scripts/profile-scene.ts {{source}}
 
-# Headless map screenshots — runs the real dot-field pipeline through CanvasKit
-# on the host, no simulator. Needs EXPO_PUBLIC_TILE_URL (just env-pull development).
+# Headless map screenshots — the Rust map renderer on the host, no simulator. Needs EXPO_PUBLIC_TILE_URL (just env-pull development).
 # Highways are off by default so water reads clearly; --legacy-rivers renders the
 # pre-taper river width for a before/after pair.
 #   just map-shot
 #   just map-shot "--out /tmp/shots --places europe,india --zooms 4,7,10,13"
 map-shot *args:
     bun scripts/map-shot.ts {{args}}
-
-# App Store / Play screenshots — drives the REAL app (the web build, Rust core as
-# wasm) in Chrome at exact device metrics, then frames each shot with a headline.
-# Exports the web bundle first, so nothing depends on a dev server staying up.
-#
-# Needs `just build-wasm` to have run at least once, plus Chrome. Tiles go through
-# a local CORS proxy because the tileset sends no Access-Control-Allow-Origin.
-#   just store-shots
-#   just store-shots "--devices ios-6.9 --scenes map,pairing"
-store-shots *args:
-    #!/usr/bin/env sh
-    set -eu
-    out="${SC_SHOTS_BUILD_DIR:-.expo/web-store-shots}"
-    echo "==> tile CORS proxy"
-    bun scripts/tile-proxy.ts &
-    proxy=$!
-    trap 'kill "$proxy" 2>/dev/null || true' EXIT INT TERM
-    echo "==> exporting the web build to $out"
-    # Telemetry is compiled OUT of this bundle: a screenshot run is not a device
-    # under diagnosis, and it would otherwise ship spans to the real collector.
-    EXPO_PUBLIC_TILE_URL="${SC_TILE_PROXY_URL:-http://localhost:8099/planet}" \
-      EXPO_PUBLIC_DEV_TELEMETRY=0 \
-      EXPO_PUBLIC_OTEL_ENDPOINT= \
-      bunx expo export --platform web --output-dir "$out" >/dev/null
-    echo "==> capturing"
-    bun scripts/store-shots.ts --web-build "$out" {{args}}
-
-# Benchmark the map's smoothness on the REAL app: a production web bundle in Chrome
-# at phone metrics with a throttled CPU, driven by the map's own scripted camera.
-# Reports JS-thread long tasks, dropped frames, and time until each view settles.
-#   just map-bench
-#   just map-bench "--cpu 6 --out /tmp/after.json --compare /tmp/before.json"
-map-bench *args:
-    #!/usr/bin/env sh
-    set -eu
-    out="${SC_BENCH_BUILD_DIR:-.expo/web-map-bench}"
-    echo "==> tile CORS proxy"
-    SC_TILE_UPSTREAM="${SC_TILE_UPSTREAM:-https://martin.streetcrypt.id}" bun scripts/tile-proxy.ts &
-    proxy=$!
-    trap 'kill "$proxy" 2>/dev/null || true' EXIT INT TERM
-    echo "==> exporting the web build to $out"
-    EXPO_PUBLIC_TILE_URL="${SC_TILE_PROXY_URL:-http://localhost:8099/planet}"       EXPO_PUBLIC_MAP_PERF_RUN=bench EXPO_PUBLIC_MAP_PERF_DEEP_ZOOM=1       EXPO_PUBLIC_DEV_TELEMETRY=0 EXPO_PUBLIC_OTEL_ENDPOINT=       bunx expo export --platform web --output-dir "$out" >/dev/null
-    echo "==> benchmarking"
-    bun scripts/map-bench.ts --web-build "$out" {{args}}
-
-# Photograph the bottom island at every detent, on the REAL app — the same web
-# build + CanvasKit + wasm path `store-shots` drives, aimed at the drawer rather
-# than at a marketing plate. Safe-area insets are injected, because a browser
-# reports none and the island's bottom clearance is the point.
-#   just island-shots
-#   just island-shots "--insets 59,34 --out /tmp/island --headed"
-island-shots *args:
-    #!/usr/bin/env sh
-    set -eu
-    out="${SC_SHOTS_BUILD_DIR:-.expo/web-island-shots}"
-    echo "==> tile CORS proxy"
-    bun scripts/tile-proxy.ts &
-    proxy=$!
-    trap 'kill "$proxy" 2>/dev/null || true' EXIT INT TERM
-    echo "==> exporting the web build to $out"
-    # Fixtures ON: an island photographed with an empty roster says nothing about
-    # the roster. Telemetry OFF, for the same reason `store-shots` turns it off.
-    EXPO_PUBLIC_TILE_URL="${SC_TILE_PROXY_URL:-http://localhost:8099/planet}"       EXPO_PUBLIC_SCREENSHOT_FIXTURES=1       EXPO_PUBLIC_DEV_TELEMETRY=0       EXPO_PUBLIC_OTEL_ENDPOINT=       bunx expo export --platform web --output-dir "$out" >/dev/null
-    echo "==> capturing"
-    bun scripts/island-preview.ts --web-build "$out" {{args}}
 
 # Run the full local gate: types, lint, formatting, and tests (JS/TS only).
 check: typecheck lint format-check release-telemetry-check test
@@ -399,18 +329,6 @@ trail-stash-client *args:
 # Verify tracked Swift/C and Kotlin UniFFI bindings match the Rust API.
 check-bindings:
     bash scripts/check-uniffi-bindings.sh
-
-# Needs wasm-pack + the wasm32-unknown-unknown target; web/ is a git-ignored build output (README §5).
-# Build the browser WASM bundle (relay-only iroh + in-memory docs) into modules/iroh-location/web/.
-# The workspace's `release` profile is the phone's (thin LTO); the browser bundle was always built
-# with fat LTO, one codegen unit and panic = "abort", which Cargo now takes only from the root, so
-# they are applied here rather than in rust-wasm/Cargo.toml (see /Cargo.toml).
-build-wasm:
-    cd modules/iroh-location/rust-wasm && \
-      CARGO_PROFILE_RELEASE_LTO=fat \
-      CARGO_PROFILE_RELEASE_CODEGEN_UNITS=1 \
-      CARGO_PROFILE_RELEASE_PANIC=abort \
-      wasm-pack build --target web --release --out-dir ../web
 
 # Needs the Android NDK + cargo-ndk. Run after changing the Rust UniFFI surface (see README §3).
 # Regenerate Android jniLibs + Kotlin UniFFI bindings.

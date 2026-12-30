@@ -91,7 +91,6 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 jest.mock('../island-tabs', () => ({ IslandTabs: () => null }));
-jest.mock('@/global.css', () => ({}));
 
 /** The wrapper whose natural height `peek` is derived from — the laid-out View inside the body. */
 function measuredBody(renderer: ReactTestRenderer) {

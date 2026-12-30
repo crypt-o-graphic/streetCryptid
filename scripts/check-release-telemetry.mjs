@@ -44,15 +44,14 @@ const TELEMETRY_KEYS = ['EXPO_PUBLIC_OTEL_ENDPOINT', 'EXPO_PUBLIC_DEV_TELEMETRY'
  *
  * `EXPO_PUBLIC_SCREENSHOT_FIXTURES=1` compiles `@/features/dev/fixtures` in, which appends
  * invented friends and an invented walk to whatever the user really has (see that module, and the
- * resolver rule in `metro.config.js`). It exists so `just store-shots` can photograph a map with
+ * resolver rule in `metro.config.js`). It exists so a screenshot run can photograph a map with
  * people on it; there is no version of a shipping build where putting strangers on a real user's
  * map is a trade-off worth recording, so unlike {@link TELEMETRY_KEYS} this has no entry in
  * {@link ACKNOWLEDGED} to reach for. If you find yourself wanting one, the answer is a separate
  * profile that is not in {@link STORE_PROFILES}.
  *
  * `EXPO_PUBLIC_MAP_PERF_RUN` arms the map's scripted camera benchmark (`perf/use-map-perf-runner.ts`),
- * which flies the map on its own a few seconds after launch. `just map-bench` sets it on a
- * production web bundle; a phone must never move its own map.
+ * which flies the map on its own a few seconds after launch; a phone must never move its own map.
  */
 const FORBIDDEN_KEYS = ['EXPO_PUBLIC_SCREENSHOT_FIXTURES', 'EXPO_PUBLIC_MAP_PERF_RUN'];
 

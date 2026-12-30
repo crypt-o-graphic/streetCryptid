@@ -63,8 +63,7 @@ export function unpackRegionImages(answer: Uint8Array): RegionImages {
 
 /**
  * Draw a region with the Rust renderer (`modules/iroh-location/map-render`): the one renderer
- * the app, the web build and both platforms' widgets share. On a phone the drawing runs off
- * the JS thread; in a browser it is the wasm build of the same code.
+ * the app and both platforms' widgets share. The drawing runs off the JS thread.
  *
  * A binary older than this bundle has no renderer to call, and draws nothing.
  */

@@ -5,7 +5,6 @@ import { ColorThemeRow } from '../color-theme-row';
 import { DistanceUnitsRow } from '../distance-units-row';
 import { FriendConnectionDetailsRow } from '../friend-connection-details-row';
 
-jest.mock('@/global.css', () => ({}));
 const mockSelectUnit = jest.fn();
 const mockSelectTheme = jest.fn();
 const mockShowDetails = jest.fn();

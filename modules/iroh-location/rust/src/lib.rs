@@ -31,7 +31,6 @@ pub mod delivery;
 pub mod dial_gate;
 mod docs;
 mod durable;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod friend_peek;
 /// `friend.pull` spans: a native runtime's receive-side pull, with what it cost against the OS's
 /// background allowance (see the module docs).
@@ -42,7 +41,6 @@ mod h3;
 pub mod isolation;
 /// `location.runtime` spans: the native location runtime reporting itself (see the module docs).
 pub mod location_runtime;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod map_region;
 /// Festival-mesh radio capsules: the outer wrapper that carries an envelope over open
 /// radio without a linkable identity (pure; see `mesh.rs` and `docs/mesh/DESIGN.md`).
@@ -74,20 +72,13 @@ pub mod session_store;
 pub mod sessions;
 mod stash;
 pub mod transport;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod wake_drain;
 pub mod wake_kit;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod wake_publish;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod widget_map;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod widget_picture;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod widget_receive;
-#[cfg(not(target_arch = "wasm32"))]
 pub mod widget_scene;
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) mod widget_tiles;
 
 /// The `mesh_epoch` every DOCS-path envelope carries.

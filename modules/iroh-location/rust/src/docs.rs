@@ -145,10 +145,7 @@ pub fn engine_gone(error: &str) -> bool {
 /// book's secret and kept only so a downgrade finds the same namespace.
 pub const TRAIL_NS_FILE: &str = "trail-namespace.bin";
 
-/// Read a persisted 32-byte namespace id from `path`, or `None` if absent / malformed. Lives
-/// here (shared by both the native and wasm crates via `#[path]`) rather than in `profile`,
-/// which is native-only. On wasm there is no real filesystem, so the read simply yields `None`
-/// and a fresh namespace is minted each time — correct for the ephemeral in-memory store there.
+/// Read a persisted 32-byte namespace id from `path`, or `None` if absent / malformed.
 pub fn read_ns_file(path: &Path) -> Option<[u8; 32]> {
     let bytes = std::fs::read(path).ok()?;
     if bytes.len() != 32 {
@@ -160,7 +157,7 @@ pub fn read_ns_file(path: &Path) -> Option<[u8; 32]> {
 }
 
 /// Persist a 32-byte namespace id to `path` (best-effort; creates parent dirs). Failures are
-/// swallowed by callers, so an unwritable/absent filesystem (e.g. wasm) is a no-op.
+/// swallowed by callers, so an unwritable filesystem is a no-op.
 pub fn write_ns_file(path: &Path, id: &[u8; 32]) -> std::io::Result<()> {
     if let Some(parent) = path.parent() {
         std::fs::create_dir_all(parent)?;
@@ -338,7 +335,6 @@ fn decode_lane_author(key: &[u8]) -> Option<[u8; 32]> {
 
 /// How long one attempt to fetch a stranded slot's bytes may take when the caller sets no tighter
 /// deadline. The stash's own settle loop uses the same figure (`FETCH_TIMEOUT_SECS`).
-#[cfg(not(target_arch = "wasm32"))]
 const STRANDED_FETCH_TIMEOUT_SECS: u64 = 20;
 
 /// A friend's slot whose newest entry is in the replica while the bytes it names are not.
@@ -361,7 +357,6 @@ pub struct StrandedSlot {
 }
 
 /// What one [`TrailDocs::settle_stranded`] pass found and fixed.
-#[cfg(not(target_arch = "wasm32"))]
 #[derive(Debug, Clone, Default, PartialEq, Eq)]
 pub struct SettleReport {
     /// Friend slots whose newest entry had no local bytes when the pass began.
@@ -377,11 +372,9 @@ pub struct SettleReport {
 
 /// The first retry delay after a stranded fetch has failed twice in a row
 /// ([`stranded_retry_delay`]). A pull runs every 5-15 min, so this is "skip the next pull or so".
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const STRANDED_RETRY_BASE_SECS: u64 = 15 * 60;
 /// The longest a stranded slot waits between attempts. Long enough that bytes nobody holds cost a
 /// handful of dials a day, short enough that a friend back from a week away is read the same day.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 const STRANDED_RETRY_CAP_SECS: u64 = 6 * 60 * 60;
 
 /// How long to leave a stranded entry alone after its `failures`-th failed fetch in a row.
@@ -394,7 +387,6 @@ const STRANDED_RETRY_CAP_SECS: u64 = 6 * 60 * 60;
 /// 39 days old), and every one of its pulls over two days ran to the 20 s deadline on them: 213
 /// of 214 pulls, 6 s of CPU and 20 s of radio each, every 5-15 minutes, to bring nothing.
 /// Doubling from [`STRANDED_RETRY_BASE_SECS`] to [`STRANDED_RETRY_CAP_SECS`].
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 pub(crate) fn stranded_retry_delay(failures: u32) -> Duration {
     if failures <= 1 {
         return Duration::ZERO;
@@ -413,13 +405,11 @@ pub(crate) fn stranded_retry_delay(failures: u32) -> Duration {
 /// trying everything once more is exactly the retry a cold start should make. Bounded by what is
 /// stranded right now — [`Self::retain`] drops every hash that is no longer stranded, fetched or
 /// superseded alike. A std lock, never held across an await.
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 #[derive(Debug, Default)]
 pub(crate) struct StrandedBackoff {
     inner: std::sync::Mutex<HashMap<Hash, (u32, Instant)>>,
 }
 
-#[cfg_attr(target_arch = "wasm32", allow(dead_code))]
 impl StrandedBackoff {
     /// Whether `hash` may be asked for at `now`. Unknown hashes always may.
     pub(crate) fn due(&self, hash: &Hash, now: Instant) -> bool {
@@ -452,7 +442,6 @@ impl StrandedBackoff {
 /// needed), then whoever last served that author's entry to us. Asking only the author would
 /// strand exactly the friend whose phone is asleep — the case the stash and the repeaters exist
 /// for. Pure, so the order and the self-exclusion are testable.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stranded_sources(
     dialled: &[iroh::EndpointId],
     namespace_sources: &[iroh::EndpointId],
@@ -477,7 +466,6 @@ pub(crate) fn stranded_sources(
 
 /// How long a settle pass may spend on each fetch: the caller's remaining deadline, capped at
 /// [`STRANDED_FETCH_TIMEOUT_SECS`]. Zero means "no time left; dial nobody".
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn stranded_wait(deadline: Option<Instant>) -> Duration {
     let cap = Duration::from_secs(STRANDED_FETCH_TIMEOUT_SECS);
     match deadline {
@@ -493,7 +481,6 @@ pub(crate) fn stranded_wait(deadline: Option<Instant>) -> Duration {
 /// (iroh-docs gives a record's content one download attempt and never retries), only the slots
 /// differ. A download that reports done is checked against the store, since that is what a read
 /// will see.
-#[cfg(not(target_arch = "wasm32"))]
 pub(crate) async fn fetch_stranded(
     blobs: &BlobsStore,
     downloader: &std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
@@ -754,7 +741,7 @@ pub(crate) fn ticket_peers(ticket: &str) -> Vec<EndpointAddr> {
 }
 
 /// Who is told when friend entries land in the replica. Implemented by the node
-/// (`ReplicaWatch` in [`crate`]); the web build passes none.
+/// (`ReplicaWatch` in [`crate`]); tests may pass none.
 ///
 /// Both calls are made from a namespace's watch task, which iroh-docs' live actor waits on: its
 /// subscriber channels are bounded and it `send().await`s into them, so a watcher that blocks
@@ -912,7 +899,6 @@ pub struct TrailDocs {
     /// [`fetch_stranded`]. Each `Downloader` owns a connection-pool actor that holds a sender to
     /// itself, so dropping the handle never stops it: one per settle pass leaked a pool (with its
     /// channels and preallocated futures) per pass for the life of the process.
-    #[cfg(not(target_arch = "wasm32"))]
     downloader: std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     /// The node-wide docs author we sign entries with (distinct from the envelope `author`,
     /// which is the ed25519 EndpointId encoded into the key).
@@ -955,7 +941,7 @@ impl TrailDocs {
     /// friends too, and a wiped replica comes back as the SAME namespaces rather than orphaning
     /// every friend's read ticket. See [`crate::ns_book`] for the 2026-10-05 incident.
     ///
-    /// Without one (the web build's in-memory store) the namespace id file under `data_dir` is
+    /// Without one (tests on an in-memory store) the namespace id file under `data_dir` is
     /// the only memory, as before. The caller is responsible for having registered the
     /// `Docs`/`Blobs`/`Gossip` protocols on the iroh [`Router`](iroh::protocol::Router).
     ///
@@ -1004,7 +990,6 @@ impl TrailDocs {
         let docs = Self {
             docs,
             blobs,
-            #[cfg(not(target_arch = "wasm32"))]
             downloader: std::sync::OnceLock::new(),
             author,
             own_ns,
@@ -1038,7 +1023,6 @@ impl TrailDocs {
     /// `docs` is expected to be in memory and empty. The author is imported so that an entry
     /// written here has the same id as the app's and replaces it in the slot. Nothing is put
     /// live: [`Self::push`] hands the namespace to the engine with the peers it names.
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn for_publisher(
         docs: Docs,
         blobs: BlobsStore,
@@ -1077,7 +1061,6 @@ impl TrailDocs {
     ///
     /// `docs` is expected to be in memory and empty. There is no namespace of our own here and
     /// nothing is written; the author is one nobody else will see.
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn for_reader(
         docs: Docs,
         blobs: BlobsStore,
@@ -1215,7 +1198,6 @@ impl TrailDocs {
         Ok(hashes)
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn upload_own_latest(
         &self,
         base_url: &str,
@@ -1548,7 +1530,6 @@ impl TrailDocs {
     /// serve ends only on its timeout, so retrying it every pull held every pull to its deadline.
     /// Failures are expected (a sleeping author, a stash that has not received the bytes either)
     /// and are reported, not raised; `deferred` counts the slots left alone this pass.
-    #[cfg(not(target_arch = "wasm32"))]
     pub async fn settle_stranded(
         &self,
         endpoint: &iroh::Endpoint,
@@ -2298,17 +2279,8 @@ impl TrailDocs {
     /// couldn't be opened silently blocked the refresh for everyone after them in the map.
     ///
     /// Returns every `(serving peer, author)` delivered across all namespaces, for `peer.contact`.
-    /// The web replica's refresh; the mobile node goes through [`Self::sync_all_until`].
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
-    pub async fn sync_all(&self, peers: Vec<EndpointAddr>) -> Result<Vec<([u8; 32], [u8; 32])>> {
-        Ok(self
-            .sync_all_until(peers, HashMap::new(), None, &[])
-            .await?
-            .delivered)
-    }
-
-    /// [`Self::sync_all`], stopped at `deadline` when one is given, reporting how each namespace's
-    /// wait ended.
+    ///
+    /// Stopped at `deadline` when one is given, and reports how each namespace's wait ended.
     ///
     /// The deadline exists for the background callers: one pass can wait 25 s for a first event
     /// and then 8 s per idle gap, which is the whole of an iOS background window. A pass cut short
@@ -2374,7 +2346,6 @@ impl TrailDocs {
     }
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl TrailDocs {
     /// A pull for a process short of memory (`friend_peek.rs`): reconcile every namespace with
     /// `peers`, at most `batch` at a time, and return the newest sealed slots.

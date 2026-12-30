@@ -3,8 +3,6 @@ import { Switch } from 'react-native';
 
 import { TransportControls } from '../transport-controls';
 
-jest.mock('@/global.css', () => ({}));
-
 describe('TransportControls', () => {
   let renderer: ReactTestRenderer;
 
