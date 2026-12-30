@@ -206,6 +206,12 @@ name = "peek-probe"
 path = "src/bin/peek-probe.rs"
 required-features = ["cli"]
 
+# Runs `peek-probe`, which only the `cli` feature builds.
+[[test]]
+name = "friend_peek"
+path = "tests/friend_peek.rs"
+required-features = ["cli"]
+
 # Profiles and the noq patch live in the workspace root (/Cargo.toml): Cargo ignores both in a
 # member manifest.
 

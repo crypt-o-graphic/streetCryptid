@@ -109,7 +109,7 @@ describe('MapDrawer grip', () => {
     mockScrollTo.mockClear();
   });
 
-  function render(detent: 'collapsed' | 'full', bodyHeight?: number) {
+  function render(detent: 'collapsed' | 'peek' | 'full', bodyHeight?: number) {
     const onDetentChange = jest.fn();
     act(() => {
       renderer = create(
