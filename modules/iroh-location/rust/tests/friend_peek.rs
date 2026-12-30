@@ -9,7 +9,9 @@
 
 use std::sync::Arc;
 
-use iroh_location::friend_peek::PeekPlan;
+use std::time::Duration;
+
+use iroh_location::friend_peek::{pull_sealed, PeekPlan};
 use iroh_location::{LocationFix, LocationNode};
 
 fn hex(bytes: &[u8]) -> String {
@@ -229,4 +231,54 @@ async fn measure_eleven_friends_over_eight_refreshes() {
         .and_then(|n| n.parse().ok())
         .unwrap_or(11);
     peek_n_friends(friends, 8).await;
+}
+
+/// What a real friend list looks like to a widget: most trails are at the carrier, one is not
+/// (a friend who keeps theirs off the stash), and one of the peers asked is a repeater that is
+/// switched off. Neither may cost the friends who can be read their turn, or the pass its
+/// whole budget.
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn an_uncarried_trail_and_a_dead_carrier_do_not_starve_the_rest() {
+    let phone = start_node().await;
+    let carrier = start_node().await;
+    let mut carried = Vec::new();
+    let mut friends = Vec::new();
+    for i in 0..4 {
+        let friend = start_node().await;
+        friend_who_can_send(&phone, &friend, &carrier).await;
+        let seq = friend.current_seq().await.unwrap() + 1;
+        friend
+            .docs_write_ratcheted(
+                seq,
+                fix_at(now_ms(), 35.0 + i as f64),
+                vec![hex(&phone.endpoint_id())],
+            )
+            .await
+            .expect("the friend publishes");
+        carry(&friend, &carrier).await;
+        carried.push(PeekPlan::namespace_of(&friend.doc_ticket().await.unwrap()).unwrap());
+        friends.push(friend);
+    }
+    // Nobody asked holds this one, and it is first in the book.
+    let mut namespaces = vec![[7u8; 32]];
+    namespaces.extend(carried);
+    let dead = iroh::EndpointAddr::new(iroh::SecretKey::generate().public());
+    let ticket: iroh_tickets::endpoint::EndpointTicket =
+        carrier.ticket().await.unwrap().parse().unwrap();
+    let plan = PeekPlan {
+        namespaces,
+        peers: vec![ticket.endpoint_addr().clone(), dead],
+        relay_urls: Vec::new(),
+        relay_auth_token: String::new(),
+        relay_enabled: false,
+        batch: 0,
+    };
+    // A budget shorter than the dead carrier takes to fail: the trail nobody holds is still
+    // waiting when it runs out, and everyone else must have been read by then.
+    let (sealed, report) = pull_sealed(&plan, Duration::from_millis(1_500)).await;
+    println!("{report:?}");
+    assert_eq!(sealed.len(), 4, "every carried friend was read: {report:?}");
+    for node in friends.into_iter().chain([phone, carrier]) {
+        node.shutdown().await.unwrap();
+    }
 }

@@ -128,7 +128,7 @@ extension Color {
 // MARK: - Loading
 
 enum Loader {
-  private static let pullBudgetMs: UInt64 = 12_000
+  private static let pullBudgetMs: UInt64 = 8_000
   /// Pixels per point for a map. Two, whatever the screen: a widget has about 30 MB.
   static let mapScale: CGFloat = 2
 
@@ -148,11 +148,16 @@ enum Loader {
     // Counted before anything else: a pass iOS kills leaves nothing but this (`WidgetLedger`).
     WidgetLedger.begin()
     let began = Date()
+    // What the core and the drawing report, for the ledger: zero on a pass that got to neither.
+    var (pullMs, tilesMs, drawnMs, namespaces, answered) = (0, 0, 0, 0, 0)
+    var coreAt: UInt64 = 0
     let finish = { (outcome: String, drawing: Bool, drawn: Int, failed: Int) in
       WidgetLedger.end(
         outcome: outcome, drawing: drawing, mapsDrawn: drawn, mapsFailed: failed,
         wallMs: Int(Date().timeIntervalSince(began) * 1000),
-        footprintPeak: SCWidgetMapRenderer.footprintPeak())
+        footprintPeak: SCWidgetMapRenderer.footprintPeak(),
+        pullMs: pullMs, tilesMs: tilesMs, drawMs: drawnMs, corePeak: coreAt,
+        namespaces: namespaces, answered: answered)
     }
     let (seed, status) = WakeShared.identity()
     guard let seed, let root = WakeShared.movedStateRoot, let data = WidgetRoster.file,
@@ -167,6 +172,8 @@ enum Loader {
       stateRoot: root.path, identitySeed: seed, dataPath: data.path, cacheDir: cache.path,
       pull: pull, budgetMs: pullBudgetMs, asks: asks)
     let read = scene.read
+    (pullMs, tilesMs) = (Int(read.totalMs), Int(scene.totalMs))
+    (namespaces, answered) = (Int(read.namespaces), Int(read.answered))
     guard read.outcome != "not_ready" else {
       NSLog("[sc-widget] not_ready friends=\(scene.friends.count)")
       finish("not_ready", false, 0, 0)
@@ -177,6 +184,7 @@ enum Loader {
     scene.maps = []
     let (count, afterCore) = (maps.count, SCWidgetMapRenderer.footprint())
     let corePeak = SCWidgetMapRenderer.footprintPeak()
+    coreAt = corePeak
     WidgetLedger.drawing(footprint: afterCore)
     let megabytes = { (bytes: UInt64) in String(format: "%.1f", Double(bytes) / 1_048_576) }
     var pictures: [MapPicture] = []
@@ -198,6 +206,7 @@ enum Loader {
     // The engine is a JavaScript heap of several megabytes that a widget has no use for
     // between passes, and starting another costs a few milliseconds.
     SCWidgetMapRenderer.endEngine()
+    drawnMs = Int(engineMs + drawMs)
     finish(read.outcome, true, drawn, wanted - drawn)
     NSLog(
       "[sc-widget] \(read.outcome) friends=\(scene.friends.count) opened=\(read.opened) "

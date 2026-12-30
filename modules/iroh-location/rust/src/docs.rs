@@ -74,6 +74,13 @@ use iroh_docs::{
 /// so `sync_all` always returns instead of hanging on a stalled connection.
 const SYNC_IDLE_TIMEOUT_SECS: u64 = 8;
 
+/// The longest a widget's pull waits on one friend's namespace (`pull_sealed_batched`). The
+/// stash answers an open app for every friend in 0.3 s at p50 and 1.3 s at p90 (2026-12-29).
+/// What takes longer is a trail none of the peers asked carries, waited on until a repeater
+/// that is switched off has finished failing to connect: before this bound such a friend cost
+/// the pass its whole budget, on every refresh, and iPhone widget passes averaged 11 s.
+const PEEK_NAMESPACE_WAIT: Duration = Duration::from_secs(4);
+
 /// How long to wait for the *first* event of a reconciliation. Deliberately much longer than
 /// [`SYNC_IDLE_TIMEOUT_SECS`]: a cold headless node has to bring up its endpoint, run net_report,
 /// and either hole-punch or fall back to a relay before it can talk to the stash at all — on
@@ -2377,6 +2384,8 @@ impl TrailDocs {
     /// gossip topic and its share of a connection for as long as it is open; measured
     /// 2026-12-27, a pass that kept all of them cost about 0.6 MB a friend. Nothing can be read
     /// from this replica afterwards.
+    ///
+    /// No namespace gets more than [`PEEK_NAMESPACE_WAIT`] of the pass, whatever is left of it.
     pub async fn pull_sealed_batched(
         &self,
         peers: Vec<EndpointAddr>,
@@ -2389,30 +2398,36 @@ impl TrailDocs {
             ..SyncPass::default()
         };
         let mut sealed = Vec::new();
-        for chunk in namespaces.chunks(batch.max(1)) {
-            let results = join_all(chunk.iter().map(|ns| {
-                let peers = peers.clone();
-                async move {
-                    let result = self.sync_ns(*ns, peers, deadline).await;
-                    let mut read = Vec::new();
-                    if let Some(doc) = self.handles.lock().await.remove(&ns.to_bytes()) {
-                        let _ = self.read_sealed_into(&doc, &mut read).await;
-                        let _ = doc.leave().await;
-                        let _ = doc.close().await;
-                    }
-                    (result, read)
+        // A window, not batches: the next namespace starts when any one ends. In batches, one
+        // namespace nobody could serve held its whole batch, and with one deadline for the pass
+        // every batch after it got no time at all.
+        let slots = tokio::sync::Semaphore::new(batch.max(1));
+        let results = join_all(namespaces.iter().map(|ns| {
+            let peers = peers.clone();
+            let slots = &slots;
+            async move {
+                let _slot = slots.acquire().await;
+                let turn = Instant::now() + PEEK_NAMESPACE_WAIT;
+                let until = Some(deadline.map_or(turn, |end| end.min(turn)));
+                let result = self.sync_ns(*ns, peers, until).await;
+                let mut read = Vec::new();
+                if let Some(doc) = self.handles.lock().await.remove(&ns.to_bytes()) {
+                    let _ = self.read_sealed_into(&doc, &mut read).await;
+                    let _ = doc.leave().await;
+                    let _ = doc.close().await;
                 }
-            }))
-            .await;
-            for (result, read) in results {
-                sealed.extend(read);
-                match result {
-                    Ok((delivered, end)) => {
-                        pass.delivered.extend_from_slice(&delivered);
-                        pass.ends.tally(end);
-                    }
-                    Err(_) => pass.failed += 1,
+                (result, read)
+            }
+        }))
+        .await;
+        for (result, read) in results {
+            sealed.extend(read);
+            match result {
+                Ok((delivered, end)) => {
+                    pass.delivered.extend_from_slice(&delivered);
+                    pass.ends.tally(end);
                 }
+                Err(_) => pass.failed += 1,
             }
         }
         Ok((pass, sealed))

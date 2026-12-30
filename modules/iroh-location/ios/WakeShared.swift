@@ -333,6 +333,11 @@ enum WidgetLedger {
   ]
   private static let gauges = [
     "wall_ms_total", "wall_ms_max", "footprint_peak_max", "died_footprint_max",
+    // Where a pass's time and memory went: the pull, the tiles, the drawing; the peak when the
+    // core answered (against `footprint_peak_max`, which includes the drawing); and how many
+    // friends' trails were asked for and answered.
+    "pull_ms_total", "pull_ms_max", "tiles_ms_total", "tiles_ms_max", "draw_ms_total",
+    "core_peak_max", "namespaces", "answered",
   ]
 
   private static func bump(_ defaults: UserDefaults, _ name: String, by amount: Int = 1) {
@@ -387,7 +392,8 @@ enum WidgetLedger {
   /// A pass has ended. `drawing` says whether it reached `drawing(footprint:)`.
   static func end(
     outcome: String, drawing: Bool, mapsDrawn: Int, mapsFailed: Int, wallMs: Int,
-    footprintPeak: UInt64
+    footprintPeak: UInt64, pullMs: Int = 0, tilesMs: Int = 0, drawMs: Int = 0,
+    corePeak: UInt64 = 0, namespaces: Int = 0, answered: Int = 0
   ) {
     guard let defaults else { return }
     lock.lock()
@@ -399,6 +405,14 @@ enum WidgetLedger {
     bump(defaults, "wall_ms_total", by: wallMs)
     raise(defaults, "wall_ms_max", to: wallMs)
     raise(defaults, "footprint_peak_max", to: Int(footprintPeak))
+    bump(defaults, "pull_ms_total", by: pullMs)
+    raise(defaults, "pull_ms_max", to: pullMs)
+    bump(defaults, "tiles_ms_total", by: tilesMs)
+    raise(defaults, "tiles_ms_max", to: tilesMs)
+    bump(defaults, "draw_ms_total", by: drawMs)
+    raise(defaults, "core_peak_max", to: Int(corePeak))
+    bump(defaults, "namespaces", by: namespaces)
+    bump(defaults, "answered", by: answered)
     defaults.set(outcome, forKey: prefix + "last_outcome")
     defaults.set(Int(footprintPeak), forKey: prefix + "last_footprint_peak")
     if defaults.integer(forKey: prefix + "open_pid") == Int(getpid()) {

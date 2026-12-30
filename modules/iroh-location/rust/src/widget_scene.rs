@@ -26,6 +26,12 @@ use crate::LocationNode;
 /// may run out: it draws from as much as arrived (the overview first), and the next one
 /// carries the download on from there.
 const BUNDLE_WAIT: Duration = Duration::from_secs(8);
+/// How long one refresh may spend waiting on tiles, all its maps and place names together.
+/// Each wait was its own eight seconds, one after another: a friends map of four stops and a
+/// place name for each of fifteen friends could wait minutes on a cold cache, and an iPhone
+/// pass ran 30 s (2026-12-29), which is about where WidgetKit ends one. Past this, what is on
+/// disk is drawn and the next refresh carries the downloads on.
+const TILES_WAIT: Duration = Duration::from_secs(10);
 /// The ground widget's width, in metres.
 const GROUND_M: f64 = 1_050.0;
 /// One friend's map, in metres.
@@ -281,6 +287,8 @@ async fn scene_from(
         widget.bundles_dropped = tracing::field::Empty,
         widget.total_ms = tracing::field::Empty,
     );
+    let tiles_until = started + TILES_WAIT;
+    let tile_wait = || BUNDLE_WAIT.min(tiles_until.saturating_duration_since(Instant::now()));
     let mut positions = read.friends.clone();
     positions.sort_by_key(|friend| std::cmp::Reverse(friend.sealed_ms));
     let explored = widget_map::explored_cells(&data.explored);
@@ -353,7 +361,7 @@ async fn scene_from(
             } else {
                 Depth::Places
             };
-            let tiles = frame.tiles(&mut cache, depth, BUNDLE_WAIT).await;
+            let tiles = frame.tiles(&mut cache, depth, tile_wait()).await;
             // No map is fogged: a widget shows the whole map. The ground still says how much
             // of it we have walked, as a number.
             let walked = (ask.kind == "ground").then(|| frame.walked(&explored));
@@ -423,14 +431,14 @@ async fn scene_from(
             continue;
         }
         let frame = name_frame(friend.lat, friend.lon);
-        let tiles = frame.tiles(&mut cache, Depth::Places, BUNDLE_WAIT).await;
+        let tiles = frame.tiles(&mut cache, Depth::Places, tile_wait()).await;
         if let Some(name) = widget_map::place_name(&tiles.places, friend.lat, friend.lon) {
             places.insert(friend.endpoint.clone(), name);
         }
     }
     if let (None, Some((lat, lon))) = (&own_place, own) {
         let tiles = name_frame(lat, lon)
-            .tiles(&mut cache, Depth::Places, BUNDLE_WAIT)
+            .tiles(&mut cache, Depth::Places, tile_wait())
             .await;
         own_place = widget_map::place_name(&tiles.places, lat, lon);
     }

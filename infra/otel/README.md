@@ -423,7 +423,12 @@ process, and are recorded three ways because that process can be ended at any li
   or the tiles) and `widget_died_draw` (drawing maps), `widget_died_footprint_max` (bytes, the
   footprint a pass that died drawing had when the core answered), `widget_footprint_peak_max`
   and `widget_last_footprint_peak` (bytes; the limit is about 30 MB), `widget_maps_drawn` /
-  `_failed`, `widget_not_ready`, `widget_wall_ms_total` / `_max`, `widget_open` (passes open
+  `_failed`, `widget_not_ready`, where a pass's time went (`widget_pull_ms_total` / `_max`,
+  `widget_tiles_ms_total` / `_max`, `widget_draw_ms_total`), `widget_core_peak_max` (bytes, the
+  peak when the core answered: against `widget_footprint_peak_max` it says whether the pull
+  or the drawing is the high point), `widget_namespaces` and `widget_answered` (friends'
+  trails asked for and answered, summed over passes: far apart means the pull is not
+  reaching friends), `widget_wall_ms_total` / `_max`, `widget_open` (passes open
   now; above zero with an old `widget_last_age_ms` is a death not counted yet) and
   `widget_last_outcome`. A death is memory or WidgetKit's time limit; a peak near the limit
   says which. Android's widget runs in the app's process and is covered by `process.memory`.
