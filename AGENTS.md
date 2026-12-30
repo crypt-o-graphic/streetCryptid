@@ -683,6 +683,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   cannot build the XCFramework, so a checkout can carry today's bindings against a weeks-old
   binary. The symptom is not obvious: two `iroh_locationFFI.h` headers disagree and the Swift fails
   with "missing argument for parameter 'onSync'" inside generated code you did not touch.
+  The other way round is quieter still: a doc comment on an exported function is part of its
+  UniFFI checksum, so rebuilding the library after editing only a comment, without
+  `scripts/generate-uniffi-bindings.sh`, builds cleanly and then aborts two seconds into launch
+  with "UniFFI API checksum mismatch" (2026-12-30, `map_tile_decode`).
 
 - **Do not add a battery-optimisation prompt to "fix" Android background reliability without
   re-checking this first.** Android already restores sharing on its own: expo-task-manager's
@@ -1135,10 +1139,16 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
 
 ## Map render pipeline
 
-**There is one map renderer, in Rust, and no benchmark for it yet.** `just map-bench` drove the
-web build in Chrome and went with it. Until a phone benchmark exists, time a region with
-`map-render-shot <dump>.json --repeat 5 --threads 4` (below) and read the app's own region timings
-on a device. `EXPO_PUBLIC_MAP_PERF_RUN` still arms the map's scripted camera
+**There is one map renderer, in Rust. Measure loading with `bun scripts/map-load-bench.ts` before
+and after any change to how tiles are fetched, stored or handed to a region.** It runs the real
+source chain and `MapEngine` (no drawing) through a throttled proxy in front of the tile server
+(`--links lte,poor,wifi,flaky`), and prints per place when the first picture came, when the view
+had no hole, when it was all at the wanted zoom, when its buildings were in, and when the build
+resolved; `--compare old.json` diffs two runs, `--planet <url>` puts the map server's replay
+server (`cmd/fixture-server -replay`) in front for a wire format production does not serve yet,
+and `--v3` makes the proxy answer 404 to `/bundle/v4`. It needs `EXPO_PUBLIC_TILE_URL` and never
+prints it. Time the renderer itself with `map-render-shot <dump>.json --repeat 5 --threads 4`
+(below). `EXPO_PUBLIC_MAP_PERF_RUN` still arms the map's scripted camera
 (`perf/use-map-perf-runner.ts`) in any bundle and is in `FORBIDDEN_KEYS`.
 
 - **Map regions are drawn in Rust, off the JS thread** (`modules/iroh-location/map-render`,
@@ -1169,6 +1179,82 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   newest waiter first, an idle warm holds at most one download even after its abort, and idle warming
   stays below `DATA_ZOOM_FULL_DETAIL_ZOOM` — lowering that threshold silently made it warm 22 MiB
   bundles.
+  Idle warming also waits until no build is running (`MapEngine.quiet`): the camera settles
+  the moment a pinch ends, which is when the region on screen starts its download, and a warm
+  started then took one of the two stream slots and half the link from it.
+- **The link belongs to the view on screen: a download the map no longer wants stops for one it
+  wants now** (`streaming-bundle-source.ts`, `GeometrySource.want`). Newest-first only ordered the
+  waiters. A pan from a wide view of Tokyo to Kyoto, four seconds into Tokyo's download, waited for
+  one of Tokyo's two 30 MB streams to finish and then shared the link with the other: 32 s to
+  anything on screen and 39 s to sharp over LTE, against 5 s for Kyoto alone. (Measure a pan with
+  `--after tokyo-wide:4` on `scripts/map-load-bench.ts`; `--no-want` is how it was.) The engine now
+  says which tiles a region wants, when it builds one and again when it retries a missing tile,
+  and the stream source runs only the freshest: a
+  stream wanted more than 750 ms before the newest is stopped, keeps its bytes in the resume
+  journal, and is started again (a `Range` request) once nothing fresher is running or waiting.
+  Rules that keep it from thrashing: everything a region needs is wanted in ONE call, and the
+  decision runs after that call, so the bundles of one view never stop each other; a retry wants
+  the whole region, not the missing tile alone; asking for a tile does not say it is wanted, so
+  idle warming never stops a view's download and is the first to stop. Anything new that builds
+  regions for the screen must go through `buildRegion` (which says `want`), and anything that
+  downloads speculatively must not.
+- **A region is drawn from whatever has arrived, tile by tile, and one tile never takes the rest
+  with it** (`engine/region-ground.ts`, `MapEngine.buildRegion`). The first Rust build awaited
+  every tile of the rect and then drew once: dense ground showed one stretched old bitmap for the
+  whole download (Tokyo, 41 MB: 23 s to anything sharp on LTE, 115 s on a poor link), and one
+  failed tile threw away every tile that had landed. Each tile now has a slot filled by the best
+  of: the whole tile, as much of it as its stream has sent, or its z13 parent from the stream's
+  overview; a tile with none is a hole (`MapRegion.holes`, drawn as the hex skeleton) and is
+  retried alone. Pictures of what has landed are published while the rest is on the wire
+  (`MapRegion.partial`), paced by `EnginePacing` so a stream of arrivals is not a stream of
+  renders. A parent stands in for a whole z13 family until every child in the region has
+  something finer, because a parent drawn beside its own child covers it.
+- **A tile is readable the moment its own bytes are in, not when its stage is** (`EntryScan` in
+  `tiles/bundle-stream.ts`, `LiveBundle` in `tiles/bundle-fetch.ts`). A z10 bundle is 256 z14
+  tiles per stage and a view wants about a dozen; waiting for the stage's checksum made every
+  one of them as late as the last. The decoder reports each entry as its last byte arrives, the
+  bundle source hands it to whoever asked for that tile, and the stage is still verified when it
+  is whole (a stage that fails its hash rejects the bundle and stores nothing; a tile handed
+  over early whose bytes cannot be read fails in the decoder, `mapTileDecode` answering with
+  nothing, so it is a hole that is fetched again and never a blank tile). The decoder is fed BEFORE the resume journal is appended, and stages are written
+  to the store beside the download, in order, never in its way: a bundle resolves only once it is
+  stored, but nothing on the way to the screen waits for SQLite.
+- **The client asks `/bundle/v4` and falls back to v3 only on 404/405, remembered for six hours**
+  (`StreamingBundleSource`, `V4_RETRY_MS`). SCB4 is SCB3's framing with a z14 request sent as z13
+  ground, z14 ground, z14 buildings, z14 labels: streets, water and parks are what a map is read
+  by and are a quarter of the bytes, so they go first. A z14 tile is stored as up to three rows
+  (`sourceId`, `#buildings`, `#labels`), all stamped with one `fetchedAt` per download; it is
+  fresh only when its labels row is as new as its first row, and a buildings row older than the
+  first row is ignored, so a v3 download over a v4 one (or a refresh that stopped part way) never
+  reads as a whole tile. **Rows without their labels row are a preview, never the tile**: a
+  download that died after its ground stage used to be served offline as the tile, was decoded
+  and cached as one, and its buildings and labels were never asked for again. `getTileBytes`
+  rejects for such a tile and `getPreviewTiles` hands the rows over to be drawn while it is
+  fetched. SCB4's z13 overview is ground only and is NOT stored as the z13 tiles.
+  A ground-only tile changes pixels when its buildings land; from then on (`pixels` in
+  `RegionGround`) the whole tile adds labels alone and the bitmap is reused. Any other failure is
+  retried on the same route: one stray 404 once put a phone on v1 until it was force-quit.
+- **Every decode Rust keeps has one owner in JS, and the owner lets go of it** (`forgetTiles`).
+  The Rust tile store belongs to the process and holds a decode under a key until JS forgets it
+  or its 48 MiB budget pushes it out. A whole tile is the tile cache's, which forgets on eviction
+  and all at once on unmount (`CachedGeometrySource.release`, or an off-screen map leaves its
+  tiles behind). A stage decode is its `RegionGround`'s: forgotten when it is turned away, when
+  the region is whole, and when the region is replaced or its map goes (`releaseStages(true)`).
+  A picture never names a key that is about to be forgotten: once a retry fills the last hole
+  the region is drawn from whole tiles, then the stage decodes go.
+- **A picture of a region that is still loading does not count as that region** (`use-map-engine.ts`).
+  It carries the region's final spec, so a nudge inside it looked like nothing to build, while
+  the listeners completing it died with the effect: the map stayed on the holed picture with the
+  loading grid off. A commit over a `partial` region always builds.
+- **The loading grid is drawn wherever the camera can get to, not only around the committed
+  view** (`render/loading-hex-grid.tsx`, `reachBoxes`). Its rect follows the committed camera,
+  and the camera on screen leaves that without a commit: "locate me" from Tokyo to Hakone flies
+  eighty views in a third of a second, and the lattice stopped three and a half views out, so
+  the flight and the moment after it were bare background (black in the dark theme) where the
+  grid should have been. The lattice now continues around the rect as four more rectangles.
+  Keep them apart from the ones cut around the built map: Skia rejects a rectangle by its
+  bounds, which is what makes the grid free while the map covers the screen, and one rectangle
+  for everything would be a full-screen shader pass under an opaque bitmap on every frame.
 - **Regions are rasterized off React's render path, newest first** (`render/use-region-bundle.ts`).
   A region superseded before its work starts is never drawn; a cache hit lands during render; a
   bitmap that finishes after its successor arrived is still shown, or a pan never shows one.
@@ -1196,6 +1282,13 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms
   get real footprints; `SC_SHOT_TILE_ZOOM=13 bun scripts/map-shot.ts --places queenanne` shows the
   blobs.
+- **A building is shown by its own size, never by its feature's** (`buildings_path` in
+  `map-render/src/overlays.rs`). The bake merges a tile's buildings into a few features of
+  thousands of polygons each. Testing a feature's first ring against `BUILDING_MIN_PX` (the TS
+  renderer did too) drew one tile's whole city and left the next tile nearly bare: at z14.6
+  over Tokyo, tile-edged blocks of dense dark footprints beside pale ones, which reads as an
+  exploration or cache fault and is neither. A polygon is an outer ring and the holes after it;
+  holes follow their outer ring.
 - **A persisted "no tile" is not trusted for the tile TTL** (`BundleFetchOptions.emptyTtlMs`). A 404
   from a route or bake that is not live yet looks exactly like a sparse tile; the terrain store
   kept such answers for 30 days and drew relief in only some DEM tiles of a view (straight edges on
@@ -1231,6 +1324,10 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   and was jetsammed 7-11 times a day while its own limit had 2.8 GB to spare (the phone was short,
   and the biggest background process goes first), and a killed process stops sharing. Do not
   shorten the delay to "at once": a remount is a new engine and empty caches, reopening on the user.
+  The unmount also calls `MapEngine.release()`: a region with a tile that never arrives retries
+  every 30 s for as long as it is the engine's newest, and until 2026-12-30 nothing ended that,
+  so an unmounted map kept its engine, its region and a download loop alive for the life of the
+  process. Anything new the engine repeats on a timer must stop at `release`.
   Do not lengthen it past iOS's hold either: a parked iPhone is suspended within seconds off
   screen, and a suspended process runs no JS timer and gets no memory warning, so
   `ProcessFootprintSampler` holds it awake 25 s under a background task for the release to run.

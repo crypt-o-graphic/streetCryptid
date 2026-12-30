@@ -1170,6 +1170,10 @@ nothing ticks but the one settle timer):
 | `map.regions.cached` / `.retired` / `.images`                                              | region bitmaps cached, waiting to be released, and distinct alive |
 | `map.regions.bytes`                                                                        | those bitmaps at RGBA (CPU copies; Skia's own caches are extra)   |
 | `hermes.heap_bytes` / `.allocated_bytes` / `.malloc_estimate_bytes` / `.va_bytes` / `.gcs` | the JS heap, from `HermesInternal.getInstrumentedStats`           |
+| `map.store.tiles` / `.bytes` / `.evicted`                                                  | tiles the Rust renderer holds (48 MiB budget), and dropped so far |
+| `map.load.renders` / `.render_ms_sum` / `.render_ms_max`                                   | regions drawn; the max is since the last sample, the rest totals  |
+| `map.load.cold` / `.partial` / `.failed`                                                   | cold regions drawn whole, pictures of a region still loading, and |
+|                                                                                            | regions the renderer gave nothing back for                        |
 
 Caches register while mounted (`registerMapMemory`) and are summed per owner. Read
 `map.*.bytes + hermes.heap_bytes` against `process.footprint`'s `footprint_bytes` (iOS) or
@@ -1209,6 +1213,35 @@ release gave it back:
 ```traceql
 # The map's caches and the JS heap at each transition, one phone.
 { name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
+```
+
+### How long ground takes to appear: `map.region`
+
+Until 2026-12-30 nothing recorded this: when the Rust renderer shipped and Tokyo took a minute to
+appear on two phones, the fleet could say how much memory the map held and nothing about how long
+a region took to fetch, build or draw. `map.region` (`src/features/map/perf/map-load.ts`) is one
+span per COLD region drawn whole, meaning its tiles were not all in memory, so the tile database
+or the network was involved. Warm redraws and the partial pictures drawn while a region streams
+are counted on `map.memory` (`map.load.*` above), never recorded one by one: there can be one a
+second while a finger moves.
+
+| attribute                       | what                                                                  |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `map.zoom` / `map.tile_zoom`    | the camera zoom the region was built for, and its data zoom           |
+| `map.tiles` / `map.mask_px`     | tiles in the region's rect, and mask pixels (what the renderer walks) |
+| `map.source_ms`                 | tiles: database or network, and the decode                            |
+| `map.cells_ms`                  | the exploration cell field                                            |
+| `map.pack_ms` / `map.render_ms` | JS packing the job, and Rust drawing it (off the JS thread)           |
+| `map.load_ms`                   | from the build starting to the picture being ready to show            |
+| `map.relief` / `map.drawn`      | whether elevation was drawn, and whether the renderer answered        |
+
+`map.source_ms` is the network on a cold bundle and should be most of `map.load_ms`; a
+`map.render_ms` in the seconds is the renderer. `map.load.failed` climbing is a binary older than
+its bundle, or tiles evicted from the Rust store faster than they are restored (`map.store.evicted`).
+
+```traceql
+# The slowest cold regions on one phone, and where the time went.
+{ name = "map.region" && resource.service.instance.id = "84f86b144a" && span.map.load_ms > 5000 } | select(span.map.zoom, span.map.tiles, span.map.source_ms, span.map.render_ms, span.map.load_ms, span.map.relief)
 ```
 
 ## Is the network healthy? (`net.health`)
