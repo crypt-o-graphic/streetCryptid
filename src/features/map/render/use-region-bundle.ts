@@ -2,8 +2,6 @@
 
 import type { SkImage } from '@shopify/react-native-skia';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import { Platform } from 'react-native';
-import { runOnUI } from 'react-native-worklets';
 
 import type { MapPalette } from '../core/types';
 import type { MapRegion } from '../engine/map-engine';
@@ -14,8 +12,8 @@ import {
   perfNow,
   type RegionRenderTiming,
 } from '../perf/map-perf';
+import { drawRegion, type RegionImages } from './region-image';
 import { RegionRenderCache } from './render-bundle-cache';
-import { makeCellStateImage, makeRegionTextures, renderRegionImage } from './region-shader';
 
 export interface RegionBundle {
   region: MapRegion;
@@ -27,7 +25,6 @@ export interface RegionBundle {
 
 export interface RegionBundleOptions {
   readonly palette: MapPalette;
-  readonly lutImage: SkImage | null;
   readonly explorationEnabled: boolean;
   readonly highwaysEnabled: boolean;
   readonly transitEnabled: boolean;
@@ -36,24 +33,12 @@ export interface RegionBundleOptions {
 
 const REGION_RENDER_CACHE_CAPACITY = 3;
 
-type RegionImages = { image: SkImage | null; cellImage: SkImage | null };
-
 /**
- * Release a region's bitmaps. They are full-screen CPU copies (`renderPicture`'s `ui` path) behind
+ * Release a region's bitmaps. They are full-screen CPU images (the Rust renderer's pixels) behind
  * JSI wrappers Hermes thinks are tiny, so nothing else ever frees them: before this, panning grew
  * the native heap ~80 MB every 30 s and a Pixel 10 was killed at 3.5 GB.
  */
 function disposeImages(value: RegionImages): void {
-  if (Platform.OS === 'web') {
-    // Web recordings still read JS image handles in queued draws. Retire on
-    // the same queue, after those draws and the old mapper's stop.
-    runOnUI(() => {
-      'worklet';
-      value.image?.dispose();
-      value.cellImage?.dispose();
-    })();
-    return;
-  }
   // Native recordings own the images, independently of these JS wrappers.
   value.image?.dispose();
   value.cellImage?.dispose();
@@ -79,14 +64,8 @@ export function useRegionBundle(
   region: MapRegion | null,
   options: RegionBundleOptions
 ): RegionBundle | null {
-  const {
-    palette,
-    lutImage,
-    explorationEnabled,
-    highwaysEnabled,
-    transitEnabled,
-    structuresEnabled,
-  } = options;
+  const { palette, explorationEnabled, highwaysEnabled, transitEnabled, structuresEnabled } =
+    options;
   const cache = useMemo(
     () => new RegionRenderCache<RegionImages>(REGION_RENDER_CACHE_CAPACITY),
     []
@@ -154,103 +133,93 @@ export function useRegionBundle(
   // back) is answered during render, so it swaps in the same frame as before.
   const hit = useMemo<RegionBundle | null>(() => {
     if (!region) return null;
-    const cached = cache.get(region, lutImage, layerKey);
+    const cached = cache.get(region, palette, layerKey);
     if (!cached) return null;
     const timing = { cacheHit: true, maskMs: 0, cellTextureMs: 0, rasterMs: 0, totalMs: 0 };
     emitMapPerfEvent('region-render', perfDetail(region, timing, null));
     return { region, ...cached, timing };
-  }, [region, lutImage, layerKey, cache]);
+  }, [region, palette, layerKey, cache]);
+
+  /**
+   * One region is drawn at a time, and at most one waits: the newest. The renderer runs off
+   * the JS thread on a phone, so without this a pan would start a render per published region
+   * and have them fight for the same cores; with it, a region superseded while it waits is
+   * never drawn, and the one being drawn always finishes and is shown.
+   */
+  const drawing = useRef(false);
+  const waiting = useRef<(() => void) | null>(null);
 
   useEffect(() => {
     const ticket = ++generation.current;
     if (!region || hit) return;
 
     const measure = isMapPerfRunEnabled();
-    const timers: ReturnType<typeof setTimeout>[] = [];
-    const later = (step: () => void) => {
-      timers.push(
-        setTimeout(() => {
-          if (ticket === generation.current) step();
-        }, 0)
-      );
-    };
-    later(() => {
+    const start = () => {
+      // Superseded while it waited (a newer region, or a cache hit): never drawn.
+      if (ticket !== generation.current || !mounted.current) {
+        const next = waiting.current;
+        waiting.current = null;
+        drawing.current = false;
+        next?.();
+        return;
+      }
+      drawing.current = true;
       const started = measure ? perfNow() : 0;
-      const textures = makeRegionTextures(region, { highways: highwaysEnabled });
-      const maskMs = measure ? perfNow() - started : 0;
-      const cellStarted = measure ? perfNow() : 0;
-      const cellImage = makeCellStateImage(region);
-      const cellTextureMs = measure ? perfNow() - cellStarted : 0;
-      // The bitmap is its own task: whatever queued behind the textures runs first.
-      // Once the textures exist the bitmap is always finished, even if a newer
-      // region arrived meanwhile — otherwise a steady stream could starve it.
-      timers.push(
-        setTimeout(() => {
-          const rasterStarted = measure ? perfNow() : 0;
-          const image =
-            textures.mask && textures.ground && textures.terrain && cellImage && lutImage
-              ? renderRegionImage({
-                  region,
-                  palette,
-                  maskImage: textures.mask,
-                  groundImage: textures.ground,
-                  terrainImage: textures.terrain,
-                  hasElevation: textures.hasElevation,
-                  cellImage,
-                  lutImage,
-                  explorationEnabled: renderExploration,
-                  transitEnabled,
-                  structuresEnabled,
-                })
-              : null;
-          const rasterMs = measure ? perfNow() - rasterStarted : 0;
-          // The feature textures are inputs to that one raster and nothing else. Disposing the
-          // wrappers only drops references; anything the raster still holds stays alive.
-          textures.mask?.dispose();
-          textures.ground?.dispose();
-          textures.terrain?.dispose();
-          const timing = {
-            cacheHit: false,
-            maskMs,
-            cellTextureMs,
-            rasterMs,
-            totalMs: measure ? perfNow() - started : 0,
-          };
-          emitMapPerfEvent('region-render', perfDetail(region, timing, textures.hasElevation));
-          // Finished after the map unmounted: nothing will draw it or release it later.
-          if (!mounted.current) {
-            disposeImages({ image, cellImage });
-            return;
-          }
-          if (image && cellImage && lutImage) {
-            const evicted = cache.set(region, lutImage, layerKey, { image, cellImage });
-            if (evicted) retired.current.add(evicted);
-          } else {
-            // Never cached, so never looked up again: released once it is off screen.
-            retired.current.add({ image, cellImage });
-          }
-          // Shown even when a newer region is already on its way: it is newer than
-          // what is on screen, and holding it back until the stream of regions
-          // paused is how the map sat on one bitmap through a whole pan.
-          const bundle = { region, image, cellImage, timing };
-          setRendered((prev) =>
-            prev && prev.region.publication > region.publication ? prev : bundle
-          );
-        }, 0)
-      );
-    });
-    return () => {
-      // Only work not yet started is dropped; a bitmap in progress completes (above).
-      if (timers.length === 1) clearTimeout(timers[0]);
+      const draw = drawRegion(region, {
+        palette,
+        exploration: renderExploration,
+        highways: highwaysEnabled,
+        transit: transitEnabled,
+        structures: structuresEnabled,
+      });
+      void draw.images.then(({ image, cellImage }) => {
+        const totalMs = measure ? perfNow() - started : 0;
+        const timing = {
+          cacheHit: false,
+          maskMs: draw.packMs,
+          cellTextureMs: 0,
+          rasterMs: Math.max(0, totalMs - draw.packMs),
+          totalMs,
+        };
+        emitMapPerfEvent('region-render', perfDetail(region, timing, region.elevation != null));
+        const next = waiting.current;
+        waiting.current = null;
+        drawing.current = false;
+        // Finished after the map unmounted: nothing will draw it or release it later.
+        if (!mounted.current) {
+          disposeImages({ image, cellImage });
+          return;
+        }
+        if (image && cellImage) {
+          const evicted = cache.set(region, palette, layerKey, { image, cellImage });
+          if (evicted) retired.current.add(evicted);
+        } else {
+          // Never cached, so never looked up again: released once it is off screen.
+          retired.current.add({ image, cellImage });
+        }
+        // Shown even when a newer region is already on its way: it is newer than
+        // what is on screen, and holding it back until the stream of regions
+        // paused is how the map sat on one bitmap through a whole pan.
+        const bundle = { region, image, cellImage, timing };
+        setRendered((prev) =>
+          prev && prev.region.publication > region.publication ? prev : bundle
+        );
+        next?.();
+      });
     };
+    if (drawing.current) {
+      waiting.current = start;
+      return;
+    }
+    // Claimed now, started on the next task: whatever is queued behind this render runs first.
+    drawing.current = true;
+    setTimeout(start, 0);
   }, [
     region,
     hit,
     renderExploration,
     layerKey,
     palette,
-    lutImage,
-    explorationEnabled,
     highwaysEnabled,
     transitEnabled,
     structuresEnabled,

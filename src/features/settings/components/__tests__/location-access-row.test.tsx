@@ -3,7 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { LocationAccessRow } from '../location-access-row';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-symbols', () => ({ SymbolView: () => null }));
 
 describe('LocationAccessRow', () => {

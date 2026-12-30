@@ -3,7 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { usePairingRepeaterOffer, type PairingRepeaterOffer } from '../pairing-repeater-offer';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('react-native-safe-area-context', () => ({
   useSafeAreaInsets: () => ({ top: 0, bottom: 0, left: 0, right: 0 }),
 }));

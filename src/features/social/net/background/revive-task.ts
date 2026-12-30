@@ -248,7 +248,7 @@ function tryKv(): PersistentKV | null {
 
 /** True when this platform + build can actually host the revive fence. */
 export function isReviveFenceAvailable(): boolean {
-  return Platform.OS !== 'web' && tryTaskManager() !== null && tryLocation() !== null;
+  return tryTaskManager() !== null && tryLocation() !== null;
 }
 
 /**
@@ -277,7 +277,7 @@ export function isReviveFenceAvailable(): boolean {
  */
 export function defineReviveTask(run: (parent?: SpanContext) => Promise<void>): void {
   const taskManager = tryTaskManager();
-  if (!taskManager || Platform.OS === 'web') return;
+  if (!taskManager) return;
   taskManager.defineTask(REVIVE_FENCE_TASK, ({ data, error }) =>
     withEventLogLaunchContext('background', async () => {
       const telemetry = getTelemetry();
@@ -456,7 +456,6 @@ export async function armReviveFence(
 
 /** Remove the fence. Idempotent; safe when it was never armed. */
 export async function disarmReviveFence(): Promise<void> {
-  if (Platform.OS === 'web') return;
   const location = tryLocation();
   const taskManager = tryTaskManager();
   if (!location || !taskManager) return;

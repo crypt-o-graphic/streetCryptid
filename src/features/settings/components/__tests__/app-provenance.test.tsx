@@ -3,8 +3,6 @@ import { Text } from 'react-native';
 
 import { AppProvenanceDetails } from '../app-provenance';
 
-jest.mock('@/global.css', () => ({}));
-
 describe('AppProvenanceDetails', () => {
   let renderer: ReactTestRenderer;
 

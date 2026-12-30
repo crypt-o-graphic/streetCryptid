@@ -21,8 +21,6 @@ jest.mock('expo-glass-effect', () => {
   };
 });
 
-jest.mock('@/global.css', () => ({}));
-
 describe('IslandPressable on liquid glass', () => {
   let renderer: ReactTestRenderer;
 

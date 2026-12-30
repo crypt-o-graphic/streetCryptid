@@ -1,14 +1,7 @@
-import { scaleFor, TILE_SIZE, viewExtent, visibleWorldRect } from './camera';
+import { scaleFor, viewExtent, visibleWorldRect } from './camera';
 import { resForZoom } from './cell-ladder';
-import { clamp, ramp } from './color';
-import type {
-  CameraState,
-  FeatureMasks,
-  MapPalette,
-  Viewport,
-  WorldPoint,
-  WorldRect,
-} from './types';
+import { clamp } from './color';
+import type { CameraState, Viewport, WorldRect } from './types';
 import { dataZoomFor, type DataZoomRange } from '../tiles/tile-math';
 
 /**
@@ -135,27 +128,6 @@ export function computeRegionSpec(
 }
 
 /**
- * The synthetic camera under which `buildFeatureMasks` rasterizes exactly
- * `spec.rect` onto a maskWidth×maskHeight raster.
- */
-export function regionMaskCamera(spec: RegionSpec): {
-  camera: CameraState;
-  viewport: Viewport;
-} {
-  const w = spec.rect.maxX - spec.rect.minX;
-  return {
-    camera: {
-      center: [
-        (spec.rect.minX + spec.rect.maxX) / 2,
-        (spec.rect.minY + spec.rect.maxY) / 2,
-      ] as WorldPoint,
-      zoom: Math.log2(spec.maskWidth / (w * TILE_SIZE)),
-    },
-    viewport: { width: spec.maskWidth, height: spec.maskHeight },
-  };
-}
-
-/**
  * True when `camera`'s view is no longer comfortably served by `spec`: the
  * visible rect pokes outside the region, the mask resolution is a zoom band
  * off, the data zoom changed, or exploration crosses its render threshold.
@@ -242,46 +214,4 @@ export function shouldPrefetchRegion(
     view.minY - spec.rect.minY < my ||
     spec.rect.maxY - view.maxY < my
   );
-}
-
-/** Pack the three coverage masks into one RGBA texture: R=street G=park B=water. */
-export function packMaskTexture(masks: FeatureMasks): Uint8Array {
-  const { width, height } = masks.streets;
-  const out = new Uint8Array(width * height * 4);
-  const s = masks.streets.data;
-  const p = masks.parks.data;
-  const w = masks.water.data;
-  for (let i = 0, o = 0; i < s.length; i++, o += 4) {
-    out[o] = s[i];
-    out[o + 1] = p[i];
-    out[o + 2] = w[i];
-    out[o + 3] = 0xff;
-  }
-  return out;
-}
-
-/** LUT texture width (t resolution) and row assignment for the shader. */
-export const LUT_WIDTH = 256;
-export const LUT_ROWS = 3; // 0=terr 1=water 2=park
-
-/** Bake the palette ramps into a LUT texture (theme switches swap only this). */
-export function buildPaletteLut(palette: MapPalette): Uint8Array {
-  const out = new Uint8Array(LUT_WIDTH * LUT_ROWS * 4);
-  const ramps = [palette.terr, palette.water, palette.park];
-  for (let row = 0; row < LUT_ROWS; row++) {
-    for (let i = 0; i < LUT_WIDTH; i++) {
-      const [r, g, b] = ramp(ramps[row], i / (LUT_WIDTH - 1));
-      const o = (row * LUT_WIDTH + i) * 4;
-      out[o] = clamp(Math.round(r), 0, 255);
-      out[o + 1] = clamp(Math.round(g), 0, 255);
-      out[o + 2] = clamp(Math.round(b), 0, 255);
-      out[o + 3] = 0xff;
-    }
-  }
-  return out;
-}
-
-/** px per world unit at a camera zoom — re-exported for the render layer. */
-export function scalePxFor(zoom: number): number {
-  return scaleFor(zoom);
 }

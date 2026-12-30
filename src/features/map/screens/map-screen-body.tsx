@@ -90,10 +90,6 @@ const MAP_REANCHOR_DISTANCE_M = 1000;
  * There is no tab bar and no header. Everything else in the app is either an
  * island over this canvas, a sheet pulled over it, or Settings behind the one
  * piece of top chrome.
- *
- * This is the shared screen body. It touches Skia (via `MapView`), so on web it
- * must only mount AFTER CanvasKit has loaded — `map-screen.web.tsx` gates it
- * behind `WithSkiaWeb`. Native renders it directly through `map-screen.tsx`.
  */
 /** A flight for the map: to one place, or (`frame`) to hold several at once. */
 interface LocateTarget {

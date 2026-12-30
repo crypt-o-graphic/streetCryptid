@@ -197,7 +197,7 @@ internal class WidgetPainter(
 
   /** The map's picture, top-left at ([x], [y]) in dp; nothing when there is none to draw. */
   fun map(map: WidgetMap, x: Float, y: Float) {
-    val picture = WidgetMapPicture.draw(context, map) ?: return
+    val picture = WidgetMapPicture.draw(map) ?: return
     canvas.save()
     canvas.scale(1f / scale, 1f / scale)
     canvas.drawBitmap(picture, x * scale, y * scale, null)

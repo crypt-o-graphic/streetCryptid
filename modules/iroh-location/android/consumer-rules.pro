@@ -15,7 +15,3 @@
 # blew (BLE pairing): the Rust crate finds these classes and their methods by name over JNI, and
 # their `external` methods resolve through JNI symbols that embed the class name.
 -keep class org.jakebot.blew.** { *; }
-
-# The widget map renderer (`libscwidgetmap.so`): its two `external` methods resolve through JNI
-# symbols that embed this class's name and theirs.
--keep class com.unrealjune.irohlocation.widget.WidgetMapPicture { native <methods>; }

@@ -3,9 +3,9 @@
 //! (`widget_map.rs`).
 //!
 //! The same call serves the iOS widget extension and the Android widget, so the two show the
-//! same thing. A map comes back as the inputs of the app's own map raster ([`WidgetMap`]):
-//! the platform hands them to the widget's copy of it (`cpp/widget-map`), and draws text
-//! and markers over the picture it returns.
+//! same thing. A map comes back as what it is drawn from ([`WidgetMap`]): the platform
+//! asks for each picture in turn (`widget_picture.rs`, the renderer the app's own map
+//! uses), and draws text and markers over it.
 //!
 //! What it reads besides the sessions is one small file the app writes (`data_path`): the
 //! friends' names and sigils, the tile server's address, the hexes we have walked and the
@@ -73,7 +73,7 @@ pub struct WidgetPin {
     pub y: f32,
 }
 
-/// One map, as what the app's map raster draws it from.
+/// One map, as what the map renderer draws it from (`widget_picture::draw_widget_map`).
 #[derive(Debug, Clone, uniffi::Record)]
 pub struct WidgetMap {
     /// Which ask this answers (its index).
@@ -83,7 +83,7 @@ pub struct WidgetMap {
     /// The picture's size in pixels, which `pins` and `you` are in.
     pub width: u32,
     pub height: u32,
-    /// What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+    /// What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
     /// camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
     /// `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
     /// and `layers` when the app has written them. No map is fogged.

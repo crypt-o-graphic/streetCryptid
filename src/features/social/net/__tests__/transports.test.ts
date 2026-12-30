@@ -137,16 +137,6 @@ describe('buildTransportReport', () => {
     expect(row(report.rows, 'relay').detail).toMatch(/debug controls/i);
   });
 
-  it('degrades local transports to n-a on web', () => {
-    const { rows } = buildTransportReport(
-      baseInputs({ platformOS: 'web', nativeAvailable: false })
-    );
-    for (const id of ['direct', 'lan', 'ble', 'nearby']) {
-      expect(row(rows, id).status).toBe('n/a');
-    }
-    expect(row(rows, 'relay').status).toBe('available');
-  });
-
   it('reports unavailable native and relay configurations honestly', () => {
     const noNative = buildTransportReport(baseInputs({ nativeAvailable: false, ble: null }));
     expect(row(noNative.rows, 'ble').status).toBe('unavailable');

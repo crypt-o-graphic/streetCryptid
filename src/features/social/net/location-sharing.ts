@@ -2847,7 +2847,7 @@ export class LocationSharingService {
    * expo-task-manager). Lets the UI disable the toggle instead of failing on tap.
    */
   async isBackgroundAvailable(): Promise<boolean> {
-    if (Platform.OS === 'web' || !this.mod) return false;
+    if (!this.mod) return false;
     try {
       return typeof this.mod.startNativeBackground === 'function';
     } catch {
@@ -3374,9 +3374,6 @@ export class LocationSharingService {
    * Native-only. See docs/social/ARCHITECTURE.md §9.
    */
   async startBackground(config?: Partial<CadenceTarget>): Promise<BackgroundAccess> {
-    if (Platform.OS === 'web') {
-      throw new Error('Background location sharing is not supported on web.');
-    }
     if (!this.mod) {
       throw new Error('Background sharing needs the native module (custom dev client).');
     }
@@ -4832,7 +4829,7 @@ export class LocationSharingService {
 
   private pairingSnapshot(): PairingSnapshot {
     return {
-      available: Platform.OS !== 'web' && this.mod !== null,
+      available: this.mod !== null,
       ready: this.pairingReadyFlag,
       capabilities: this.bleCaps,
       radio: this.bluetoothRadio,

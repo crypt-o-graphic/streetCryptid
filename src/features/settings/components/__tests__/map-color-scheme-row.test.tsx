@@ -12,7 +12,6 @@ jest.mock('@/features/map/theme/map-color-scheme-file', () => ({
   shareMapColorScheme: (name: string, json: string) => mockShare(name, json),
 }));
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/features/map/hooks/use-map-color-scheme', () => {
   const schemes = jest.requireActual('@/features/map/theme/map-color-schemes')
     .BUILT_IN_MAP_COLOR_SCHEMES as { id: string }[];

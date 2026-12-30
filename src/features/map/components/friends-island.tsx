@@ -366,8 +366,7 @@ const styles = StyleSheet.create({
   },
   avatar: {
     // Do NOT narrow this to shorten rows. `CryptidAvatar` only scales the art
-    // down once `onTextLayout` has measured it, and where that never fires —
-    // react-native-web, which is what the screenshot harness renders — the art
+    // down once `onTextLayout` has measured it, and where that never fires the art
     // WRAPS instead, which mangles it and makes the row taller, not shorter.
     width: 72,
   },

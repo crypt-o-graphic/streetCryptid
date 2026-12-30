@@ -10514,7 +10514,7 @@ public func FfiConverterTypeWidgetFriend_lower(_ value: WidgetFriend) -> RustBuf
 
 
 /**
- * One map, as what the app's map raster draws it from.
+ * One map, as what the map renderer draws it from (`widget_picture::draw_widget_map`).
  */
 public struct WidgetMap: Equatable, Hashable {
     /**
@@ -10531,7 +10531,7 @@ public struct WidgetMap: Equatable, Hashable {
     public var width: UInt32
     public var height: UInt32
     /**
-     * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+     * What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
      * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
      * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
      * and `layers` when the app has written them. No map is fogged.
@@ -10565,7 +10565,7 @@ public struct WidgetMap: Equatable, Hashable {
          * The picture's size in pixels, which `pins` and `you` are in.
          */width: UInt32, height: UInt32, 
         /**
-         * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+         * What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
          * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
          * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
          * and `layers` when the app has written them. No map is fogged.
@@ -10645,6 +10645,67 @@ public func FfiConverterTypeWidgetMap_lift(_ buf: RustBuffer) throws -> WidgetMa
 #endif
 public func FfiConverterTypeWidgetMap_lower(_ value: WidgetMap) -> RustBuffer {
     return FfiConverterTypeWidgetMap.lower(value)
+}
+
+
+/**
+ * The view in RGBA, eight bits a channel, every pixel opaque, rows top to bottom.
+ */
+public struct WidgetPicture: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+    public var rgba: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32, rgba: Data) {
+        self.width = width
+        self.height = height
+        self.rgba = rgba
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetPicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetPicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetPicture {
+        return
+            try WidgetPicture(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                rgba: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetPicture, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterData.write(value.rgba, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPicture_lift(_ buf: RustBuffer) throws -> WidgetPicture {
+    return try FfiConverterTypeWidgetPicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPicture_lower(_ value: WidgetPicture) -> RustBuffer {
+    return FfiConverterTypeWidgetPicture.lower(value)
 }
 
 
@@ -12676,6 +12737,30 @@ fileprivate struct FfiConverterOptionTypeSealReport: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWidgetPicture: FfiConverterRustBuffer {
+    typealias SwiftType = WidgetPicture?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWidgetPicture.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWidgetPicture.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFixRejection: FfiConverterRustBuffer {
     typealias SwiftType = FixRejection?
 
@@ -13727,6 +13812,18 @@ public func recordLocationRuntime(event: LocationRuntimeEvent)  {try! rustCall()
 }
 }
 /**
+ * Draw the region `job` describes from `data` (its tiles, elevation and cells, end to
+ * end). Empty when the region could not be drawn.
+ */
+public func renderMapRegion(job: String, data: Data) -> Data  {
+    return try!  FfiConverterData.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_render_map_region(
+        FfiConverterString.lower(job),
+        FfiConverterData.lower(data),$0
+    )
+})
+}
+/**
  * Record one `net.health` span: the tallies since the last call (which this resets) and the live
  * endpoint's state. Sync and bounded: it reads the node with `try_lock`, and a node lock someone
  * is holding is reported as `net.node = busy` rather than waited for — the pulse must never be
@@ -13895,6 +13992,19 @@ public func wakePublish(kitDir: String, identitySeed: Data, fix: LocationFix?, l
         )
 }
 /**
+ * Draw the map `request` describes from `tiles` (`WidgetMap.request` and `.tiles`).
+ * `None` when the request does not parse or names a picture with no pixels: the widget
+ * then shows its panel, markers and words without one.
+ */
+public func drawWidgetMap(request: String, tiles: [Data]) -> WidgetPicture?  {
+    return try!  FfiConverterOptionTypeWidgetPicture.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_draw_widget_map(
+        FfiConverterString.lower(request),
+        FfiConverterSequenceData.lower(tiles),$0
+    )
+})
+}
+/**
  * [`receive_in`] for the platform: the state ROOT (the directory the app's node keeps
  * per-identity state under).
  */
@@ -14008,6 +14118,9 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_func_record_location_runtime() != 22013) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_func_render_map_region() != 2710) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -14039,6 +14152,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_draw_widget_map() != 25226) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_widget_receive() != 30699) {

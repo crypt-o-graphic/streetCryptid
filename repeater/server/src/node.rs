@@ -1,8 +1,7 @@
 //! Live in-memory replica + HTTP control API. **Behind the `live` feature.**
 //!
 //! This is the only module that talks to a real iroh node. It boots a **fully in-memory**
-//! iroh-docs replica (`Docs::memory()` + `MemStore`, exactly as the web/WASM node does — see
-//! `modules/iroh-location/rust-wasm/src/lib.rs`), imports opted-in trail namespaces from their
+//! iroh-docs replica (`Docs::memory()` + `MemStore`), imports opted-in trail namespaces from their
 //! read-tickets, watches each for new remote entries, and nudges subscribers via the [`Waker`].
 //! Nothing is written to disk; a restart clears the replica and devices re-register.
 //!

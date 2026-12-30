@@ -9,8 +9,8 @@
 //! It runs the function the widgets run (`widget_scene::scene_for`), so what it writes is
 //! what a phone hands its renderer: for each map a `<n>-<kind>-<i>.json` request and the
 //! SCG1 tiles beside it (`<n>-<kind>-<i>.<t>.scg1`). It draws nothing: `just widget-shot`
-//! (`scripts/widget-shot.sh`) runs it and then the widgets' own renderer over each request,
-//! which writes the PNG. The tile cache it uses is a directory beside the output.
+//! (`scripts/widget-shot.sh`) runs it and then the map renderer over each request
+//! (`map-render-shot --widget`), which writes the PNG. The tile cache it uses is a directory beside the output.
 
 use std::path::PathBuf;
 

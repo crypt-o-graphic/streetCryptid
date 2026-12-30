@@ -11,7 +11,6 @@ import {
 } from '../../hooks/use-repeaters-intro';
 import { REPEATERS_INTRO_ROWS, RepeatersIntroSheet } from '../repeaters-intro-sheet';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/features/social/components/pressable-action', () => ({
   PressableAction: jest.requireActual('react-native').Pressable,
 }));

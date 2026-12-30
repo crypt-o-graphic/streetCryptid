@@ -539,6 +539,14 @@ export declare class IrohLocationNativeModule
   decodeMvtTile?(bytes: Uint8Array, z: number, x: number, y: number): Promise<Uint8Array>;
   h3CellsForPolygon?(coordinates: number[], resolution: number): Promise<string[]>;
 
+  /**
+   * Draw a map region with the Rust renderer (`modules/iroh-location/map-render`), off the JS
+   * thread on a phone. `job` is the region's description as JSON and `data` its tiles,
+   * elevation and cells end to end; the answer is a 16-byte header and the two pictures
+   * (`render_packed` in the renderer's `job.rs`), or empty when nothing could be drawn.
+   */
+  renderMapRegion?(job: string, data: Uint8Array): Promise<Uint8Array>;
+
   publishProfile(
     handle: string,
     cryptidName: string,

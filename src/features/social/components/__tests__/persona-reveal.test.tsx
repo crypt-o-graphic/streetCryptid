@@ -3,7 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { Friend } from '../../core/types';
 import { PersonaReveal } from '../persona-reveal';
 
-jest.mock('@/global.css', () => ({}));
 let mockReducedMotion = false;
 jest.mock('react-native-reanimated', () => {
   const { View, Text: RNText } = jest.requireActual('react-native');

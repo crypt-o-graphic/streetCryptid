@@ -20,7 +20,6 @@ const mockOpenNavigation = jest.mocked(openNavigation);
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/components/hex-shimmer', () => ({ HexShimmer: 'HexShimmer' }));
 jest.mock('expo-clipboard', () => ({
   setStringAsync: jest.fn(() => Promise.resolve(true)),

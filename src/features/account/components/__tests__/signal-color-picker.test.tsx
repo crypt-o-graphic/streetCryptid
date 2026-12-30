@@ -4,7 +4,6 @@ import { Text, TextInput } from 'react-native';
 
 import { SignalColorPicker } from '../signal-color-picker';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('@shopify/react-native-skia', () => {
   const { View } = jest.requireActual('react-native');
   return {

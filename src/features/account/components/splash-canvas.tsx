@@ -17,8 +17,7 @@ import { SIGIL_CENTER_X, SIGIL_EYES, SIGIL_ROWS, SIGIL_STROKE } from './splash-s
 
 /**
  * The splash's Skia half: the signal lattice and the sigil flipping in over it, both driven by
- * the intro clock the screen owns. Loaded through `splash-canvas-loader` so the web build waits
- * for CanvasKit — a fresh install reaches this before the map has initialized it.
+ * the intro clock the screen owns.
  */
 export interface SplashGeometry {
   readonly sigil: SplashRect;
