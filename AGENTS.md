@@ -284,26 +284,23 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
     stores per wake and never keep one across wakes: iOS reuses the process, and only the app
     writes the recipients, the carriers and the relay settings.
-  - **A widget receives the same way, and the app's own map code draws it**
-    (`widget_receive.rs`, `widget_scene.rs`, `widget_map.rs`, `widget_tiles.rs`;
-    `cpp/widget-map`, `src/features/map/widget`; `ios/widget/FriendsWidget.swift`, Android's
-    `widget/`): the sessions in the group, a pull into memory, `receive_into`, then place
-    names and, for each map, a request and the tiles it shows. There is ONE map renderer.
-    The core drew maps itself until 2026-12-28, which was a second look that followed neither
-    the app's rendering nor its colour scheme; do not add a drawer back. `cpp/widget-map`
-    runs a bare Hermes runtime with RN Skia's bindings on CPU Skia and, in it, a bundle of
-    the app's `renderRegionImage` (`scripts/build-widget-map.sh`, compiled by a build phase
-    with the `hermesc` of the Hermes the target links; never commit the bytecode). The
-    bundle may import nothing of React, React Native or Expo (the build fails if it does),
-    and the raster draws no text. Memory is the constraint, about 30 MB on a phone: maps are
-    drawn at 2 px a point (3 peaked at 29 MB on the simulator), frame only, one at a time,
-    and the runtime is ended after each pass (kept, the process rests 6 MB higher). Every
-    pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`. A pass iOS kills logs nothing, so
-    `WidgetLedger` counts each pass's beginning and ending in the App Group and the app
-    reports them as `wake.widget_*` (`widget_died`, `widget_footprint_peak_max`). The iOS target is in every build
-    (iOS 17 and later) and has not run on a physical phone yet; Android compiles the same
-    C++ into `libscwidgetmap.so` behind one JNI call (`WidgetMapJni.cpp`,
-    `WidgetMapPicture.kt`) and runs the bundle from the APK's assets. It must
+  - **A widget receives the same way, and the one map renderer draws it**
+    (`widget_receive.rs`, `widget_scene.rs`, `widget_map.rs`, `widget_tiles.rs`,
+    `widget_picture.rs`; `modules/iroh-location/map-render`; `ios/widget/FriendsWidget.swift`,
+    Android's `widget/`): the sessions in the group, a pull into memory, `receive_into`, then
+    place names and, for each map, a request and the tiles it shows. There is ONE map
+    renderer, the Rust crate `sc-map-render`, which the core links: the platform calls
+    `drawWidgetMap(request, tiles)` once per map and gets RGBA back. The core drew maps
+    itself until 2026-12-28 (a second look that followed neither the app's rendering nor
+    its colour scheme), and for a day the widget ran the app's TypeScript renderer in a bare
+    Hermes runtime on CPU Skia; do not add either back. The raster draws no text. Memory is
+    the constraint, about 30 MB on a phone: maps are drawn at 2 px a point, frame only, one
+    at a time, on one thread. Every pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`
+    (simulator, 2026-12-29: peak 22.3 MB, resting 15.8 MB; the Hermes renderer peaked at
+    27.2 to 27.7 MB). A pass iOS kills logs nothing, so `WidgetLedger` counts each pass's
+    beginning and ending in the App Group and the app reports them as `wake.widget_*`
+    (`widget_died`, `widget_footprint_peak_max`). The iOS target is in every build (iOS 17
+    and later) and has not run on a physical phone yet. It must
     never write a friend's position anywhere, monitor a region for anyone, or send a
     coordinate to a geocoder: one position per friend, in the session store, is all there is.
     A tap opens the app on whoever the widget showed (`streetcryptid://widget?friends=<ids>`,
@@ -318,8 +315,8 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
     (`setWidgetRoster`, `widget-data.ts`) is names, sigils, the tile address, our own
     explored hexes and the colour scheme in use, light and dark, with the chrome derived
     from it; it is written again when the scheme changes. `just widget-shot` draws the maps to PNG on a Mac
-    without a phone: the core writes each map's request and tiles, and a host that links
-    the same renderer and bundle draws them (`scripts/widget-shot.sh`). On Android the
+    without a phone: the core writes each map's request and tiles, and `map-render-shot
+--widget` draws them with the same renderer (`scripts/widget-shot.sh`). On Android the
     widget shares the app's process: with a node alive it must ask the node
     (`LocationNode::widget_scene`), because the node holds the session store and a second
     open is refused, and the node receives from its replica before it answers (off screen
@@ -1148,6 +1145,26 @@ V8 CPU profile, `--shots` photographs each view. It is NOT a phone: V8 is not He
 not native Skia, and web decodes tiles in JS where a phone uses the Rust decoder, so tile decode time
 on web is noise. Use it for ratios and for finding work that should not happen at all.
 `EXPO_PUBLIC_MAP_PERF_RUN` arms the camera script in any bundle and is in `FORBIDDEN_KEYS`.
+
+- **A phone's map regions are drawn in Rust, off the JS thread; the web build still draws them
+  in TypeScript** (`modules/iroh-location/map-render`, `render/region-image.ts` and its
+  `.web.ts`, `render/region-job.ts`). `sc-map-render` is a line-for-line port of the dot field
+  (`dot-field-sksl.ts` → `field.rs`), the feature textures and the overlays, on tiny-skia, CPU
+  only. It is the one renderer the widgets use and the one the iOS and Android app use:
+  `useRegionBundle` packs a region as one JSON description and one buffer (the tiles' SCG1 as the
+  Rust decoder returned it, the elevation, the cells), calls `renderMapRegion`, and wraps the
+  pixels that come back as CPU images, one region at a time with only the newest waiting. The
+  web build could call the same code as wasm (`renderMapRegion` exists on the web module) and
+  does not: on the main thread it was four to five times slower per region than CanvasKit on
+  the GPU (`just map-bench`, 2026-12-29: 4.9 s of rendering against 25 s, longest task 317 ms
+  against 2.3 s). So the TypeScript renderer below is still the web's, and still the reference:
+  `bun scripts/map-shot.ts --dump` writes what a region is drawn from beside the TypeScript
+  picture, and `map-render-shot <dump>.json --compare <dump>.region.png --side out.png` draws
+  it in Rust and reports the difference (mean about 0.3 to 2 of 255 across city, mountain,
+  forest and open-water views; a change to either renderer's look goes into both). Three things
+  are drawn by hand because tiny-skia gets them wrong or slow: hairlines that cross the bitmap
+  edge (it draws them at full coverage), building outlines under a pixel, and round-capped
+  road strokes in the mask.
 
 - **A tile's Skia paths are built once per tile, never per region** (`render/tile-paths.ts`,
   text in `render/tile-path-svg.ts`). Regions draw them under a transform. Projecting a whole region

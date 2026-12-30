@@ -733,6 +733,8 @@ external fun uniffi_iroh_location_checksum_func_isolation_status(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_location_runtime(
 ): Int
+external fun uniffi_iroh_location_checksum_func_render_map_region(
+): Int
 external fun uniffi_iroh_location_checksum_func_record_network_health(
 ): Int
 external fun uniffi_iroh_location_checksum_func_record_process_footprint(
@@ -754,6 +756,8 @@ external fun uniffi_iroh_location_checksum_func_wake_drain(
 external fun uniffi_iroh_location_checksum_func_record_wake_extension(
 ): Int
 external fun uniffi_iroh_location_checksum_func_wake_publish(
+): Int
+external fun uniffi_iroh_location_checksum_func_draw_widget_map(
 ): Int
 external fun uniffi_iroh_location_checksum_func_widget_receive(
 ): Int
@@ -1343,6 +1347,8 @@ external fun uniffi_iroh_location_fn_func_isolation_status(uniffi_out_err: Uniff
 ): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_record_location_runtime(`event`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
+external fun uniffi_iroh_location_fn_func_render_map_region(`job`: RustBuffer.ByValue,`data`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_record_network_health(`trigger`: RustBuffer.ByValue,`context`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
 ): Unit
 external fun uniffi_iroh_location_fn_func_record_process_footprint(`sample`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
@@ -1365,6 +1371,8 @@ external fun uniffi_iroh_location_fn_func_record_wake_extension(`event`: RustBuf
 ): Unit
 external fun uniffi_iroh_location_fn_func_wake_publish(`kitDir`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`fix`: RustBuffer.ByValue,`lowBattery`: Byte,`budgetMs`: Long,
 ): Long
+external fun uniffi_iroh_location_fn_func_draw_widget_map(`request`: RustBuffer.ByValue,`tiles`: RustBuffer.ByValue,uniffi_out_err: UniffiRustCallStatus, 
+): RustBuffer.ByValue
 external fun uniffi_iroh_location_fn_func_widget_receive(`stateRoot`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`pull`: Byte,`budgetMs`: Long,
 ): Long
 external fun uniffi_iroh_location_fn_func_widget_scene(`stateRoot`: RustBuffer.ByValue,`identitySeed`: RustBuffer.ByValue,`dataPath`: RustBuffer.ByValue,`cacheDir`: RustBuffer.ByValue,`pull`: Byte,`budgetMs`: Long,`asks`: RustBuffer.ByValue,
@@ -1548,6 +1556,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_func_record_location_runtime() != 22013) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
+    if (lib.uniffi_iroh_location_checksum_func_render_map_region() != 2710) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
     if (lib.uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
@@ -1579,6 +1590,9 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
+        throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
+    }
+    if (lib.uniffi_iroh_location_checksum_func_draw_widget_map() != 25226) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_func_widget_receive() != 30699) {
@@ -12217,7 +12231,7 @@ public object FfiConverterTypeWidgetFriend: FfiConverterRustBuffer<WidgetFriend>
 
 
 /**
- * One map, as what the app's map raster draws it from.
+ * One map, as what the map renderer draws it from (`widget_picture::draw_widget_map`).
  */
 data class WidgetMap (
     /**
@@ -12238,7 +12252,7 @@ data class WidgetMap (
     var `height`: kotlin.UInt
     , 
     /**
-     * What to draw, as JSON for the widget's renderer (`src/features/map/widget`): the
+     * What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
      * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
      * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
      * and `layers` when the app has written them. No map is fogged.
@@ -12312,6 +12326,52 @@ public object FfiConverterTypeWidgetMap: FfiConverterRustBuffer<WidgetMap> {
             FfiConverterSequenceTypeWidgetPin.write(value.`pins`, buf)
             FfiConverterOptionalSequenceFloat.write(value.`you`, buf)
             FfiConverterUInt.write(value.`exploredPct`, buf)
+    }
+}
+
+
+
+/**
+ * The view in RGBA, eight bits a channel, every pixel opaque, rows top to bottom.
+ */
+data class WidgetPicture (
+    var `width`: kotlin.UInt
+    , 
+    var `height`: kotlin.UInt
+    , 
+    var `rgba`: kotlin.ByteArray
+    
+){
+    
+
+    
+
+    
+    companion object
+}
+
+/**
+ * @suppress
+ */
+public object FfiConverterTypeWidgetPicture: FfiConverterRustBuffer<WidgetPicture> {
+    override fun read(buf: ByteBuffer): WidgetPicture {
+        return WidgetPicture(
+            FfiConverterUInt.read(buf),
+            FfiConverterUInt.read(buf),
+            FfiConverterByteArray.read(buf),
+        )
+    }
+
+    override fun allocationSize(value: WidgetPicture) = (
+            FfiConverterUInt.allocationSize(value.`width`) +
+            FfiConverterUInt.allocationSize(value.`height`) +
+            FfiConverterByteArray.allocationSize(value.`rgba`)
+    )
+
+    override fun write(value: WidgetPicture, buf: ByteBuffer) {
+            FfiConverterUInt.write(value.`width`, buf)
+            FfiConverterUInt.write(value.`height`, buf)
+            FfiConverterByteArray.write(value.`rgba`, buf)
     }
 }
 
@@ -14105,6 +14165,38 @@ public object FfiConverterOptionalTypeSealReport: FfiConverterRustBuffer<SealRep
 /**
  * @suppress
  */
+public object FfiConverterOptionalTypeWidgetPicture: FfiConverterRustBuffer<WidgetPicture?> {
+    override fun read(buf: ByteBuffer): WidgetPicture? {
+        if (buf.get().toInt() == 0) {
+            return null
+        }
+        return FfiConverterTypeWidgetPicture.read(buf)
+    }
+
+    override fun allocationSize(value: WidgetPicture?): ULong {
+        if (value == null) {
+            return 1UL
+        } else {
+            return 1UL + FfiConverterTypeWidgetPicture.allocationSize(value)
+        }
+    }
+
+    override fun write(value: WidgetPicture?, buf: ByteBuffer) {
+        if (value == null) {
+            buf.put(0)
+        } else {
+            buf.put(1)
+            FfiConverterTypeWidgetPicture.write(value, buf)
+        }
+    }
+}
+
+
+
+
+/**
+ * @suppress
+ */
 public object FfiConverterOptionalTypeFixRejection: FfiConverterRustBuffer<FixRejection?> {
     override fun read(buf: ByteBuffer): FixRejection? {
         if (buf.get().toInt() == 0) {
@@ -15285,6 +15377,20 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
     
 
         /**
+         * Draw the region `job` describes from `data` (its tiles, elevation and cells, end to
+         * end). Empty when the region could not be drawn.
+         */ fun `renderMapRegion`(`job`: kotlin.String, `data`: kotlin.ByteArray): kotlin.ByteArray {
+            return FfiConverterByteArray.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_render_map_region(
+    
+        FfiConverterString.lower(`job`),FfiConverterByteArray.lower(`data`),_status)
+}
+    )
+    }
+    
+
+        /**
          * Record one `net.health` span: the tallies since the last call (which this resets) and the live
          * endpoint's state. Sync and bounded: it reads the node with `try_lock`, and a node lock someone
          * is holding is reported as `net.node = busy` rather than waited for — the pulse must never be
@@ -15468,6 +15574,21 @@ public object FfiConverterMapStringString: FfiConverterRustBuffer<Map<kotlin.Str
         UniffiNullRustCallStatusErrorHandler,
     )
     }
+
+        /**
+         * Draw the map `request` describes from `tiles` (`WidgetMap.request` and `.tiles`).
+         * `None` when the request does not parse or names a picture with no pixels: the widget
+         * then shows its panel, markers and words without one.
+         */ fun `drawWidgetMap`(`request`: kotlin.String, `tiles`: List<kotlin.ByteArray>): WidgetPicture? {
+            return FfiConverterOptionalTypeWidgetPicture.lift(
+    uniffiRustCall() { _status ->
+    UniffiLib.uniffi_iroh_location_fn_func_draw_widget_map(
+    
+        FfiConverterString.lower(`request`),FfiConverterSequenceByteArray.lower(`tiles`),_status)
+}
+    )
+    }
+    
 
         /**
          * [`receive_in`] for the platform: the state ROOT (the directory the app's node keeps

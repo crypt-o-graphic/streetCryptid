@@ -42,6 +42,8 @@ mod h3;
 pub mod isolation;
 /// `location.runtime` spans: the native location runtime reporting itself (see the module docs).
 pub mod location_runtime;
+#[cfg(not(target_arch = "wasm32"))]
+pub mod map_region;
 /// Festival-mesh radio capsules: the outer wrapper that carries an envelope over open
 /// radio without a linkable identity (pure; see `mesh.rs` and `docs/mesh/DESIGN.md`).
 pub mod mesh;

@@ -1,7 +1,7 @@
 import { NativeModule, registerWebModule } from 'expo-modules-core';
 import { Image } from 'react-native';
 
-import initWasm, { WasmLocationNode } from '../web/iroh_location_wasm.js';
+import initWasm, { renderMapRegion, WasmLocationNode } from '../web/iroh_location_wasm.js';
 import { requireIrohRelayRuntimeConfig } from './relay-config';
 import type {
   IrohLocationApi,
@@ -120,6 +120,12 @@ export class IrohLocationNativeModule
   async shutdown(): Promise<void> {
     this.node?.free();
     this.node = null;
+  }
+
+  /** The map renderer the phones use, as wasm (`render_map_region` in `rust-wasm`). */
+  async renderMapRegion(job: string, data: Uint8Array): Promise<Uint8Array> {
+    await ensureWasm();
+    return renderMapRegion(job, data);
   }
 
   async ticket(): Promise<string> {

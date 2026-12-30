@@ -94,7 +94,6 @@ import { FriendClusterPuck } from './friend-cluster-puck';
 import { FriendLocatorStack } from './friend-locator-stack';
 import { MapLabelLayer, useStableMapLabels } from './map-labels';
 import { OceanCryptidLayer } from './ocean-cryptid-layer';
-import { makeLutImage } from './region-shader';
 import { regionImageLayout } from './shader-uniforms';
 import { getRevealMaskEffect } from './reveal-mask-shader';
 import { prevRectUniform, REVEAL_TARGET } from './reveal-mask';
@@ -506,11 +505,9 @@ export function MapView({
   const trailStrokeWidth = useDerivedValue(() => 2.5 / Math.max(0.001, k.value));
   const trailDotRadius = useDerivedValue(() => 2.8 / Math.max(0.001, k.value));
 
-  const lutImage = useMemo(() => makeLutImage(theme.canvas), [theme]);
   // The newest region, rasterized off the render path (see `use-region-bundle.ts`).
   const curBundle = useRegionBundle(region, {
     palette: theme.canvas,
-    lutImage,
     explorationEnabled,
     highwaysEnabled,
     transitEnabled,

@@ -127,6 +127,12 @@ export interface PackedTile {
    * that never came from a tile.
    */
   readonly rect?: WorldRect;
+  /**
+   * The SCG1 buffer this tile's arrays are views of, when the Rust decoder produced it. The
+   * map renderer is handed it as it is (`render/region-job.ts`); a tile without one is
+   * written out for it.
+   */
+  readonly scg1?: Uint8Array;
   readonly streets: PackedStreets;
   /** Label-only road lines from OpenMapTiles `transportation_name`. */
   readonly labelStreets: PackedStreets;

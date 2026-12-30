@@ -1,9 +1,8 @@
 //! What a widget's map is drawn from, worked out here once so that an iPhone and an Android
 //! phone show the same picture.
 //!
-//! The picture itself is the app's: the platform hands what this module returns to the
-//! app's own map raster, run on its own in the widget (`cpp/widget-map`,
-//! `src/features/map/widget`). This module decides what each picture looks at (a
+//! The picture itself is drawn by the renderer the app's own map uses (`sc-map-render`,
+//! through `widget_picture.rs`), from what this module returns. This module decides what each picture looks at (a
 //! [`Frame`]), reads the tiles it covers out of the bundle streams (`widget_tiles.rs`),
 //! cuts them down to what a picture that size draws, and counts how much of it we have
 //! walked. The

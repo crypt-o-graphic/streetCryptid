@@ -3099,6 +3099,7 @@ dependencies = [
  "n0-future 0.3.2",
  "postcard",
  "rand 0.8.6",
+ "sc-map-render",
  "serde",
  "serde-wasm-bindgen 0.6.5",
  "thiserror 2.0.18",

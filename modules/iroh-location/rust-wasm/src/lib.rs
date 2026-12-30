@@ -84,6 +84,19 @@ fn wasm_start() {
         .try_init();
 }
 
+/// Draw a map region (`sc_map_render::job::render_packed`): the renderer the phones use, on
+/// the calling thread. Empty when the region could not be drawn.
+#[wasm_bindgen(js_name = renderMapRegion)]
+pub fn render_map_region(job: &str, data: &[u8]) -> Vec<u8> {
+    match sc_map_render::job::render_packed(job, data, 1) {
+        Ok(out) => out,
+        Err(error) => {
+            tracing::warn!(%error, "map region not drawn");
+            Vec::new()
+        }
+    }
+}
+
 struct Started {
     endpoint: Endpoint,
     trail: Arc<TrailDocs>,

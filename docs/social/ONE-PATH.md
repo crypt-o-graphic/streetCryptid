@@ -167,17 +167,19 @@ Each step ships alone and leaves the app working.
    (`plugins/withFriendsWidgetExtension.js`) is the push extension's target with another
    extension point, in the same group, and is in every build (iOS 17 and later;
    decided 2026-12-28). How it draws:
-   - **One renderer, the app's** (decided 2026-12-28). The core used to draw maps itself, a
-     second drawer that followed neither the app's look nor its colour scheme. Now
-     `cpp/widget-map` runs a Hermes runtime with React Native Skia's bindings on CPU Skia (no
-     GPU, no React, no React Native), and in it a bundle of `src/features/map/widget`: the
-     app's `renderRegionImage` over the app's geometry and palette, with no fog. The bundle
-     is built and compiled to bytecode by a build phase of the widget target
-     (`scripts/build-widget-map.sh`, with the `hermesc` of the Hermes it links), never
-     committed. The colours are the scheme chosen in the app, light and dark, written to the
-     widget file with the chrome the app derives from it (`widgetTheme`), and written again
-     when the scheme changes. Android does not run the renderer yet
-     (`widget/WidgetMapPicture.kt`).
+   - **One renderer, in Rust** (`modules/iroh-location/map-render`, 2026-12-29). The core
+     drew maps itself at first, a second drawer that followed neither the app's look nor its
+     colour scheme. Then (2026-12-28) the widget ran the app's TypeScript renderer in a bare
+     Hermes runtime on CPU Skia, which was the app's picture at the cost of an engine and a
+     Skia in a process with about 30 MB. Now the renderer is a Rust crate the core links: a
+     port of the app's dot field and overlays, held to the app's pixels by a harness
+     (`bun scripts/map-shot.ts --dump`, `map-render-shot --compare`). The platform asks the
+     core for each picture (`drawWidgetMap`) and gets RGBA back; there is no bundle, engine
+     or bytecode in the widget. The phone app's own map is drawn by the same crate
+     (`renderMapRegion`). The colours are the scheme chosen in the app, light and dark,
+     written to the widget file with the chrome the app derives from it (`widgetTheme`), and
+     written again when the scheme changes; with none written the renderer uses the default
+     scheme it carries (`default_palette.json`, held to the app's by a test).
    - **Tiles come the way the app's do**: the z10-anchored bundle stream (`/bundle/v3`), never
      a fine tile coordinate, at the tile zoom the app uses for that view (buildings are z14
      only, so a near frame is held to camera zoom 14 or more; z11 at the widest). The stream
@@ -219,9 +221,10 @@ Steps 1 and 2 are worth having even if the rest is dropped.
   adds session recovery; it should be measured, not assumed.
 - **Does the widget fit its memory?** On the simulator, yes (2026-12-28): with every map
   widget placed and three stops on the large Friends map, the extension's footprint peaked at
-  21.8 MB and rested at 15.2 MB. Two pixels a point is what makes it fit (three peaked at
-  29.3 MB), and so is ending the Hermes runtime after each pass (kept, the process rests at
-  21 MB). Unmeasured on a phone, where a widget has about 30 MB; that run gates merging. Each
+  21.8 MB and rested at 15.2 MB. That was with the Hermes and Skia renderer, at two pixels a point (three
+  peaked at 29.3 MB). With the Rust renderer (2026-12-29) the same simulator and widgets peak
+  at 22.3 MB and rest at 15.8 MB, against 27.2 to 27.7 MB and 19.7 MB measured the same hour
+  on the build before it. Unmeasured on a phone, where a widget has about 30 MB; that run gates merging. Each
   pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`.
 - **Does the lock need to cover the outbox across a push?** Settled without one: the outbox
   commits only the fix it peeked, so two processes that both send the head produce a duplicate

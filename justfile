@@ -377,18 +377,12 @@ heap-profile *args:
     bash scripts/profile/android-heap.sh {{args}}
 
 # Draw the widgets' maps to PNG on a Mac, with real tiles and without a phone: the core writes
-# each map's request (JSON) and tiles (SCG1), and the widgets' own renderer draws them
-# (scripts/widget-shot.sh). Needs one iOS `pod install` for Hermes. Reads EXPO_PUBLIC_TILE_URL
+# each map's request (JSON) and tiles (SCG1), and the renderer the widgets and the app share
+# draws them (scripts/widget-shot.sh). Reads EXPO_PUBLIC_TILE_URL
 # from .env.local.
 #   just widget-shot --out /tmp/shots --own 47.6245,-122.3175 --friend 47.63,-122.315 --friend 35.0116,135.7681
 widget-shot *args:
     bash scripts/widget-shot.sh {{args}}
-
-# Bundle the map code a widget draws with (src/features/map/widget) and compile it to Hermes
-# bytecode. The iOS widget target does this itself on every build; this is for looking at it.
-#   just widget-map-bundle --out /tmp/widget-map.hbc --keep-js
-widget-map-bundle *args:
-    bash scripts/build-widget-map.sh {{args}}
 
 # Compile the Rust crate against the pinned iroh/gossip/docs deps (no bindings generated).
 build-rust:

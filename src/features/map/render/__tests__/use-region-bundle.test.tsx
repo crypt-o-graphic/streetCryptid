@@ -51,15 +51,21 @@ jest.mock('react-native', () => ({
 jest.mock('react-native-worklets', () => ({
   runOnUI: jest.fn((work: () => void) => () => mockUIJobs.push(work)),
 }));
-jest.mock('../region-shader', () => ({
-  makeRegionTextures: () => ({
-    mask: mockImage(),
-    ground: mockImage(),
-    terrain: mockImage(),
-    hasElevation: false,
-  }),
-  makeCellStateImage: () => mockImage(),
-  renderRegionImage: () => mockImage(),
+/** Regions handed to the renderer, in order, and (when held) how to finish each. */
+const mockDrawn: number[] = [];
+let mockHold = false;
+const mockFinish: (() => void)[] = [];
+jest.mock('../region-image', () => ({
+  drawRegion: (at: { publication: number }) => {
+    mockDrawn.push(at.publication);
+    const images = { image: mockImage(), cellImage: mockImage() };
+    return {
+      packMs: 0,
+      images: mockHold
+        ? new Promise((resolve) => mockFinish.push(() => resolve(images)))
+        : Promise.resolve(images),
+    };
+  },
 }));
 jest.mock('../../perf/map-perf', () => ({
   emitMapPerfEvent: jest.fn(),
@@ -102,7 +108,6 @@ function region(publication: number): MapRegion {
 
 const options = {
   palette: CryptidThemes.daybreak.canvas,
-  lutImage: mockImage(),
   explorationEnabled: true,
   highwaysEnabled: true,
   transitEnabled: true,
@@ -123,6 +128,9 @@ beforeEach(async () => {
   jest.clearAllMocks();
   mockPlatform = 'web';
   mockUIJobs.length = 0;
+  mockDrawn.length = 0;
+  mockFinish.length = 0;
+  mockHold = false;
   latest = null;
   await act(async () => {
     root = create(<Harness at={null} />);
@@ -180,4 +188,28 @@ it.each(['ios', 'android'])('keeps immediate wrapper release on %s', async (plat
     expect(bundle.image?.dispose).not.toHaveBeenCalled();
     expect(bundle.cellImage?.dispose).not.toHaveBeenCalled();
   }
+});
+
+it('draws one region at a time and, of those that arrive meanwhile, only the newest', async () => {
+  mockHold = true;
+  const show = async (publication: number) => {
+    await act(async () => root.update(<Harness at={region(publication)} />));
+    await act(async () => {
+      jest.runAllTimers();
+    });
+  };
+  await show(1);
+  await show(2);
+  await show(3);
+  // The first is with the renderer; 2 was replaced by 3 before it started.
+  expect(mockDrawn).toEqual([1]);
+
+  await act(async () => mockFinish.shift()!());
+  // The one being drawn is shown even though a newer region is waiting, and 3 starts.
+  expect(latest?.region.publication).toBe(1);
+  expect(mockDrawn).toEqual([1, 3]);
+
+  await act(async () => mockFinish.shift()!());
+  expect(latest?.region.publication).toBe(3);
+  expect(mockDrawn).toEqual([1, 3]);
 });

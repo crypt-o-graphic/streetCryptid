@@ -16,6 +16,7 @@
 //! The raster draws no text. Whoever shows the picture lays names and markers over it.
 
 pub mod field;
+pub mod job;
 pub mod layout;
 pub mod overlays;
 pub mod request;

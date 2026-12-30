@@ -17,25 +17,8 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::time::Instant;
 
-use sc_map_render::{
-    cells_from_flat, render_marked, Elevation, RegionRequest, RenderInput, TileInput, WorldRect,
-};
-use serde::Deserialize;
-
-#[derive(Deserialize)]
-struct ElevationMeta {
-    width: u32,
-    height: u32,
-    rect: WorldRect,
-}
-
-#[derive(Deserialize)]
-struct Dump {
-    request: RegionRequest,
-    tiles: Vec<[u32; 3]>,
-    #[serde(default)]
-    elevation: Option<ElevationMeta>,
-}
+use sc_map_render::job::RegionJob;
+use sc_map_render::{cells_from_flat, render_marked, Elevation, RenderInput, TileInput};
 
 type Failure = Box<dyn std::error::Error>;
 
@@ -131,7 +114,7 @@ fn main() -> Result<(), Failure> {
         );
         (picture.width, picture.height, picture.rgba)
     } else {
-        let dump: Dump = serde_json::from_slice(&fs::read(&dump_path)?)?;
+        let dump: RegionJob = serde_json::from_slice(&fs::read(&dump_path)?)?;
 
         let buffers: Vec<Vec<u8>> = (0..dump.tiles.len())
             .map(|i| fs::read(beside(&format!("{i}.scg1"))))
@@ -213,6 +196,7 @@ fn main() -> Result<(), Failure> {
         }
         let pixels = (width * height) as f64;
         let (mut sum, mut worst) = (0u64, 0u8);
+        let mut signed = 0i64;
         let (mut over2, mut over8, mut over32) = (0u64, 0u64, 0u64);
         let mut diff = vec![255u8; ours.len()];
         for ((a, b), d) in ours
@@ -224,6 +208,7 @@ fn main() -> Result<(), Failure> {
             for c in 0..3 {
                 let delta = a[c].abs_diff(b[c]);
                 sum += u64::from(delta);
+                signed += i64::from(a[c]) - i64::from(b[c]);
                 most = most.max(delta);
                 d[c] = delta.saturating_mul(8);
             }
@@ -233,8 +218,9 @@ fn main() -> Result<(), Failure> {
             over32 += u64::from(most > 32);
         }
         println!(
-            "  diff: mean {:.3}  >2 {:.2}%  >8 {:.2}%  >32 {:.3}%  worst {worst}",
+            "  diff: mean {:.3}  bias {:+.3}  >2 {:.2}%  >8 {:.2}%  >32 {:.3}%  worst {worst}",
             sum as f64 / (pixels * 3.0),
+            signed as f64 / (pixels * 3.0),
             over2 as f64 * 100.0 / pixels,
             over8 as f64 * 100.0 / pixels,
             over32 as f64 * 100.0 / pixels,

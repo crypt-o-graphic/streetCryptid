@@ -1077,6 +1077,11 @@ RustBuffer uniffi_iroh_location_fn_func_isolation_status(RustCallStatus *_Nonnul
 void uniffi_iroh_location_fn_func_record_location_runtime(RustBuffer event, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
+RustBuffer uniffi_iroh_location_fn_func_render_map_region(RustBuffer job, RustBuffer data, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_NETWORK_HEALTH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_NETWORK_HEALTH
 void uniffi_iroh_location_fn_func_record_network_health(RustBuffer trigger, RustBuffer context, RustCallStatus *_Nonnull out_status
@@ -1133,6 +1138,11 @@ void uniffi_iroh_location_fn_func_record_wake_extension(RustBuffer event, RustCa
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_PUBLISH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_PUBLISH
 uint64_t uniffi_iroh_location_fn_func_wake_publish(RustBuffer kit_dir, RustBuffer identity_seed, RustBuffer fix, int8_t low_battery, uint64_t budget_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_DRAW_WIDGET_MAP
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_DRAW_WIDGET_MAP
+RustBuffer uniffi_iroh_location_fn_func_draw_widget_map(RustBuffer request, RustBuffer tiles, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
@@ -1525,6 +1535,12 @@ uint16_t uniffi_iroh_location_checksum_func_record_location_runtime(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RENDER_MAP_REGION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RENDER_MAP_REGION
+uint16_t uniffi_iroh_location_checksum_func_render_map_region(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_NETWORK_HEALTH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_NETWORK_HEALTH
 uint16_t uniffi_iroh_location_checksum_func_record_network_health(void
@@ -1588,6 +1604,12 @@ uint16_t uniffi_iroh_location_checksum_func_record_wake_extension(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
 uint16_t uniffi_iroh_location_checksum_func_wake_publish(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_DRAW_WIDGET_MAP
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_DRAW_WIDGET_MAP
+uint16_t uniffi_iroh_location_checksum_func_draw_widget_map(void
     
 );
 #endif

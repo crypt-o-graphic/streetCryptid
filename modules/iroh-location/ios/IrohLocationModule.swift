@@ -918,6 +918,10 @@ public final class IrohLocationModule: Module {
       decodeMvtTile(bytes: bytes, z: UInt32(z), x: UInt32(x), y: UInt32(y))
     }
 
+    AsyncFunction("renderMapRegion") { (job: String, data: Data) -> Data in
+      renderMapRegion(job: job, data: data)
+    }
+
     AsyncFunction("h3CellsForPolygon") { (coordinates: [Double], resolution: Int) throws -> [String] in
       try h3CellsForPolygon(coordinates: coordinates, resolution: UInt8(resolution))
     }

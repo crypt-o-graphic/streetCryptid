@@ -186,7 +186,7 @@ enum Loader {
       WidgetLedger.end(
         outcome: outcome, drawing: drawing, mapsDrawn: drawn, mapsFailed: failed,
         wallMs: Int(Date().timeIntervalSince(began) * 1000),
-        footprintPeak: SCWidgetMapRenderer.footprintPeak(),
+        footprintPeak: ProcessFootprint.peak,
         pullMs: pullMs, tilesMs: tilesMs, drawMs: drawnMs, corePeak: coreAt,
         namespaces: namespaces, answered: answered)
     }
@@ -216,8 +216,8 @@ enum Loader {
     // The maps leave the scene here, so that each one's tiles go as soon as it is drawn.
     var maps = scene.maps
     scene.maps = []
-    let (count, afterCore) = (maps.count, SCWidgetMapRenderer.footprint())
-    let corePeak = SCWidgetMapRenderer.footprintPeak()
+    let (count, afterCore) = (maps.count, ProcessFootprint.now)
+    let corePeak = ProcessFootprint.peak
     coreAt = corePeak
     WidgetLedger.drawing(footprint: afterCore)
     let megabytes = { (bytes: UInt64) in String(format: "%.1f", Double(bytes) / 1_048_576) }
@@ -237,9 +237,6 @@ enum Loader {
         drawn += picture.drawMs > 0 ? 1 : 0
       }
     }
-    // The engine is a JavaScript heap of several megabytes that a widget has no use for
-    // between passes, and starting another costs a few milliseconds.
-    SCWidgetMapRenderer.endEngine()
     drawnMs = Int(engineMs + drawMs)
     finish(read.outcome, true, drawn, wanted - drawn)
     NSLog(
@@ -247,8 +244,8 @@ enum Loader {
         + "answered=\(read.answered)/\(read.namespaces) maps=\(count) drawn=\(drawn) "
         + "tile_kb=\(tileBytes / 1024) ms=\(read.totalMs)+\(scene.totalMs)"
         + "+\(Int(engineMs))+\(Int(drawMs)) "
-        + "core_mb=\(megabytes(afterCore)) core_peak_mb=\(megabytes(corePeak)) end_mb=\(megabytes(SCWidgetMapRenderer.footprint())) "
-        + "peak_mb=\(megabytes(SCWidgetMapRenderer.footprintPeak())) pid=\(getpid())")
+        + "core_mb=\(megabytes(afterCore)) core_peak_mb=\(megabytes(corePeak)) end_mb=\(megabytes(ProcessFootprint.now)) "
+        + "peak_mb=\(megabytes(ProcessFootprint.peak)) pid=\(getpid())")
     return Scene(
       friends: scene.friends.map { friend in
         Friend(
@@ -268,9 +265,6 @@ enum Loader {
       note: nil)
   }
 
-  /// The compiled map code (`scripts/build-widget-map.sh`, a build phase of this target).
-  private static let bytecode = Bundle.main.path(forResource: "widget-map", ofType: "hbc")
-
   /// One map, drawn. A map asked for without a picture (a Lock Screen gauge) has none, and
   /// one that cannot be drawn is left out: the widget then says it is waiting.
   private static func picture(_ map: WidgetMap) -> (shown: MapPicture, drawMs: Double, engineMs: Double)? {
@@ -285,17 +279,19 @@ enum Loader {
         exploredPct: Int(map.exploredPct))
     }
     guard map.width > 0, map.height > 0 else { return (shown(nil, .zero), 0, 0) }
-    guard let bytecode,
-      let drawn = SCWidgetMapRenderer.draw(map.request, tiles: map.tiles, bytecode: bytecode),
-      drawn.rgba.count == drawn.width * drawn.height * 4,
+    // Drawn by the core, with the renderer the app's own map uses (`widget_picture.rs`).
+    let began = Date()
+    guard let drawn = drawWidgetMap(request: map.request, tiles: map.tiles),
+      drawn.rgba.count == Int(drawn.width) * Int(drawn.height) * 4,
       let provider = CGDataProvider(data: drawn.rgba as CFData),
       let image = CGImage(
-        width: drawn.width, height: drawn.height, bitsPerComponent: 8, bitsPerPixel: 32,
-        bytesPerRow: drawn.width * 4, space: CGColorSpaceCreateDeviceRGB(),
+        width: Int(drawn.width), height: Int(drawn.height), bitsPerComponent: 8,
+        bitsPerPixel: 32,
+        bytesPerRow: Int(drawn.width) * 4, space: CGColorSpaceCreateDeviceRGB(),
         bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.noneSkipLast.rawValue),
         provider: provider, decode: nil, shouldInterpolate: true, intent: .defaultIntent)
     else {
-      NSLog("[sc-widget] map not_drawn \(map.width)x\(map.height) bundle=\(bytecode != nil)")
+      NSLog("[sc-widget] map not_drawn \(map.width)x\(map.height)")
       return nil
     }
     return (
@@ -303,9 +299,29 @@ enum Loader {
         UIImage(cgImage: image, scale: mapScale, orientation: .up),
         // The size asked for, which the picture is unless the renderer had less to give.
         CGSize(width: CGFloat(map.width) / mapScale, height: CGFloat(map.height) / mapScale)),
-      drawn.drawMs, drawn.engineMs
+      // There is no engine to start any more; the draw is the whole cost.
+      max(0.001, Date().timeIntervalSince(began) * 1000), 0
     )
   }
+}
+
+/// What iOS's memory limit counts for this process (`phys_footprint`), in bytes, and the most
+/// it has ever been.
+enum ProcessFootprint {
+  private static func info() -> task_vm_info_data_t? {
+    var info = task_vm_info_data_t()
+    var count = mach_msg_type_number_t(
+      MemoryLayout<task_vm_info_data_t>.size / MemoryLayout<integer_t>.size)
+    let result = withUnsafeMutablePointer(to: &info) {
+      $0.withMemoryRebound(to: integer_t.self, capacity: Int(count)) {
+        task_info(mach_task_self_, task_flavor_t(TASK_VM_INFO), $0, &count)
+      }
+    }
+    return result == KERN_SUCCESS ? info : nil
+  }
+
+  static var now: UInt64 { info()?.phys_footprint ?? 0 }
+  static var peak: UInt64 { UInt64(max(0, info()?.ledger_phys_footprint_peak ?? 0)) }
 }
 
 /// One provider for every widget: what differs is what each asks the core to draw.

@@ -444,7 +444,6 @@ internal object WidgetRefresher {
       }
     }
     turnStops(app, stops > 1)
-    // The map runtime is a JavaScript heap nothing needs until the next refresh.
     val heapBefore = Debug.getNativeHeapAllocatedSize()
     val drawn = WidgetMapPicture.end()
     fun mb(bytes: Long) = "%.1f".format(bytes / 1_048_576.0)
@@ -454,7 +453,7 @@ internal object WidgetRefresher {
       "refresh outcome=${scene.read.outcome} pull=$pull friends=${friends.size} maps=$mapCount " +
         "drawn=${drawn.drawn} draw_failed=${drawn.failed} tile_kb=${drawn.tileBytes / 1024} " +
         "opened=${scene.read.opened} widgets=${instances.size} scene_ms=${scene.totalMs} " +
-        "engine_ms=${drawn.engineMicros / 1000} draw_ms=${drawn.drawMicros / 1000} " +
+        "draw_ms=${drawn.drawMicros / 1000} " +
         "each=${drawn.maps.joinToString(",")} " +
         "heap_mb=${mb(heapStart)} heap_peak_mb=${mb(drawn.heapPeak)} heap_held_mb=${mb(heapBefore)} " +
         "heap_end_mb=${mb(Debug.getNativeHeapAllocatedSize())} " +

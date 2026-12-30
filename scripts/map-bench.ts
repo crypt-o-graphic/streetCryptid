@@ -412,8 +412,20 @@ async function onboard(page: Page, beforeMap: () => Promise<unknown>): Promise<v
   }
   for (const testId of ['privacy-onboarding']) {
     if (await waitFor(page, `!!document.querySelector('[data-testid="${testId}"]')`, 15_000)) {
-      await sleep(900);
-      await clickText(page, 'Continue');
+      // Continue waits until setup can be saved, so press it until the step is gone.
+      const gone = `!document.querySelector('[data-testid="${testId}"]')`;
+      for (let attempt = 0; attempt < 40; attempt++) {
+        await sleep(900);
+        if (await page.eval<boolean>(gone).catch(() => false)) break;
+        // By test id: the profile step's Continue can still be in the document.
+        await page.eval(`(() => {
+          const el = document.querySelector('[data-testid="onboarding-privacy-continue"]');
+          if (!el) return;
+          el.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true }));
+          el.dispatchEvent(new PointerEvent('pointerup', { bubbles: true }));
+          el.click();
+        })()`);
+      }
       await sleep(700);
     }
   }
@@ -435,7 +447,10 @@ async function onboard(page: Page, beforeMap: () => Promise<unknown>): Promise<v
       `[...document.querySelectorAll('*')].some((n) => n.textContent === 'FRIENDS')`
     ))
   ) {
-    throw new Error('onboarding did not reach the map');
+    const seen = await page
+      .eval<string>(`document.body.innerText.replace(/\\s+/g, ' ').slice(-400)`)
+      .catch(() => '');
+    throw new Error(`onboarding did not reach the map; the page shows: ${seen}`);
   }
 }
 
