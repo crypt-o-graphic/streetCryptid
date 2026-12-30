@@ -1,13 +1,11 @@
 'use no memo'; // react-compiler: the drawer's height is a Reanimated shared value
 
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import { Platform, Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
+import { Pressable, StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import Animated, {
   interpolate,
   runOnJS,
-  scrollTo,
-  useAnimatedRef,
   useAnimatedScrollHandler,
   useAnimatedStyle,
   useDerivedValue,
@@ -68,8 +66,15 @@ const MIN_EDGE_GAP = Spacing.two;
 
 /** Scroll (px) over which the hairline under a floating header fades in once rows run under it. */
 const HEADER_RULE_SPAN = 12;
-/** Android's stretch is the one overscroll an offset cannot pin, so only it tracks the list's top. */
-const trackTop = Platform.OS === 'android';
+/**
+ * A pull down belongs to the drawer only once the list has rested at its top this long (ms). Going
+ * back up a list takes several flicks, and the one after the top arrives is still scrolling, not a
+ * request to shrink the panel.
+ */
+const PULL_REST = 500;
+/** Travel (px) that makes a drag from the top the drawer's (down) or hands it to the list (up). */
+const PULL_START = 8;
+const PULL_REJECT = 3;
 
 interface MapDrawerProps {
   readonly children: ReactNode;
@@ -125,10 +130,13 @@ interface MapDrawerProps {
  *    scrolls it. It does not grow the drawer: that was the old rule (the list scrolled only at the
  *    top detent), and it meant a roster resting at `mid` with eleven friends in it simply did not
  *    scroll, and "read the next row" turned into "the panel jumps to full screen".
- *  - Pulling DOWN past the top of that list shrinks the drawer from wherever it is, the moment the
- *    list runs out — carried frame by frame, so the handoff has no jump — and the list is pinned at
- *    its top while it does. Reversing the drag gives the drawer back up to where it started, never
- *    past it.
+ *  - Pulling DOWN on a list that is RESTING at its top shrinks the drawer from wherever it is.
+ *    Reversing the drag gives the drawer back up to where it started, never past it. A scroll that
+ *    arrives at the top stops there, and so does the flick right after it (`PULL_REST`).
+ *  - Every drag has ONE owner, picked as the finger goes down, and the other never sees it. They
+ *    used to share it, with the list pinned at its top by `scrollTo` and Android's stretch switched
+ *    off through `overScrollMode`; that switch froze a stretch halfway, and a ScrollView holding an
+ *    unfinished stretch takes every tap for itself, so rows lit up and did nothing.
  *  - Growing is the header's and the grip's job: tap either for the next stop up, or drag them.
  *  - A body that fits its frame (the ME panel, a short roster) has nothing to scroll, so the whole
  *    body stays a handle, in both directions, as it always was.
@@ -180,26 +188,13 @@ export function MapDrawer({
   const height = useSharedValue(0);
   const startHeight = useSharedValue(0);
   const gestureActive = useSharedValue(false);
-  // The finger's travel as the drawer saw it last frame, and the drawer's un-rubber-banded height:
-  // a list drag resizes by per-frame deltas, so it can start resizing partway through a drag
-  // without jumping by however far the list had scrolled first.
-  const lastTranslation = useSharedValue(0);
-  const rawHeight = useSharedValue(0);
-  const resizing = useSharedValue(false);
-  // Whether the drag began with the list at its top: only such a drag may shrink the drawer.
-  const fromTop = useSharedValue(false);
-  // The list's offset, on the UI thread where the pan reads it. (It once arrived from JS a frame
-  // or two late, which is what made the old offset handoff jump.)
-  const scrollRef = useAnimatedRef<Animated.ScrollView>();
+  // The finger's travel when a drag was recognized: the drawer starts from there, without a step.
+  const dragOrigin = useSharedValue(0);
+  // The list's offset and when it last moved, on the UI thread where the pull reads them.
   const scrollY = useSharedValue(0);
+  const scrolledAt = useSharedValue(0);
   const headerSpan = useSharedValue(0);
   const headerHidden = useSharedValue(0);
-  // Whether an Android list came to REST at its top, where its overscroll stretch is switched off:
-  // a pull down from there is the drawer's, and the stretch is drawn by the ScrollView itself, so
-  // pinning the offset (as iOS's bounce is pinned, see the list pan) cannot take it back. Set only
-  // once the list stops there, so a scroll that runs into the top still stretches like any other.
-  const [listAtTop, setListAtTop] = useState(true);
-  const listAtTopUi = useSharedValue(true);
 
   const detents = useMemo(() => allowedDetents(maxDetent, minDetent), [maxDetent, minDetent]);
   const topDetent = detents[detents.length - 1];
@@ -358,13 +353,13 @@ export function MapDrawer({
         // grip strip, applied to the drag itself.
         .enabled(hi > lo)
         .simultaneousWithExternalGesture(nativeScroll)
-        .onStart(() => {
+        .onStart((event) => {
           gestureActive.value = true;
           startHeight.value = height.value;
-          lastTranslation.value = 0;
+          dragOrigin.value = event.translationY;
         })
         .onUpdate((event) => {
-          height.value = band(startHeight.value - event.translationY);
+          height.value = band(startHeight.value - (event.translationY - dragOrigin.value));
         })
         .onEnd((event) => {
           settle(event.velocityY, Number.POSITIVE_INFINITY);
@@ -372,39 +367,32 @@ export function MapDrawer({
         .onFinalize(() => {
           gestureActive.value = false;
         });
-    // A body that scrolls. The list owns the drag, and the drawer takes only what the list cannot
-    // use: a pull DOWN on a list that was ALREADY at its top when the drag began, and the way back up
-    // to where the drag started. A scroll that runs into the top stops there (iOS bounces it) and
-    // never turns into a resize: it takes a second drag, from the top, to shrink the drawer.
-    // Carried as per-frame deltas against the UI-thread offset, so the list scrolling to its top
-    // and the drawer starting to shrink are one continuous motion under the finger. The list is
-    // pinned at its top while the drawer moves: otherwise iOS would rubber-band it down by the same
-    // pull the drawer is taking, and on the way back up scroll it by the drawer's own travel.
-    const makeList = () =>
+    // A body that scrolls. The drag is the list's unless the finger went down on a list resting at
+    // its top and then moved down; the list waits for that answer (`blocksExternalGesture`), which
+    // comes within the platform's own touch slop, and at touch-down for a list that is not there.
+    // So a pull never scrolls, bounces or stretches the list, and a scroll never moves the drawer.
+    const makePull = () =>
       Gesture.Pan()
         .enabled(hi > lo)
-        .simultaneousWithExternalGesture(nativeScroll)
-        .onStart(() => {
+        .activeOffsetY(PULL_START)
+        .failOffsetY(-PULL_REJECT)
+        .blocksExternalGesture(nativeScroll)
+        .onTouchesDown((event, manager) => {
+          if (event.numberOfTouches > 1) return;
+          if (scrollY.value > 0.5 || Date.now() - scrolledAt.value < PULL_REST) manager.fail();
+        })
+        .onStart((event) => {
           gestureActive.value = true;
           startHeight.value = height.value;
-          rawHeight.value = height.value;
-          lastTranslation.value = 0;
-          resizing.value = false;
-          fromTop.value = scrollY.value <= 0.5;
+          dragOrigin.value = event.translationY;
         })
         .onUpdate((event) => {
-          const dy = event.translationY - lastTranslation.value;
-          lastTranslation.value = event.translationY;
-          if (dy === 0 || !fromTop.value) return;
-          const below = rawHeight.value < startHeight.value - 0.5;
-          if (!below && (dy < 0 || scrollY.value > 0.5)) return;
-          resizing.value = true;
-          rawHeight.value = Math.min(startHeight.value, rawHeight.value - dy);
-          height.value = band(rawHeight.value);
-          scrollTo(scrollRef, 0, 0, false);
+          height.value = band(
+            Math.min(startHeight.value, startHeight.value - (event.translationY - dragOrigin.value))
+          );
         })
         .onEnd((event) => {
-          if (resizing.value) settle(event.velocityY, startHeight.value);
+          settle(event.velocityY, startHeight.value);
         })
         .onFinalize(() => {
           gestureActive.value = false;
@@ -412,13 +400,10 @@ export function MapDrawer({
     return {
       grip: makeHandle(),
       header: makeHandle(),
-      // The animated ref is only handed to `scrollTo` inside a UI-thread gesture callback; nothing
-      // reads it during render, which is what this rule guards against.
-      // eslint-disable-next-line react-hooks/refs
-      body: listScrolls ? makeList() : makeHandle(),
+      body: listScrolls ? makePull() : makeHandle(),
     };
-    // Shared values and the animated ref are stable and are deliberately not listed: the real
-    // inputs are the detents, the resolved heights and whether the body scrolls.
+    // Shared values are stable and are deliberately not listed: the real inputs are the detents, the
+    // resolved heights and whether the body scrolls.
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [commitDetent, detents, heights, listScrolls, nativeScroll, topDetent]);
 
@@ -439,13 +424,6 @@ export function MapDrawer({
       });
     }
   };
-  const settleTop = () => {
-    'worklet';
-    if (trackTop && scrollY.value <= 0.5 && !listAtTopUi.value) {
-      listAtTopUi.value = true;
-      runOnJS(setListAtTop)(true);
-    }
-  };
   const scrollHandler = useAnimatedScrollHandler({
     onScroll: (event) => {
       // Overscroll is clamped away: a bounce (or a stretch) is the list showing its end, not a
@@ -453,11 +431,9 @@ export function MapDrawer({
       // bounce settled.
       const end = Math.max(0, event.contentSize.height - event.layoutMeasurement.height);
       const y = Math.min(end, Math.max(0, event.contentOffset.y));
-      if (trackTop && y > 0.5 && listAtTopUi.value) {
-        listAtTopUi.value = false;
-        runOnJS(setListAtTop)(false);
-      }
       const dy = y - scrollY.value;
+      // Only real movement: a bounce at the top must not keep the drawer from being pulled down.
+      if (dy !== 0) scrolledAt.value = Date.now();
       scrollY.value = y;
       headerHidden.value =
         y <= 0 ? 0 : Math.min(headerSpan.value, Math.max(0, headerHidden.value + dy));
@@ -468,11 +444,9 @@ export function MapDrawer({
     onEndDrag: () => {
       gestureActive.value = false;
       settleHeader();
-      settleTop();
     },
     onMomentumEnd: () => {
       settleHeader();
-      settleTop();
     },
   });
   const headerStyle = useAnimatedStyle(() => ({
@@ -630,45 +604,45 @@ export function MapDrawer({
           </View>
         ) : null}
 
-        <GestureDetector gesture={pans.body}>
-          <View style={styles.body}>
-            {/* Before the list, so it is read first; floated over it, so rows pass beneath. */}
-            {header ? (
-              <GestureDetector gesture={pans.header}>
+        <View style={styles.body}>
+          {/* Before the list, so it is read first; floated over it, so rows pass beneath. */}
+          {header ? (
+            <GestureDetector gesture={pans.header}>
+              <Animated.View
+                onLayout={measureHeader}
+                style={[styles.header, headerStyle]}
+                testID="map-drawer-header"
+              >
                 <Animated.View
-                  onLayout={measureHeader}
-                  style={[styles.header, headerStyle]}
-                  testID="map-drawer-header"
-                >
-                  <Animated.View
-                    pointerEvents="none"
-                    style={[
-                      styles.headerRule,
-                      { backgroundColor: chrome.islandBorder },
-                      headerRuleStyle,
-                    ]}
-                  />
-                  {/* Not an accessibility element itself: what is inside it (the summary, the
-                      add button) is, and the grip already offers the same step to assistive tech. */}
-                  <Pressable accessible={false} onPress={expand}>
-                    <DrawerProgressContext.Provider value={progress}>
-                      {header}
-                    </DrawerProgressContext.Provider>
-                  </Pressable>
-                </Animated.View>
-              </GestureDetector>
-            ) : null}
+                  pointerEvents="none"
+                  style={[
+                    styles.headerRule,
+                    { backgroundColor: chrome.islandBorder },
+                    headerRuleStyle,
+                  ]}
+                />
+                {/* Not an accessibility element itself: what is inside it (the summary, the
+                    add button) is, and the grip already offers the same step to assistive tech. */}
+                <Pressable accessible={false} onPress={expand}>
+                  <DrawerProgressContext.Provider value={progress}>
+                    {header}
+                  </DrawerProgressContext.Provider>
+                </Pressable>
+              </Animated.View>
+            </GestureDetector>
+          ) : null}
+          {/* Around the list alone: a drag on the header is the header's handle, nobody else's. */}
+          <GestureDetector gesture={pans.body}>
             <Animated.View style={[styles.listClip, listClipStyle]}>
               <GestureDetector gesture={nativeScroll}>
                 <Animated.ScrollView
-                  ref={scrollRef}
                   // iOS bounces a ScrollView vertically even when its content fits, which made the
                   // ME panel — a body that always fits its own detent — feel like a list that had
                   // somewhere to go and then sprang back. A list that does scroll bounces (iOS) and
-                  // stretches (Android) at its ends like any other, except a pull down from its top:
-                  // that is the drawer's (see the list pan, and `listAtTop`).
+                  // stretches (Android) at its ends like any other. Leave `overScrollMode` alone:
+                  // switched off mid-stretch, Android never finishes the stretch, and a ScrollView
+                  // in that state swallows every tap on its rows until it is scrolled again.
                   alwaysBounceVertical={false}
-                  overScrollMode={listScrolls && !listAtTop ? 'auto' : 'never'}
                   // A body that fits the detent it is in cannot scroll, rather than scrolling by
                   // whatever the pixel grid happens to leave over. The heights are derived from the
                   // body's own measurement, so at rest that slack is a rounding error — but a
@@ -694,8 +668,8 @@ export function MapDrawer({
                 </Animated.ScrollView>
               </GestureDetector>
             </Animated.View>
-          </View>
-        </GestureDetector>
+          </GestureDetector>
+        </View>
       </View>
 
       <Animated.View style={tabPadStyle}>
