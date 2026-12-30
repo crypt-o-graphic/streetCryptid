@@ -216,7 +216,7 @@ describe('FriendsIsland', () => {
     render([], undefined, undefined, undefined, true);
 
     expect(renderer.root.findAllByType('HexShimmer' as never)).toHaveLength(0);
-    expect(findText(renderer, '0 NEARBY')).toHaveLength(1);
+    expect(findText(renderer, 'NO CRYPTIDS YET')).toHaveLength(1);
   });
 
   it('has no collapse control of its own — the drawer owns minimizing', () => {
@@ -415,16 +415,46 @@ describe('FriendsIsland', () => {
     expect(renderer.root.findByProps({ accessibilityLabel: 'Open pairing' })).toBeTruthy();
   });
 
-  it('keeps the empty roster copy brief, without duplicate pairing instructions', () => {
-    render([]);
+  it('makes adding someone the one thing an empty roster offers', () => {
+    const { onOpenPairing } = render([]);
 
-    expect(findText(renderer, '0 NEARBY')).toHaveLength(1);
-    expect(findText(renderer, 'No cryptids yet!')).toHaveLength(1);
-    expect(
-      renderer.root
-        .findAllByType(Text)
-        .some((node) => String(node.props.children).includes('Touch two phones together'))
-    ).toBe(false);
+    expect(findText(renderer, 'NO CRYPTIDS YET')).toHaveLength(1);
+    // "0 NEARBY" is a true answer to a question nobody with no friends is asking.
+    expect(findText(renderer, '0 NEARBY')).toHaveLength(0);
+    expect(findText(renderer, 'ADD A FRIEND')).toHaveLength(1);
+    // One way in, not the big button and the small glyph saying the same thing.
+    const entrances = pairingEntrances(renderer);
+    expect(entrances).toHaveLength(1);
+    act(() => entrances[0]!.props.onPress());
+    expect(onOpenPairing).toHaveBeenCalledTimes(1);
+  });
+
+  it('keeps the button when an empty roster is minimized', () => {
+    render([]);
+    act(() => {
+      renderer.update(
+        <FriendsIsland
+          friends={[]}
+          minimized
+          updating={false}
+          onOpenPairing={jest.fn()}
+          onOpenProfile={jest.fn()}
+          onSelect={jest.fn()}
+          theme={CryptidThemes.daybreak}
+        />
+      );
+    });
+
+    expect(findText(renderer, 'NO CRYPTIDS YET')).toHaveLength(1);
+    expect(findText(renderer, 'ADD')).toHaveLength(1);
+    expect(pairingEntrances(renderer)).toHaveLength(1);
+  });
+
+  it('goes back to the small glyph once there is anyone to list', () => {
+    render([mothman]);
+
+    expect(findText(renderer, 'ADD A FRIEND')).toHaveLength(0);
+    expect(pairingEntrances(renderer)).toHaveLength(1);
   });
 });
 
@@ -449,6 +479,12 @@ describe('compactDistance', () => {
     expect(compactDistance(null, 'mi')).toBeNull();
   });
 });
+
+function pairingEntrances(renderer: ReactTestRenderer) {
+  return renderer.root.findAll((node) => node.props.accessibilityLabel === 'Open pairing', {
+    deep: false,
+  });
+}
 
 function findText(renderer: ReactTestRenderer, value: string) {
   return renderer.root.findAllByType(Text).filter((node) => {
