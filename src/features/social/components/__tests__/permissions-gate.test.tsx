@@ -1,4 +1,4 @@
-import { Text } from 'react-native';
+import { Linking, Text } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { InMemoryKV } from '@/features/social/net/background/persistent-kv';
@@ -6,9 +6,11 @@ import {
   loadLocationDisclosureChoice,
   loadPermissionsAsked,
   saveLocationDisclosureChoice,
+  savePermissionAsked,
 } from '@/features/social/net/persistence';
 
 import type { PermissionContext, PermissionStepId } from '../../core/permission-steps';
+import type { PermissionAnswer } from '../../net/permission-requests';
 import { PermissionJourneyScreen } from '../../screens/permissions-journey-screen';
 import { PermissionSteps, PermissionsGate } from '../permissions-gate';
 
@@ -27,10 +29,16 @@ jest.mock('@/features/social/net/persistence', () => ({
 }));
 
 let mockFacts: Pick<PermissionContext, 'platform' | 'androidApi' | 'native' | 'granted'>;
-const mockRequest = jest.fn<Promise<boolean | undefined>, [PermissionStepId]>();
+const mockRequest = jest.fn<Promise<PermissionAnswer>, [PermissionStepId]>();
+const mockRead = jest.fn<Promise<boolean | undefined>, [PermissionStepId]>();
 jest.mock('../../net/permission-requests', () => ({
   readPermissionFacts: () => Promise.resolve(mockFacts),
   requestPermissionStep: (step: PermissionStepId) => mockRequest(step),
+  readPermissionAnswer: (step: PermissionStepId) => mockRead(step),
+}));
+const mockFootprints = { on: true, ready: true, setOn: jest.fn() };
+jest.mock('@/features/map/hooks/use-footprints', () => ({
+  useFootprints: () => mockFootprints,
 }));
 
 const NATIVE = { bluetooth: true, localNetwork: true, battery: true, motion: true };
@@ -42,7 +50,8 @@ describe('PermissionsGate', () => {
     jest.clearAllMocks();
     mockKV = new InMemoryKV();
     mockFacts = { platform: 'android', androidApi: 37, native: NATIVE, granted: {} };
-    mockRequest.mockResolvedValue(true);
+    mockRequest.mockResolvedValue({ granted: true, settled: true });
+    mockRead.mockResolvedValue(undefined);
   });
   afterEach(() => {
     act(() => renderer?.unmount());
@@ -109,6 +118,99 @@ describe('PermissionsGate', () => {
     ]);
     expect(await loadLocationDisclosureChoice(mockKV)).toBe('accepted');
     expect([...((await loadPermissionsAsked(mockKV)) ?? [])]).toHaveLength(7);
+  });
+
+  it('hands the page the Footprints switch', async () => {
+    await render();
+    expect(page().footprints).toBe(mockFootprints);
+  });
+
+  // An iPhone's request can return with its alert still on screen (see `PermissionAnswer`).
+  describe('when the prompt may still be up', () => {
+    beforeEach(() => {
+      jest.useFakeTimers();
+      mockFacts = {
+        ...mockFacts,
+        platform: 'ios',
+        androidApi: 0,
+        granted: { location: true },
+      };
+    });
+    afterEach(() => jest.useRealTimers());
+
+    const advance = (ms: number) => act(async () => jest.advanceTimersByTimeAsync(ms));
+
+    async function askForAlways() {
+      await saveLocationDisclosureChoice(mockKV, 'accepted');
+      await savePermissionAsked(mockKV, 'location');
+      await render();
+      expect(current()).toBe('background-location');
+      mockRequest.mockResolvedValue({ granted: false, settled: false });
+      await choose(true);
+    }
+
+    it('stays on the row, answers nothing and keeps the next one shut', async () => {
+      await askForAlways();
+      await advance(30_000);
+      expect(states()).toEqual([
+        'background-location current',
+        'bluetooth upcoming',
+        'local-network upcoming',
+      ]);
+      expect(page()).toMatchObject({ waiting: true, busy: false });
+      expect([...((await loadPermissionsAsked(mockKV)) ?? [])]).toEqual(['location']);
+    });
+
+    it('moves on by itself when the OS reports the choice', async () => {
+      await askForAlways();
+      mockRead.mockResolvedValue(true);
+      await advance(1_000);
+      expect(states()[0]).toBe('background-location done allowed');
+      expect(current()).toBe('bluetooth');
+      expect(page().waiting).toBe(false);
+      // Asked once: the poll reads, it never raises the prompt again.
+      expect(mockRequest).toHaveBeenCalledTimes(1);
+    });
+
+    it('takes Continue as the answer, since nobody can press it behind an alert', async () => {
+      await askForAlways();
+      await choose(true);
+      expect(states()[0]).toBe('background-location done refused');
+      expect(current()).toBe('bluetooth');
+    });
+
+    it('looks once more on Continue, so a "yes" a moment ago is not shown as a "no"', async () => {
+      await askForAlways();
+      mockRead.mockResolvedValue(true);
+      await choose(true);
+      expect(states()[0]).toBe('background-location done allowed');
+    });
+
+    it('settles a step once when the poll and Continue both answer', async () => {
+      await askForAlways();
+      let release: (granted: boolean | undefined) => void = () => undefined;
+      mockRead.mockImplementation(() => new Promise((resolve) => (release = resolve)));
+      await advance(1_000); // the poll is reading
+      const poll = release;
+      await act(async () => page().onChoice(true)); // Continue is reading too
+      const pressed = release;
+      await act(async () => poll(true));
+      expect(current()).toBe('bluetooth');
+      await act(async () => pressed(undefined));
+      expect(states().slice(0, 2)).toEqual([
+        'background-location done allowed',
+        'bluetooth current',
+      ]);
+    });
+
+    it('opens the phone settings for one that never asked', async () => {
+      const open = jest.spyOn(Linking, 'openSettings').mockResolvedValue(undefined);
+      await askForAlways();
+      act(() => page().onOpenSettings());
+      expect(open).toHaveBeenCalledTimes(1);
+      expect(current()).toBe('background-location');
+      open.mockRestore();
+    });
   });
 
   it('drops what sharing needs after "Not now" on location, without prompting', async () => {

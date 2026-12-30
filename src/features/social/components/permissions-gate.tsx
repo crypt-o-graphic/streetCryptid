@@ -1,7 +1,8 @@
 import { useEffect, useRef, useState, type PropsWithChildren } from 'react';
-import { StyleSheet, View } from 'react-native';
+import { AppState, Linking, StyleSheet, View } from 'react-native';
 
 import { getTelemetry } from '@/features/dev/telemetry';
+import { useFootprints } from '@/features/map/hooks/use-footprints';
 import { useTheme } from '@/hooks/use-theme';
 
 import {
@@ -15,7 +16,11 @@ import {
   type PermissionStepId,
 } from '../core/permission-steps';
 import type { PersistentKV } from '../net/background/persistent-kv';
-import { readPermissionFacts, requestPermissionStep } from '../net/permission-requests';
+import {
+  readPermissionAnswer,
+  readPermissionFacts,
+  requestPermissionStep,
+} from '../net/permission-requests';
 import {
   createPersistentKV,
   loadBackgroundReliabilityAsked,
@@ -38,7 +43,21 @@ type Run =
       /** This run's answers, for the collapsed rows. */
       outcomes: Partial<Record<PermissionStepId, PermissionOutcome>>;
       busy: boolean;
+      /**
+       * The open row's prompt was raised and may still be up. The row stays until the OS gives an
+       * answer that is certain or the person presses Continue, which nobody can do with an alert in
+       * the way; `granted` is what to record if they do.
+       */
+      waiting?: { readonly granted: boolean | undefined };
     };
+
+/** How often an open row whose prompt may still be up asks the OS what was chosen. */
+const ANSWER_POLL_MS = 1_000;
+/** How long Continue waits for one last look before going with what is already known. */
+const LAST_LOOK_MS = 1_500;
+
+/** How an answer became final, for the span: did the request itself know, or did it return early? */
+type SettledBy = 'request' | 'poll' | 'continue';
 
 /**
  * Every OS permission the app needs, asked in one place before anything else can ask: one page,
@@ -77,7 +96,9 @@ export function PermissionSteps({
   const theme = useTheme();
   const [kv] = useState(createPersistentKV);
   const [run, setRun] = useState<Run>({ phase: 'loading' });
+  const footprints = useFootprints();
   const inFlight = useRef(false);
+  const finished = useRef(new Set<PermissionStepId>());
 
   useEffect(() => {
     let active = true;
@@ -109,21 +130,23 @@ export function PermissionSteps({
     if (over) onDone();
   }, [over, onDone]);
 
-  // Also what shows for the one frame between the last answer and `onDone` taking over.
-  const blank = <View style={[styles.loading, { backgroundColor: theme.background }]} />;
-  if (run.phase !== 'asking') return blank;
+  const asking = run.phase === 'asking' ? run : null;
+  const step = asking ? pendingPermissionSteps(asking.ctx)[0] : undefined;
 
-  const { ctx } = run;
-  const step = pendingPermissionSteps(ctx)[0];
-  if (!step) return blank;
-
-  async function answer(current: PermissionStepId, allow: boolean) {
-    if (inFlight.current || run.phase !== 'asking') return;
+  /** The answer is final: record it, collapse the row and open the next. */
+  async function settle(
+    current: PermissionStepId,
+    allow: boolean,
+    granted: boolean | undefined,
+    settledBy: SettledBy
+  ) {
+    // Once per step: a poll and a press of Continue can both arrive with an answer.
+    if (!asking || finished.current.has(current)) return;
+    finished.current.add(current);
     inFlight.current = true;
-    setRun({ ...run, busy: true });
-    const granted = allow ? await requestPermissionStep(current) : undefined;
-    const disclosure =
-      current === 'location' ? (allow ? 'accepted' : 'declined') : run.ctx.disclosure;
+    setRun({ ...asking, busy: true });
+    const { ctx } = asking;
+    const disclosure = current === 'location' ? (allow ? 'accepted' : 'declined') : ctx.disclosure;
     // Recorded before moving on, and never awaited past a failure: a store that cannot write
     // costs a step asked twice on the next launch, never a stuck screen.
     await Promise.all([
@@ -135,34 +158,99 @@ export function PermissionSteps({
       savePermissionAsked(kv, current),
       current === 'battery' ? saveBackgroundReliabilityAsked(kv) : null,
     ]).catch(() => undefined);
-    record(current, allow, granted, run.ctx.platform, replay);
+    record(current, allow, granted, settledBy, ctx.platform, replay);
     inFlight.current = false;
 
     const next: PermissionContext = {
-      ...run.ctx,
+      ...ctx,
       disclosure,
-      asked: new Set([...run.ctx.asked, current]),
+      asked: new Set([...ctx.asked, current]),
       recorded: true,
-      granted: { ...run.ctx.granted, [current]: granted ?? run.ctx.granted[current] },
+      granted: { ...ctx.granted, [current]: granted ?? ctx.granted[current] },
     };
     setRun(
       pendingPermissionSteps(next).length === 0
         ? { phase: 'done' }
         : {
-            ...run,
+            ...asking,
             ctx: next,
-            outcomes: { ...run.outcomes, [current]: permissionOutcome(allow, granted) },
+            outcomes: { ...asking.outcomes, [current]: permissionOutcome(allow, granted) },
             busy: false,
+            waiting: undefined,
           }
     );
   }
 
+  async function answer(current: PermissionStepId, allow: boolean) {
+    if (inFlight.current || !asking) return;
+    if (asking.waiting) {
+      setRun({ ...asking, busy: true });
+      const last = await Promise.race([
+        readPermissionAnswer(current),
+        new Promise<undefined>((resolve) => setTimeout(resolve, LAST_LOOK_MS)),
+      ]);
+      await settle(current, true, last ?? asking.waiting.granted, 'continue');
+      return;
+    }
+    if (!allow) {
+      await settle(current, false, undefined, 'request');
+      return;
+    }
+    inFlight.current = true;
+    setRun({ ...asking, busy: true });
+    const { granted, settled } = await requestPermissionStep(current);
+    inFlight.current = false;
+    if (settled) await settle(current, true, granted, 'request');
+    else setRun({ ...asking, busy: false, waiting: { granted } });
+  }
+
+  // A prompt that may still be up: ask the OS what was chosen until it is certain. Sequential, not
+  // an interval, because reading local network can itself take a while.
+  const waitingOn = asking?.waiting ? step : undefined;
+  const settleFromPoll = useRef<(step: PermissionStepId, granted: boolean) => void>(undefined);
+  useEffect(() => {
+    settleFromPoll.current = (current, granted) => void settle(current, true, granted, 'poll');
+  });
+  useEffect(() => {
+    if (!waitingOn) return;
+    let active = true;
+    let reading = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const look = async () => {
+      if (!active || reading) return;
+      reading = true;
+      clearTimeout(timer);
+      const granted = await readPermissionAnswer(waitingOn);
+      reading = false;
+      if (!active) return;
+      if (granted === undefined) timer = setTimeout(() => void look(), ANSWER_POLL_MS);
+      else settleFromPoll.current?.(waitingOn, granted);
+    };
+    timer = setTimeout(() => void look(), ANSWER_POLL_MS);
+    // Back from Settings, or from an alert that did cover the app: look at once.
+    const sub = AppState.addEventListener('change', (state) => {
+      if (state === 'active') void look();
+    });
+    return () => {
+      active = false;
+      clearTimeout(timer);
+      sub.remove();
+    };
+  }, [waitingOn]);
+
+  // Also what shows for the one frame between the last answer and `onDone` taking over.
+  const blank = <View style={[styles.loading, { backgroundColor: theme.background }]} />;
+  if (!asking || !step) return blank;
+
   return (
     <PermissionJourneyScreen
-      rows={permissionJourney(run.planned, ctx, run.outcomes)}
-      platform={ctx.platform}
-      busy={run.busy}
+      rows={permissionJourney(asking.planned, asking.ctx, asking.outcomes)}
+      platform={asking.ctx.platform}
+      busy={asking.busy}
+      waiting={asking.waiting !== undefined}
+      footprints={footprints}
       onChoice={(allow) => void answer(step, allow)}
+      onOpenSettings={() => void Linking.openSettings().catch(() => undefined)}
     />
   );
 }
@@ -170,11 +258,13 @@ export function PermissionSteps({
 /**
  * One span per answer, so "did they say no, or did the prompt never appear" is answerable.
  * `granted` is absent when the OS could not say (iOS local network, a dialog left open).
+ * `settled_by` other than `request` is an iPhone whose request returned with its alert still up.
  */
 function record(
   step: PermissionStepId,
   allow: boolean,
   granted: boolean | undefined,
+  settledBy: SettledBy,
   platform: string,
   replay: boolean
 ) {
@@ -183,6 +273,7 @@ function record(
       attributes: {
         'permission.step': step,
         choice: allow ? 'continue' : 'skip',
+        'permission.settled_by': settledBy,
         ...(granted === undefined ? {} : { 'permission.granted': granted }),
         platform,
         ...(replay ? { 'permission.replay': true } : {}),

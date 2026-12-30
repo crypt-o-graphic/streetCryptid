@@ -26,6 +26,33 @@ const POST_NOTIFICATIONS = 'android.permission.POST_NOTIFICATIONS' as Permission
 const ACTIVITY_RECOGNITION = 'android.permission.ACTIVITY_RECOGNITION' as Permission;
 /** How long the battery step waits for the system dialog to hand the screen back. */
 const BATTERY_DIALOG_WAIT_MS = 60_000;
+/**
+ * How long an iPhone gets, once its alert has closed, to report "Always". The authorization arrives
+ * after the alert goes: 2 s later on 2026-08-30 (see `readBackgroundAccessGranted`).
+ */
+const ALWAYS_SETTLE_MS = 2_500;
+const ALWAYS_SETTLE_POLL_MS = 250;
+const ALERT_CLOSE_GRACE_MS = 400;
+
+/** What came of showing a step's OS prompt. */
+export interface PermissionAnswer {
+  /** The grant as it stands; `undefined` when the OS could not say. */
+  readonly granted: boolean | undefined;
+  /**
+   * False when the prompt may still be on screen, so `granted` is what was true BEFORE the person
+   * chose, and nothing may act on it yet. Only iOS: its requests can return with their alert
+   * still up.
+   *
+   * - expo-location decides an "Always" alert never appeared if the app does not resign active
+   *   within 1.5 s, and answers "denied". From iOS 27 a permission alert is reported not to make the
+   *   app resign active, which would make that the answer every time.
+   * - A foreground request resolves on any second authorization callback, a repeat of
+   *   "undetermined" included.
+   * - Local network operations can be refused "immediately, before the user has responded to the
+   *   alert" (TN3179), and that refusal is all our probe can see.
+   */
+  readonly settled: boolean;
+}
 
 export function permissionPlatform(): PermissionPlatform {
   return Platform.OS === 'ios' || Platform.OS === 'android' ? Platform.OS : 'web';
@@ -80,60 +107,166 @@ export async function readPermissionFacts(): Promise<
 }
 
 /**
- * Show the OS prompt behind one step and resolve to the resulting grant: `undefined` when the
- * answer cannot be known (iOS local network running out of time, a dialog that never handed the
- * screen back). Never throws: a prompt that fails is a step that moves on.
+ * Show the OS prompt behind one step and resolve to what came of it. Never throws: a prompt that
+ * fails is a step that moves on.
+ *
+ * `settled: false` means keep asking {@link readPermissionAnswer} and let the person say they are
+ * done; see {@link PermissionAnswer}.
  */
-export async function requestPermissionStep(step: PermissionStepId): Promise<boolean | undefined> {
-  const platform = permissionPlatform();
+export async function requestPermissionStep(step: PermissionStepId): Promise<PermissionAnswer> {
+  try {
+    return permissionPlatform() === 'ios'
+      ? await requestIosStep(step)
+      : { granted: await requestStep(step), settled: true };
+  } catch {
+    return { granted: undefined, settled: true };
+  }
+}
+
+/** Android, whose requests resolve when their dialog closes, and web, which has no prompts. */
+async function requestStep(step: PermissionStepId): Promise<boolean | undefined> {
+  switch (step) {
+    case 'location':
+      // Web shows the disclosure but nothing behind it: the browser asks when the map does.
+      if (permissionPlatform() === 'web') return undefined;
+      return (
+        (await Location.requestForegroundPermissionsAsync()).status ===
+        Location.PermissionStatus.GRANTED
+      );
+    case 'background-location':
+      await Location.requestBackgroundPermissionsAsync();
+      return await readBackgroundAccessGranted();
+    case 'bluetooth':
+      return await requestAndroidBluetooth();
+    case 'local-network':
+      return await ensureLocalNetworkPermission();
+    case 'notifications':
+      return (
+        (await PermissionsAndroid.request(POST_NOTIFICATIONS)) ===
+        PermissionsAndroid.RESULTS.GRANTED
+      );
+    case 'motion': {
+      const granted =
+        (await PermissionsAndroid.request(ACTIVITY_RECOGNITION)) ===
+        PermissionsAndroid.RESULTS.GRANTED;
+      // The running service subscribes when it starts; tell it now rather than at the next start.
+      safe(() => tryGetIrohLocation()?.refreshMotionActivity?.());
+      return granted;
+    }
+    case 'battery':
+      return await requestBatteryExemption();
+  }
+}
+
+async function requestIosStep(step: PermissionStepId): Promise<PermissionAnswer> {
+  switch (step) {
+    case 'location': {
+      const { status } = await Location.requestForegroundPermissionsAsync();
+      return fromGrant(statusGrant(status));
+    }
+    case 'background-location': {
+      const alert = watchForAlert();
+      try {
+        await Location.requestBackgroundPermissionsAsync();
+        const granted = await waitForAlways();
+        // An alert we watched open and close was answered. Without that, "not granted" is only
+        // what was true before it.
+        return { granted, settled: granted || (await alert.closed()) };
+      } finally {
+        alert.stop();
+      }
+    }
+    case 'bluetooth': {
+      const answer = await tryGetIrohLocation()?.requestBluetoothAccess?.();
+      if (answer === undefined) return { granted: undefined, settled: true };
+      return fromGrant(answer === 'undetermined' ? undefined : answer === 'granted');
+    }
+    case 'local-network': {
+      const alert = watchForAlert();
+      try {
+        const answer = await tryGetIrohLocation()?.requestLocalNetworkAccess?.();
+        if (answer !== 'denied') {
+          return { granted: answer === 'granted' ? true : undefined, settled: true };
+        }
+        return { granted: false, settled: await alert.closed() };
+      } finally {
+        alert.stop();
+      }
+    }
+    default:
+      return { granted: undefined, settled: true };
+  }
+}
+
+/**
+ * What the OS says about a step whose prompt may still be up, without raising another: `undefined`
+ * until it is certain. An iPhone that keeps "While Using" looks the same as one still being asked,
+ * and so does a refused local network, so those never read `false` here.
+ */
+export async function readPermissionAnswer(step: PermissionStepId): Promise<boolean | undefined> {
+  if (permissionPlatform() !== 'ios') return undefined;
   try {
     switch (step) {
       case 'location':
-        // Web shows the disclosure but nothing behind it: the browser asks when the map does.
-        if (platform === 'web') return undefined;
-        return (
-          (await Location.requestForegroundPermissionsAsync()).status ===
-          Location.PermissionStatus.GRANTED
-        );
+        return statusGrant((await Location.getForegroundPermissionsAsync()).status);
       case 'background-location':
-        await Location.requestBackgroundPermissionsAsync();
-        // Re-read rather than trust the request's answer: on iOS it resolves before the
-        // authorization delegate settles (see `readBackgroundAccessGranted`).
-        return await readBackgroundAccessGranted();
-      case 'bluetooth':
-        if (platform === 'ios') {
-          const answer = await tryGetIrohLocation()?.requestBluetoothAccess?.();
-          return answer === undefined || answer === 'undetermined'
-            ? undefined
-            : answer === 'granted';
-        }
-        return await requestAndroidBluetooth();
-      case 'local-network':
-        if (platform === 'ios') {
-          const answer = await tryGetIrohLocation()?.requestLocalNetworkAccess?.();
-          return answer === 'granted' ? true : answer === 'denied' ? false : undefined;
-        }
-        return await ensureLocalNetworkPermission();
-      case 'notifications':
-        return (
-          (await PermissionsAndroid.request(POST_NOTIFICATIONS)) ===
-          PermissionsAndroid.RESULTS.GRANTED
-        );
-      case 'motion': {
-        const granted =
-          (await PermissionsAndroid.request(ACTIVITY_RECOGNITION)) ===
-          PermissionsAndroid.RESULTS.GRANTED;
-        // The running service subscribes when it starts; tell it now rather than at the next start.
-        safe(() => tryGetIrohLocation()?.refreshMotionActivity?.());
-        return granted;
+        return (await readBackgroundAccessGranted()) ? true : undefined;
+      case 'bluetooth': {
+        const answer = tryGetIrohLocation()?.bluetoothAuthorization?.();
+        return answer === undefined || answer === 'undetermined' ? undefined : answer === 'granted';
       }
-      case 'battery':
-        return await requestBatteryExemption();
+      case 'local-network':
+        // Asking again is the only way to read it. iOS shows its alert once per install.
+        return (await tryGetIrohLocation()?.requestLocalNetworkAccess?.()) === 'granted'
+          ? true
+          : undefined;
+      default:
+        return undefined;
     }
   } catch {
     return undefined;
   }
 }
+
+const fromGrant = (granted: boolean | undefined): PermissionAnswer => ({
+  granted,
+  settled: granted !== undefined,
+});
+
+const statusGrant = (status: Location.PermissionStatus): boolean | undefined =>
+  status === Location.PermissionStatus.UNDETERMINED
+    ? undefined
+    : status === Location.PermissionStatus.GRANTED;
+
+/** Whether the app was covered and uncovered since: an alert that came and went. */
+function watchForAlert(): { closed: () => Promise<boolean>; stop: () => void } {
+  let covered = false;
+  let closed = false;
+  const sub = AppState.addEventListener('change', (state) => {
+    if (state !== 'active') covered = true;
+    else if (covered) closed = true;
+  });
+  return {
+    closed: async () => {
+      // The answer and the app coming back are two messages, and the answer can land first.
+      if (covered && !closed) await sleep(ALERT_CLOSE_GRACE_MS);
+      return closed;
+    },
+    stop: () => sub.remove(),
+  };
+}
+
+/** "Always" reaches the app a moment after its alert closes, so a "no" is given time to change. */
+async function waitForAlways(): Promise<boolean> {
+  const deadline = Date.now() + ALWAYS_SETTLE_MS;
+  for (;;) {
+    if (await readBackgroundAccessGranted()) return true;
+    if (Date.now() >= deadline) return false;
+    await sleep(ALWAYS_SETTLE_POLL_MS);
+  }
+}
+
+const sleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 /**
  * Bluetooth, plus — before Android 17 — NEARBY_WIFI_DEVICES, which shares Bluetooth's "Nearby

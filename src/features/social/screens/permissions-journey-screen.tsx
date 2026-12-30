@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState, type ReactNode } from 'react';
-import { Pressable, StyleSheet, View, type ScrollViewInstance } from 'react-native';
+import { Pressable, StyleSheet, Switch, View, type ScrollViewInstance } from 'react-native';
 import Animated, {
   Easing,
   FadeIn,
@@ -31,7 +31,11 @@ import { PERMISSION_STEP_COPY, PERMISSIONS_PAGE_COPY } from '@/copy/permissions'
  * `PermissionsGate`'s one page: every permission as a row on a journey, the one being asked open
  * with what it is for, and the button that raises the OS prompt behind it pinned underneath.
  * Answering collapses the row to its outcome and opens the next; `permissionJourney` says which
- * row is in which state.
+ * row is in which state. The rows to come are names and a lock, nothing to read: there is one
+ * question at a time, and on a window with room for more people read ahead instead of answering.
+ *
+ * `waiting` is an iPhone that was asked and may not have been answered yet (`PermissionsGate`). The
+ * row stays open and says so, with a way into Settings for a phone that did not ask at all.
  *
  * Every word on the page is in `src/copy/permissions.md` (regenerate with `just copy`). The open
  * location row IS the background-location disclosure Google Play requires before the OS prompt,
@@ -59,6 +63,13 @@ const STEP_ICON: Record<PermissionStepId, SymbolViewProps['name']> = {
 
 type Choice = (allow: boolean) => void;
 
+/** The Footprints switch on the location card (`useFootprints`). */
+export interface FootprintsSwitch {
+  readonly on: boolean;
+  readonly ready: boolean;
+  readonly setOn: (on: boolean) => void;
+}
+
 const NODE = 28;
 /**
  * One answer closes a row and opens the next in a single motion on the UI thread: each row's
@@ -77,12 +88,18 @@ export function PermissionJourneyScreen({
   rows,
   platform,
   busy,
+  waiting = false,
+  footprints,
   onChoice,
+  onOpenSettings,
 }: {
   rows: readonly PermissionJourneyRow[];
   platform: PermissionPlatform;
   busy: boolean;
+  waiting?: boolean;
+  footprints: FootprintsSwitch;
   onChoice: Choice;
+  onOpenSettings: () => void;
 }) {
   const chrome = useChrome();
   const scroll = useRef<ScrollViewInstance>(null);
@@ -101,6 +118,26 @@ export function PermissionJourneyScreen({
     if (offset.current > top) scroll.current?.scrollTo({ y: Math.max(0, top), animated: true });
   };
 
+  // The second button is one of two things, never both: a way past the prompt before it is raised,
+  // and a way to the setting behind it after.
+  const secondary = waiting
+    ? {
+        label: PAGE.openSettings,
+        railLabel: PAGE.railSettings,
+        icon: { ios: 'gear', android: 'settings', web: 'settings' } as const,
+        testID: 'permission-step-settings',
+        onPress: onOpenSettings,
+      }
+    : canDecline
+      ? {
+          label: PAGE.notNow,
+          railLabel: undefined,
+          icon: { ios: 'xmark', android: 'close', web: 'close' } as const,
+          testID: 'permission-step-skip',
+          onPress: () => onChoice(false),
+        }
+      : undefined;
+
   return (
     <SettingsPage
       kind="onboarding"
@@ -114,15 +151,7 @@ export function PermissionJourneyScreen({
       footerRail={
         current
           ? {
-              back: canDecline
-                ? {
-                    label: PAGE.notNow,
-                    icon: { ios: 'xmark', android: 'close', web: 'close' },
-                    disabled: busy,
-                    testID: 'permission-step-skip',
-                    onPress: () => onChoice(false),
-                  }
-                : undefined,
+              back: secondary ? { ...secondary, disabled: busy } : undefined,
               primary: {
                 label: action,
                 railLabel: PAGE.railOk,
@@ -148,16 +177,16 @@ export function PermissionJourneyScreen({
               testID="permission-step-continue"
               onPress={() => onChoice(true)}
             />
-            {canDecline ? (
+            {secondary ? (
               <Pressable
                 accessibilityRole="button"
                 disabled={busy}
-                onPress={() => onChoice(false)}
-                testID="permission-step-skip"
+                onPress={secondary.onPress}
+                testID={secondary.testID}
                 style={({ pressed }) => [styles.secondary, { opacity: pressed || busy ? 0.58 : 1 }]}
               >
                 <ThemedText type="small" themeColor="textSecondary">
-                  {PAGE.notNow}
+                  {secondary.label}
                 </ThemedText>
               </Pressable>
             ) : null}
@@ -182,6 +211,8 @@ export function PermissionJourneyScreen({
               number={index + 1}
               last={index === rows.length - 1}
               platform={platform}
+              waiting={waiting && row.state === 'current'}
+              footprints={footprints}
               onOpened={() => settle(row.step)}
             />
           </View>
@@ -200,12 +231,16 @@ function JourneyRow({
   number,
   last,
   platform,
+  waiting,
+  footprints,
   onOpened,
 }: {
   row: PermissionJourneyRow;
   number: number;
   last: boolean;
   platform: PermissionPlatform;
+  waiting: boolean;
+  footprints: FootprintsSwitch;
   onOpened: () => void;
 }) {
   const chrome = useChrome();
@@ -217,10 +252,12 @@ function JourneyRow({
   const note = copy.note[platform] ?? copy.note.default ?? null;
   // Copy left empty in permissions.md is left off; a row with none at all just names the step.
   const detailed = Boolean(copy.title || copy.lede || copy.cards.length || note);
+  const locked = row.state === 'upcoming';
 
   return (
     <View
-      style={[styles.row, row.state === 'skipped' && styles.dim]}
+      accessibilityState={locked ? { disabled: true } : undefined}
+      style={[styles.row, (locked || row.state === 'skipped') && styles.dim]}
       testID={open ? `permission-step-${row.step}` : undefined}
     >
       <View style={styles.rail}>
@@ -273,21 +310,27 @@ function JourneyRow({
                 {PAGE.outcome[outcome]}
               </ThemedText>
             </Animated.View>
+          ) : locked ? (
+            <SymbolView
+              name={{ ios: 'lock.fill', android: 'lock', web: 'lock' }}
+              size={13}
+              tintColor={theme.textSecondary}
+            />
           ) : null}
         </View>
-        {copy.summary ? (
-          <Disclosure open={row.state === 'upcoming'}>
-            <CopyText
-              text={copy.summary}
-              type="small"
-              themeColor="textSecondary"
-              style={styles.summary}
-            />
-          </Disclosure>
-        ) : null}
         <Disclosure open={open && detailed} onOpened={onOpened}>
           <View style={styles.detail}>
             {copy.title ? <ThemedText style={styles.title}>{copy.title}</ThemedText> : null}
+            {/* First, not where the note was: on a short window the end of the row is off screen. */}
+            {waiting && copy.waiting ? (
+              <View
+                accessibilityLiveRegion="polite"
+                style={[styles.card, styles.waiting, { borderColor: chrome.amber }]}
+                testID="permission-step-waiting"
+              >
+                <CopyText text={copy.waiting} type="small" style={styles.paragraph} />
+              </View>
+            ) : null}
             {copy.lede ? (
               <CopyText
                 text={copy.lede}
@@ -301,9 +344,25 @@ function JourneyRow({
                 key={card.label}
                 style={[styles.card, { borderColor: theme.backgroundSelected }]}
               >
-                <ThemedText type="smallBold" style={{ color: chrome[card.tone] }}>
-                  {card.label}
-                </ThemedText>
+                <View style={styles.cardHeading}>
+                  <ThemedText
+                    type="smallBold"
+                    style={[styles.cardLabel, { color: chrome[card.tone] }]}
+                  >
+                    {card.label}
+                  </ThemedText>
+                  {card.switch === 'footprints' ? (
+                    <Switch
+                      accessibilityLabel="Footprints"
+                      accessibilityRole="switch"
+                      disabled={!footprints.ready}
+                      onValueChange={footprints.setOn}
+                      testID="footprints-switch"
+                      trackColor={{ true: chrome[card.tone], false: theme.backgroundSelected }}
+                      value={footprints.on}
+                    />
+                  ) : null}
+                </View>
                 <CopyText
                   text={card.body}
                   type="small"
@@ -312,7 +371,7 @@ function JourneyRow({
                 />
               </View>
             ))}
-            {note ? (
+            {note && !waiting ? (
               <CopyText
                 text={note}
                 type="small"
@@ -459,7 +518,6 @@ const styles = StyleSheet.create({
   bodySpaced: { paddingBottom: Spacing.four },
   heading: { alignItems: 'baseline', flexDirection: 'row', gap: Spacing.two },
   name: { flex: 1 },
-  summary: { lineHeight: 21, paddingTop: Spacing.one },
   detail: { gap: Spacing.three, paddingTop: Spacing.three },
   disclosure: { overflow: 'hidden' },
   disclosureContent: { left: 0, position: 'absolute', right: 0, top: 0 },
@@ -470,6 +528,9 @@ const styles = StyleSheet.create({
     gap: Spacing.one,
     padding: Spacing.three,
   },
+  cardHeading: { alignItems: 'center', flexDirection: 'row', gap: Spacing.two },
+  cardLabel: { flex: 1 },
+  waiting: { borderWidth: 1 },
   paragraph: { lineHeight: 21 },
   actions: { gap: Spacing.two },
   primary: {

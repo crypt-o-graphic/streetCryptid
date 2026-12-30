@@ -18,6 +18,10 @@ Continue
 Not now
 ### rail-ok
 OK
+### open-settings
+Open Settings
+### rail-settings
+Settings
 ### allowed
 ALLOWED
 ### refused
@@ -36,8 +40,8 @@ ${id} name
 ${id} title
 ### lede
 ${id} lede
-### summary
-${id} summary
+### waiting
+${id} waiting
 ### action
 ${id} action
 ${extra}`;
@@ -95,6 +99,17 @@ describe('permissions copy', () => {
     ]);
   });
 
+  it('reads the switch a card carries, and leaves it off the others', () => {
+    const copy = parsePermissionsCopy(
+      `${PAGE}${step('location', '### card: ONE (amber, footprints switch)\nx\n### card: TWO (green)\ny\n')}${step('bluetooth')}`,
+      STEPS
+    );
+    expect(copy.steps.location.cards).toEqual([
+      { label: 'ONE', tone: 'amber', body: 'x', switch: 'footprints' },
+      { label: 'TWO', tone: 'green', body: 'y' },
+    ]);
+  });
+
   it('resolves notes per platform with a default', () => {
     const copy = parsePermissionsCopy(
       `${PAGE}${step('location', '### note\nall\n### note-ios\niphone\n')}${step('bluetooth')}`,
@@ -108,7 +123,7 @@ describe('permissions copy', () => {
     const emptied = step('location')
       .replace('location title', '')
       .replace('location lede', '')
-      .replace('location summary', '');
+      .replace('location waiting', '');
     const copy = parsePermissionsCopy(
       `${PAGE.replace('Sub', '')}${emptied}### card: GONE (green)\n\n### note-ios\n\n${step('bluetooth')}`,
       STEPS
@@ -134,6 +149,11 @@ describe('permissions copy', () => {
       'a misspelt tone',
       `${PAGE}${step('location', '### card: X (red)\nx\n')}${step('bluetooth')}`,
       /card: X \(red\)/,
+    ],
+    [
+      'a switch that does not exist',
+      `${PAGE}${step('location', '### card: X (amber, radar switch)\nx\n')}${step('bluetooth')}`,
+      /radar switch/,
     ],
     [
       'an emptied action',
