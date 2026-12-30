@@ -13,6 +13,7 @@
  *   bun scripts/profile-scene.ts <sourceUrl>
  */
 
+import { createHash } from 'node:crypto';
 import {
   createExplorationIndex,
   demoExploration,
@@ -29,17 +30,16 @@ import {
 } from '../src/features/map/perf/map-perf';
 import { FIXTURE_HOME } from '../src/features/map/tiles/__fixtures__/caphill-tiles';
 import { BundleFetchByteSource } from '../src/features/map/tiles/bundle-fetch';
+import { MemoryBundleResumeStore } from '../src/features/map/tiles/bundle-resume-store';
 import { DecodingGeometrySource } from '../src/features/map/tiles/decode-source';
 import { FixtureGeometrySource } from '../src/features/map/tiles/fixture-source';
 import type { GeometrySource } from '../src/features/map/tiles/geometry-source';
 import { MartinByteSource } from '../src/features/map/tiles/martin-source';
 import { unpackPacked } from '../src/features/map/tiles/packed-geometry';
 import { createTileByteStore, InMemoryTileDb } from '../src/features/map/tiles/sqlite-tile-store';
+import { StreamingBundleSource } from '../src/features/map/tiles/streaming-bundle-source';
 import { CachedGeometrySource } from '../src/features/map/tiles/tile-cache';
-import {
-  MartinTileBundleSource,
-  TILE_BUNDLE_ANCHOR_ZOOM,
-} from '../src/features/map/tiles/tile-bundle';
+import { TILE_BUNDLE_ANCHOR_ZOOM } from '../src/features/map/tiles/tile-bundle';
 import type { DataZoomRange } from '../src/features/map/tiles/tile-math';
 
 const sourceUrl = process.argv[2];
@@ -109,6 +109,10 @@ function createFixtureSource(): GeometrySource {
   return new CachedGeometrySource(new FixtureGeometrySource(), TILE_CACHE_CAPACITY);
 }
 
+function sha256(bytes: Uint8Array): Promise<Uint8Array> {
+  return Promise.resolve(new Uint8Array(createHash('sha256').update(bytes).digest()));
+}
+
 function createLiveSource(tileUrl: string): GeometrySource {
   const store = createTileByteStore({
     openDb: async () => new InMemoryTileDb(),
@@ -117,9 +121,14 @@ function createLiveSource(tileUrl: string): GeometrySource {
     new DecodingGeometrySource(
       new BundleFetchByteSource({
         coarseUpstream: new MartinByteSource(tileUrl),
-        bundleUpstream: new MartinTileBundleSource(tileUrl),
+        // The stream phones use (`/bundle/v4`, then v3), never `/bundle/v1`.
+        bundleUpstream: new StreamingBundleSource(
+          tileUrl,
+          async () => new MemoryBundleResumeStore(),
+          sha256
+        ),
         store,
-        sourceId: 'planet-z10-v1',
+        sourceId: 'planet-z10-profile',
         anchorZoom: TILE_BUNDLE_ANCHOR_ZOOM,
         ttlMs: TILE_TTL_MS,
       })

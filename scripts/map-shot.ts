@@ -43,6 +43,7 @@
  * instead of react-native <Text>.
  */
 
+import { createHash } from 'node:crypto';
 import { spawnSync } from 'node:child_process';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
@@ -82,6 +83,7 @@ import {
 import { regionImageLayout } from '../src/features/map/render/shader-uniforms';
 import { mergePacked, type PackedGeometry } from '../src/features/map/tiles/packed-geometry';
 import { BundleFetchByteSource } from '../src/features/map/tiles/bundle-fetch';
+import { MemoryBundleResumeStore } from '../src/features/map/tiles/bundle-resume-store';
 import { DecodingGeometrySource } from '../src/features/map/tiles/decode-source';
 import type { GeometrySource } from '../src/features/map/tiles/geometry-source';
 import { MartinByteSource } from '../src/features/map/tiles/martin-source';
@@ -91,6 +93,7 @@ import {
   type ImageDecoder,
 } from '../src/features/map/tiles/elevation-source';
 import { createTileByteStore, InMemoryTileDb } from '../src/features/map/tiles/sqlite-tile-store';
+import { StreamingBundleSource } from '../src/features/map/tiles/streaming-bundle-source';
 import { CachedGeometrySource } from '../src/features/map/tiles/tile-cache';
 import {
   MartinTileBundleSource,
@@ -145,6 +148,10 @@ const PLACES: readonly Place[] = [
   // Open water at globe zoom: what `--cryptids` exists to show, and the one view
   // where the exploration ladder has deliberately gone dark.
   { id: 'pacific', label: 'North Pacific — open water', lat: 25, lon: -150 },
+  // The densest built ground there is: what a region costs to draw at its worst.
+  { id: 'tokyo', label: 'Tokyo — Nihonbashi / Sumida', lat: 35.6895, lon: 139.7835 },
+  // Suburbs, a river valley, parkland and the sea in one range view.
+  { id: 'oceanside', label: 'Oceanside — Guajome / San Luis Rey', lat: 33.2403, lon: -117.2653 },
 ];
 
 /**
@@ -153,7 +160,9 @@ const PLACES: readonly Place[] = [
  * zoom. Everything between is where the report said it looked worst.
  */
 const DEFAULT_ZOOMS = [4, 7, 10, 13];
-const VIEWPORT: Viewport = { width: 390, height: 780 };
+/** `SC_SHOT_VIEWPORT=440x956` draws for another screen (a phone's, to time what it renders). */
+const [VIEW_W, VIEW_H] = (process.env.SC_SHOT_VIEWPORT ?? '390x780').split('x').map(Number);
+const VIEWPORT: Viewport = { width: VIEW_W, height: VIEW_H };
 const PIXEL_RATIO = Number(process.env.SC_SHOT_PR ?? 2);
 
 /** Line break inside a cryptid's ASCII art. */
@@ -339,14 +348,24 @@ async function main(): Promise<void> {
  * from z11 up arrives through the privacy bundle endpoint, so a naive
  * `{url}/{z}/{x}/{y}` fetch renders street zooms as empty ground.
  */
+function sha256(bytes: Uint8Array): Promise<Uint8Array> {
+  return Promise.resolve(new Uint8Array(createHash('sha256').update(bytes).digest()));
+}
+
 function createSource(url: string): GeometrySource {
   return new CachedGeometrySource(
     new DecodingGeometrySource(
       new BundleFetchByteSource({
         coarseUpstream: new MartinByteSource(url),
-        bundleUpstream: new MartinTileBundleSource(url),
+        // The stream phones use (`/bundle/v4`, then v3), never `/bundle/v1`: a shot drawn
+        // from another route exercises a path nothing ships, and the server sheds it first.
+        bundleUpstream: new StreamingBundleSource(
+          url,
+          async () => new MemoryBundleResumeStore(),
+          sha256
+        ),
         store: createTileByteStore({ openDb: async () => new InMemoryTileDb() }),
-        sourceId: 'planet-z10-v1',
+        sourceId: 'planet-z10-shot',
         anchorZoom: TILE_BUNDLE_ANCHOR_ZOOM,
         ttlMs: 30 * 24 * 60 * 60 * 1000,
       })
