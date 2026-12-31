@@ -1255,6 +1255,29 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   Keep them apart from the ones cut around the built map: Skia rejects a rectangle by its
   bounds, which is what makes the grid free while the map covers the screen, and one rectangle
   for everything would be a full-screen shader pass under an opaque bitmap on every frame.
+- **Anything on the map that repeats must end, and what cannot be seen is not mounted.** On
+  2026-12-30 both test phones ran hot with the map open, and most of what a still map cost was not
+  the map. `OceanCryptidLayer` kept fifteen sea figures mounted at opacity 0 over every street,
+  drifting for ever. Under Fabric each frame of an animated style is a whole shadow-tree commit,
+  however small or invisible the view, so they kept the main thread busy on every frame, and each
+  took a new transform on every frame of every pan. On a simulator, before and after everything in
+  this bullet and the next two: a still map went from 17% of a core to 1-2.5%, and the same six
+  swipes from 10.0 CPU seconds to 4.4 (main thread 17.6% of a core to 2.3%). The figures now unmount
+  where they are invisible, the gate `SunlightLayer` uses, and rest after `DRIFT_LEGS`. The YOU
+  ring, 3 to 4% of a core by itself, beats `PULSE_BEATS` times when it appears or the app comes
+  back. The loading grid's sweep stops after `LOADING_STALL_MS` without a new tile: against a tile
+  server that is down it repainted the whole screen at 12% of a core for as long as the map was open,
+  and at rest it costs 1 to 4%. A `withRepeat(…, -1)` on the map needs a condition that is sure to end
+  it. `map.idle.*` on `map.memory` measures a still map on real phones (`infra/otel/README.md`).
+- **The renderer is compiled for speed, the rest of the core for size** (`Cargo.toml`, the root one:
+  Cargo ignores profiles anywhere else). At the phone profile's `opt-level = "z"` a region took about
+  twice the CPU for the same bytes: one thread, 361 to 178 ms for Seattle at z12.5, 474 to 257 ms for
+  Tokyo at z15. The app binary came out no larger. A new crate that touches every pixel goes in the
+  same list.
+- **Relief that already covers a region is used, not waited for** (`rasterServes`). From z13 up every
+  region reads DEM z12, so a zoom-in already holds its elevation. Waiting for the new crop drew the
+  region with what it had and then drew all of it again. `map.load.redrawn` counts whole regions
+  drawn again over the same ground at the same zoom; below z13 one per finer DEM zoom is expected.
 - **Regions are rasterized off React's render path, newest first** (`render/use-region-bundle.ts`).
   A region superseded before its work starts is never drawn; a cache hit lands during render; a
   bitmap that finishes after its successor arrived is still shown, or a pan never shows one.
