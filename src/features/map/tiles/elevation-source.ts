@@ -51,6 +51,20 @@ export function terrainZoomFor(spec: RegionSpec): number {
   return Math.max(0, Math.min(TERRAIN_MAX_ZOOM, z));
 }
 
+/**
+ * Whether `raster` already holds every elevation pixel `spec` would be given. Its own raster
+ * would then be a smaller crop of the same pixels: the same picture, for another render.
+ */
+export function rasterServes(raster: ElevationRaster, spec: RegionSpec): boolean {
+  return (
+    raster.zoom === terrainZoomFor(spec) &&
+    raster.rect.minX <= spec.rect.minX &&
+    raster.rect.minY <= spec.rect.minY &&
+    raster.rect.maxX >= spec.rect.maxX &&
+    raster.rect.maxY >= spec.rect.maxY
+  );
+}
+
 /** Terrarium: metres = R·256 + G + B/256 − 32768. */
 export function decodeTerrarium(image: DecodedImage): Float32Array {
   const { width, height, rgba } = image;
@@ -206,5 +220,6 @@ export function cropRaster(
       maxX: (x0 + width) / world,
       maxY: (y0 + height) / world,
     },
+    zoom: z,
   };
 }

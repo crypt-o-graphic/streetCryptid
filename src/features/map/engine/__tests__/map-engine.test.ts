@@ -1084,6 +1084,51 @@ describe('MapEngine elevation', () => {
     }
   });
 
+  it('neither waits nor redraws for relief the raster in hand already holds', async () => {
+    jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'performance'] });
+    try {
+      // DEM z12 is the finest there is: every camera from z13 up reads the same pixels.
+      const held = {
+        width: 1,
+        height: 1,
+        metres: new Float32Array([2000]),
+        rect: UNIT_RECT,
+        zoom: 12,
+      };
+      let land!: (raster: ElevationRaster) => void;
+      let calls = 0;
+      const engine = new TestEngine({
+        source: new FakeSource(),
+        elevation: {
+          elevationFor: () =>
+            ++calls === 1 ? Promise.resolve(held) : new Promise((resolve) => (land = resolve)),
+        },
+        grid,
+        dataZooms,
+      });
+      const first = engine.buildRegion(baseRequest);
+      await jest.advanceTimersByTimeAsync(100);
+      await first;
+      const previews: MapRegion[] = [];
+      let closer: MapRegion | null = null;
+      void engine
+        .buildRegion({ ...baseRequest, camera: { ...camera, zoom: 15 } }, undefined, (region) =>
+          previews.push(region)
+        )
+        .then((region) => (closer = region));
+      // Well inside the time a region gives relief that is still on its way.
+      await jest.advanceTimersByTimeAsync(100);
+      expect(closer).toMatchObject({ elevation: held, spec: { zoom: 15 } });
+      const drawn = previews.length;
+      land({ ...held });
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(previews).toHaveLength(drawn);
+      expect(engine.lastRegion).toBe(closer);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('carries the elevation for the built spec on the region', async () => {
     const raster = { width: 1, height: 1, metres: new Float32Array([420]), rect: UNIT_RECT };
     const elevationFor = jest.fn(async () => raster);

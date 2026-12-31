@@ -1,7 +1,8 @@
 import type { RegionSpec } from '../../core/region';
-import { rasterMaskRect } from '../../core/terrain';
+import { rasterMaskRect, type ElevationRaster } from '../../core/terrain';
 import {
   decodeTerrarium,
+  rasterServes,
   TERRAIN_MAX_ZOOM,
   TerrariumElevationSource,
   terrainZoomFor,
@@ -55,6 +56,40 @@ describe('terrainZoomFor', () => {
     expect(terrainZoomFor(specOver({ z: 10, x: 0, y: 0 }, 9.5))).toBe(8);
     expect(terrainZoomFor(specOver({ z: 10, x: 0, y: 0 }, 17))).toBe(TERRAIN_MAX_ZOOM);
     expect(terrainZoomFor(specOver({ z: 0, x: 0, y: 0 }, 0.5))).toBe(0);
+  });
+});
+
+describe('rasterServes', () => {
+  const tile: TileCoord = { z: 12, x: 656, y: 1430 };
+  const spec = specOver(tile, 15);
+  const { minX, minY, maxX, maxY } = spec.rect;
+  const raster = (over: Partial<ElevationRaster> = {}): ElevationRaster => ({
+    width: 1,
+    height: 1,
+    metres: new Float32Array(1),
+    rect: spec.rect,
+    zoom: 12,
+    ...over,
+  });
+
+  it('is true for the same DEM pixels over at least the same ground', () => {
+    expect(rasterServes(raster(), spec)).toBe(true);
+    const wider = { minX: minX - 1e-4, minY: minY - 1e-4, maxX: maxX + 1e-4, maxY: maxY + 1e-4 };
+    expect(rasterServes(raster({ rect: wider }), spec)).toBe(true);
+  });
+
+  it('is false when any edge falls short, or the pixels are from another zoom', () => {
+    const inset = (maxX - minX) / 8;
+    for (const rect of [
+      { minX: minX + inset, minY, maxX, maxY },
+      { minX, minY: minY + inset, maxX, maxY },
+      { minX, minY, maxX: maxX - inset, maxY },
+      { minX, minY, maxX, maxY: maxY - inset },
+    ]) {
+      expect(rasterServes(raster({ rect }), spec)).toBe(false);
+    }
+    expect(rasterServes(raster({ zoom: 11 }), spec)).toBe(false);
+    expect(rasterServes(raster({ zoom: undefined }), spec)).toBe(false);
   });
 });
 

@@ -15,7 +15,7 @@ import {
 } from '../core/region';
 import type { ElevationRaster } from '../core/terrain';
 import type { CameraState, Place, Viewport, WorldPoint, WorldRect } from '../core/types';
-import type { ElevationSource } from '../tiles/elevation-source';
+import { rasterServes, type ElevationSource } from '../tiles/elevation-source';
 import type { GeometrySource } from '../tiles/geometry-source';
 import type { PackedGeometry } from '../tiles/packed-geometry';
 import { tileKeyOf, tilesCovering, type DataZoomRange, type TileCoord } from '../tiles/tile-math';
@@ -651,7 +651,13 @@ export class MapEngine {
     }
     const t1 = now();
 
-    const freshElevation = elevationNow ?? (await withDeadline(elevation, ELEVATION_GRACE_MS));
+    // A zoom in over ground whose relief is already here (from z13 up it is all DEM z12) has
+    // nothing to wait for, and nothing to be drawn again for when its own crop arrives.
+    const held = previous?.elevation;
+    const freshElevation =
+      elevationNow ??
+      (held && rasterServes(held, spec) ? held : null) ??
+      (await withDeadline(elevation, ELEVATION_GRACE_MS));
     const assemble = (raster: ElevationRaster | null, timing: RegionTiming | null) => {
       // Once the picture is of whole tiles, their partial decodes are no longer drawn from.
       // Asked each time: a retry that fills the last hole makes the region whole, and the
