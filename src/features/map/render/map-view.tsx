@@ -108,6 +108,7 @@ import { clipLatticeFor, hexClipInner, hexClipUniforms } from './hex-clip';
 import { HexClippedImage } from './hex-clipped-image';
 import { YouLocator } from './you-locator';
 import { LoadingHexGrid } from './loading-hex-grid';
+import { useLoadingStalled } from './use-loading-stalled';
 import { SunlightLayer } from './sunlight-layer';
 
 /**
@@ -592,6 +593,7 @@ export function MapView({
   // <Image>, so there is zero residual cost once settled. Set here in the
   // derive-during-render block (not an effect) alongside `track`.
   const [revealing, setRevealing] = useState(false);
+  const loadingStalled = useLoadingStalled(pending);
   /** The swap has finished on screen: the reveal hands back, and a whole picture lets `base` go. */
   // The tick is a state change per completed swap: it guarantees the canvas paints the final
   // (fully opaque) frame even where shared-value updates alone don't schedule a web repaint —
@@ -1508,6 +1510,7 @@ export function MapView({
                         covered={gridCovered}
                         lattice={loadingLattice}
                         loading={Boolean(pending) || revealing}
+                        stalled={loadingStalled && !revealing}
                         reducedMotion={reducedMotion}
                         ink={theme.canvas.streetLabel}
                       />

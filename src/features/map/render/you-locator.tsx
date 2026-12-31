@@ -30,6 +30,18 @@ interface YouLocatorProps {
   onPress(): void;
 }
 
+/** One beat of the ring around the marker. */
+const PULSE_MS = 2400;
+/**
+ * Beats before the ring rests, each time the marker appears or the app comes back on screen.
+ *
+ * It used to beat for ever. Under Fabric every frame of an animated style is a whole shadow-tree
+ * commit, however small the view: on a simulator the ring alone took 3 to 4% of a core on a map that
+ * otherwise rests at 1% (2026-12-31), for as long as the map was open. Anything on the map that
+ * repeats must end.
+ */
+export const PULSE_BEATS = 3;
+
 /** The amber YOU locator stays legible at every map zoom. */
 export function YouLocator({
   x,
@@ -75,9 +87,11 @@ export function YouLocator({
       pulse.value = 0;
       return;
     }
+    pulse.value = 0;
+    // Rests at 1, where the ring is fully faded.
     pulse.value = withRepeat(
-      withTiming(1, { duration: 2400, easing: Easing.out(Easing.quad) }),
-      -1,
+      withTiming(1, { duration: PULSE_MS, easing: Easing.out(Easing.quad) }),
+      PULSE_BEATS,
       false
     );
     return () => cancelAnimation(pulse);

@@ -109,6 +109,7 @@ export function LoadingHexGrid({
   covered,
   lattice,
   loading,
+  stalled = false,
   reducedMotion,
   ink,
   pattern = DEFAULT_LOADING_PATTERN,
@@ -127,6 +128,8 @@ export function LoadingHexGrid({
   lattice: ScreenHexLattice;
   /** A build is in flight — run the sweep. */
   loading: boolean;
+  /** It has been in flight too long with nothing landing: hold the sweep still. */
+  stalled?: boolean;
   reducedMotion: boolean;
   ink: Rgb;
   pattern?: LoadingPattern;
@@ -134,7 +137,7 @@ export function LoadingHexGrid({
   const phase = useSharedValue(0.5);
   // Off screen is the same answer as reduced motion: stop moving. See `useIsAppActive`.
   const appActive = useIsAppActive();
-  const animate = loading && !reducedMotion && appActive;
+  const animate = loading && !stalled && !reducedMotion && appActive;
   // Plain render-time state, not a shared value: how bright the sweep is follows props, and only
   // its POSITION is animated. Reduced motion still says "loading" — with a crest that sits still,
   // which is the same bargain the old grid struck.

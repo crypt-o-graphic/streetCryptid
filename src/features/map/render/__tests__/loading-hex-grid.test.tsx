@@ -50,6 +50,7 @@ const within = (rect: { x: number; y: number; width: number; height: number }) =
 function draw(options: {
   loading: boolean;
   reducedMotion?: boolean;
+  stalled?: boolean;
   covered?: { x: number; y: number; width: number; height: number } | null;
 }) {
   act(() => {
@@ -59,6 +60,7 @@ function draw(options: {
         covered={options.covered ?? null}
         lattice={lattice}
         loading={options.loading}
+        stalled={options.stalled}
         reducedMotion={options.reducedMotion ?? false}
         ink={[40, 70, 80]}
       />
@@ -80,6 +82,13 @@ it('runs the sweep only while a build is in flight', () => {
   draw({ loading: true });
   expect(withRepeat).toHaveBeenCalledWith(1, -1, false);
   expect(uniforms().uSweep).toBe(1);
+});
+
+// A tile the server keeps refusing is retried for as long as the map is open.
+it('holds the sweep still once a load has stalled, and still says it is loading', () => {
+  draw({ loading: true, stalled: true });
+  expect(withRepeat).not.toHaveBeenCalled();
+  expect(uniforms().uSweep).toBeGreaterThan(0);
 });
 
 // A settled lattice is a static draw with nothing for Skia to repaint. Animating it unconditionally

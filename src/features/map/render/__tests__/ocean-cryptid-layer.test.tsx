@@ -1,6 +1,6 @@
 import { StyleSheet, View } from 'react-native';
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
-import type { SharedValue } from 'react-native-reanimated';
+import { useAnimatedReaction, withRepeat, type SharedValue } from 'react-native-reanimated';
 
 import { CryptidThemes } from '@/constants/cryptid-theme';
 import { scaleFor, worldToScreen } from '../../core/camera';
@@ -9,7 +9,7 @@ import {
   oceanCryptidOpacity,
   PLACED_OCEAN_CRYPTIDS,
 } from '../../core/ocean-cryptids';
-import { OceanCryptidLayer } from '../ocean-cryptid-layer';
+import { DRIFT_LEGS, OceanCryptidLayer } from '../ocean-cryptid-layer';
 
 jest.mock('react-native-reanimated', () => {
   const { View } = jest.requireActual('react-native');
@@ -19,6 +19,8 @@ jest.mock('react-native-reanimated', () => {
     useAnimatedStyle: (factory: () => object) => factory(),
     useSharedValue: (value: number) => ({ value }),
     useDerivedValue: (factory: () => object) => ({ value: factory() }),
+    useAnimatedReaction: jest.fn(),
+    runOnJS: (fn: unknown) => fn,
     cancelAnimation: jest.fn(),
     Easing: { inOut: jest.fn(), sin: jest.fn() },
     withRepeat: jest.fn(),
@@ -37,7 +39,7 @@ describe('OceanCryptidLayer', () => {
 
   afterEach(() => act(() => renderer?.unmount()));
 
-  function draw(zoom: number) {
+  function draw(zoom: number, reducedMotion = true) {
     const k = Math.pow(2, zoom - anchor.zoom);
     const shared = (value: number) => ({ value }) as SharedValue<number>;
     act(() => {
@@ -46,7 +48,7 @@ describe('OceanCryptidLayer', () => {
           anchor={anchor}
           cryptids={[cryptid]}
           palette={CryptidThemes.daybreak.canvas}
-          reducedMotion
+          reducedMotion={reducedMotion}
           scale={shared(k)}
           translateX={shared((viewport.width / 2) * (1 - k))}
           translateY={shared((viewport.height / 2) * (1 - k))}
@@ -55,16 +57,20 @@ describe('OceanCryptidLayer', () => {
         />
       );
     });
+    return figureStyle();
+  }
+
+  function figureStyle() {
     const figure = renderer.root
       .findAllByType(View)
-      .find((node) => node.props.pointerEvents === 'none')!;
-    return StyleSheet.flatten(figure.props.style);
+      .find((node) => node.props.pointerEvents === 'none');
+    return figure && StyleSheet.flatten(figure.props.style);
   }
 
   it.each([1, 2, 3, 4, 5, 6])(
     'keeps the center pinned to its ocean coordinate at zoom %s',
     (zoom) => {
-      const style = draw(zoom);
+      const style = draw(zoom)!;
       const position = worldToScreen({ ...anchor, zoom }, viewport, cryptid.world);
       expect(style.transform[0].translateX + metrics.width / 2).toBeCloseTo(position[0], 8);
       expect(style.transform[1].translateY + metrics.height / 2).toBeCloseTo(position[1], 8);
@@ -77,7 +83,26 @@ describe('OceanCryptidLayer', () => {
     }
   );
 
-  it('hides immediately at street zoom without waiting for a tile-camera commit', () => {
-    expect(draw(15).opacity).toBe(0);
+  it('is not mounted, and animates nothing, at street zoom', () => {
+    jest.mocked(withRepeat).mockClear();
+    expect(draw(15, false)).toBeUndefined();
+    expect(withRepeat).not.toHaveBeenCalled();
+  });
+
+  it('comes and goes with the live zoom, without waiting for a tile-camera commit', () => {
+    draw(15);
+    const [, react] = jest.mocked(useAnimatedReaction).mock.lastCall!;
+    act(() => react(true, false));
+    expect(figureStyle()).toBeDefined();
+    act(() => react(false, true));
+    expect(figureStyle()).toBeUndefined();
+  });
+
+  it('drifts for a while and rests where it started', () => {
+    jest.mocked(withRepeat).mockClear();
+    draw(4, false);
+    expect(jest.mocked(withRepeat).mock.calls).toEqual([[undefined, DRIFT_LEGS, true]]);
+    expect(DRIFT_LEGS).toBeGreaterThan(0);
+    expect(DRIFT_LEGS % 2).toBe(0);
   });
 });

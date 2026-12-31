@@ -1,8 +1,10 @@
-import { useEffect } from 'react';
+import { useEffect, useState } from 'react';
 import { StyleSheet, Text } from 'react-native';
 import Animated, {
   cancelAnimation,
   Easing,
+  runOnJS,
+  useAnimatedReaction,
   useAnimatedStyle,
   useDerivedValue,
   useSharedValue,
@@ -41,8 +43,14 @@ interface OceanCryptidLayerProps {
   readonly reducedMotion: boolean;
 }
 
-/** Seconds for one full drift cycle; staggered per figure by its phase. */
+/** One leg of the drift, out or back; staggered per figure by its phase. */
 const DRIFT_MS = 9000;
+/**
+ * Legs before a figure rests: out and back twice, so it stops where it started. Even, or it would
+ * rest a whole phase away. Each frame of the drift is a shadow-tree commit, so one that never ends
+ * is a map that never rests.
+ */
+export const DRIFT_LEGS = 4;
 /**
  * Halo radius (px) behind every glyph, painted in the canvas background.
  *
@@ -83,7 +91,21 @@ export function OceanCryptidLayer({
   palette,
   reducedMotion,
 }: OceanCryptidLayerProps) {
-  if (cryptids.length === 0) return null;
+  // Not mounted where they cannot be seen, which is every zoom the map is used at. Hidden by
+  // opacity alone, fifteen figures drifted for ever over every street, unseen: a still map took 17%
+  // of a core on a simulator with them and 3 to 4% without (2026-12-31), and each figure took a new
+  // transform on every frame of every pan. Same gate as `SunlightLayer`.
+  const [visible, setVisible] = useState(
+    () => oceanCryptidOpacity(anchor.zoom + Math.log2(scale.value)) > 0
+  );
+  useAnimatedReaction(
+    () => oceanCryptidOpacity(anchor.zoom + Math.log2(scale.value)) > 0,
+    (next, previous) => {
+      if (next !== previous) runOnJS(setVisible)(next);
+    },
+    [anchor.zoom]
+  );
+  if (!visible || cryptids.length === 0) return null;
 
   // The lattice ink, not a step of the water ramp. These sit on TWO very
   // different grounds — deep water inside the world, and the bare canvas in the
@@ -167,7 +189,7 @@ function DriftingCryptid({
     drift.value = phase;
     drift.value = withRepeat(
       withTiming(phase + 1, { duration: DRIFT_MS, easing: Easing.inOut(Easing.sin) }),
-      -1,
+      DRIFT_LEGS,
       true
     );
     return () => {
