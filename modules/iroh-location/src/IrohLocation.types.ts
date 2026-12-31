@@ -879,6 +879,8 @@ export interface IrohLocationApi {
   restartNode?(config?: TransportConfig): Promise<void>;
   /** The node host's view of who holds the node, for `device.health`. OPTIONAL. */
   nodeHostSnapshot?(): NodeHostSnapshot | null;
+  /** CPU milliseconds this process has used. OPTIONAL: absent on binaries before 2026-12-31. */
+  processCpuMs?(): number;
   /** Whether this phone reaches nobody, for `device.health` and the heal. OPTIONAL. */
   isolationStatus?(): IsolationStatus | null;
   startNativeBackground?(): void;

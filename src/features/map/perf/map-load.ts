@@ -25,6 +25,11 @@ interface Counts {
   cold: number;
   /** Pictures drawn of a region that was still loading. */
   partial: number;
+  /**
+   * Whole regions drawn again though the last one drawn was the same ground at the same zoom:
+   * relief that landed late, a tile that came in on a retry, new exploration, a layer switch.
+   */
+  redrawn: number;
   /** Regions the renderer gave nothing back for. */
   failed: number;
 }
@@ -35,8 +40,12 @@ const counts: Counts = {
   render_ms_max: 0,
   cold: 0,
   partial: 0,
+  redrawn: 0,
   failed: 0,
 };
+
+/** The ground of the last region drawn whole. */
+let lastWhole = '';
 
 /** Counters since the last read, for `map.memory`. Reading resets the max, not the totals. */
 export function loadReport(): Record<string, number> {
@@ -63,6 +72,11 @@ export function noteRegionDrawn(region: MapRegion, result: RegionDrawn): void {
     counts.partial += 1;
     return;
   }
+  const { rect, zoom } = region.spec;
+  const ground = `${zoom}|${rect.minX},${rect.minY},${rect.maxX},${rect.maxY}`;
+  const redraw = ground === lastWhole;
+  lastWhole = ground;
+  if (redraw) counts.redrawn += 1;
   if (!region.timing.coldStart) return;
   counts.cold += 1;
   try {
@@ -83,6 +97,8 @@ export function noteRegionDrawn(region: MapRegion, result: RegionDrawn): void {
           'map.load_ms': Math.round(timing.totalMs + result.packMs + result.renderMs),
           'map.relief': region.elevation != null,
           'map.drawn': result.drawn,
+          // The same region again: its `source_ms` is a copy of the first one's.
+          'map.redraw': redraw,
         },
       })
       .end();
@@ -94,4 +110,5 @@ export function noteRegionDrawn(region: MapRegion, result: RegionDrawn): void {
 /** Test seam. */
 export function resetMapLoadForTesting(): void {
   for (const key of Object.keys(counts) as (keyof Counts)[]) counts[key] = 0;
+  lastWhole = '';
 }

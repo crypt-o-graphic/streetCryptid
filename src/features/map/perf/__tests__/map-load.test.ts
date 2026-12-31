@@ -14,12 +14,18 @@ jest.mock('@/features/dev/telemetry', () => ({
 }));
 
 function region(
-  over: { partial?: boolean; coldStart?: boolean; relief?: boolean } = {}
+  over: { partial?: boolean; coldStart?: boolean; relief?: boolean; zoom?: number } = {}
 ): MapRegion {
   return {
     partial: over.partial,
     elevation: over.relief ? {} : null,
-    spec: { zoom: 15.96, tileZoom: 14, maskWidth: 10, maskHeight: 20 },
+    spec: {
+      zoom: over.zoom ?? 15.96,
+      tileZoom: 14,
+      maskWidth: 10,
+      maskHeight: 20,
+      rect: { minX: 0, minY: 0, maxX: 1, maxY: 1 },
+    },
     timing: {
       tiles: 8,
       coldStart: over.coldStart ?? true,
@@ -53,6 +59,7 @@ it('records one span for a cold region drawn whole, with the whole load time', (
         'map.load_ms': 1555,
         'map.relief': true,
         'map.drawn': true,
+        'map.redraw': false,
       },
     },
   ]);
@@ -70,6 +77,7 @@ it('counts warm redraws and partial pictures without a span each', () => {
     render_ms_max: 300,
     cold: 0,
     partial: 2,
+    redrawn: 0,
     failed: 1,
   });
 });
@@ -79,6 +87,14 @@ it('resets the max on a read and keeps the totals', () => {
   loadReport();
   noteRegionDrawn(region({ coldStart: false }), { packMs: 1, renderMs: 40, drawn: true });
   expect(loadReport()).toMatchObject({ renders: 2, render_ms_sum: 140, render_ms_max: 40 });
+});
+
+it('counts the same ground drawn whole twice, and says so on the span', () => {
+  noteRegionDrawn(region(), { packMs: 1, renderMs: 100, drawn: true });
+  noteRegionDrawn(region({ relief: true }), { packMs: 1, renderMs: 100, drawn: true });
+  noteRegionDrawn(region({ zoom: 14 }), { packMs: 1, renderMs: 100, drawn: true });
+  expect(mockSpans.map((span) => span.attributes['map.redraw'])).toEqual([false, true, false]);
+  expect(loadReport()).toMatchObject({ renders: 3, redrawn: 1 });
 });
 
 it('never lets a telemetry failure reach the render path', () => {

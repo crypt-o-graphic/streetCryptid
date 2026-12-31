@@ -687,6 +687,9 @@ class IrohLocationModule : Module() {
       )
     }
 
+    /// CPU milliseconds this process has used, over every thread (`map.idle.*`, `cpu.process_ms`).
+    Function("processCpuMs") { android.os.Process.getElapsedCpuTime().toDouble() }
+
     /**
      * Whether this phone currently reaches nobody, and what has been done about it (`isolation.rs`).
      * `rebuildDue` is the mounted app's cue to heal through `rebindNode`; with no app holding the

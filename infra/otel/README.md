@@ -1174,6 +1174,9 @@ nothing ticks but the one settle timer):
 | `map.load.renders` / `.render_ms_sum` / `.render_ms_max`                                   | regions drawn; the max is since the last sample, the rest totals  |
 | `map.load.cold` / `.partial` / `.failed`                                                   | cold regions drawn whole, pictures of a region still loading, and |
 |                                                                                            | regions the renderer gave nothing back for                        |
+| `map.load.redrawn`                                                                         | whole regions drawn again over the same ground at the same zoom   |
+| `map.idle.windows` / `.cpu_ms` / `.wall_ms` / `.core_pct_max`                              | the process's CPU while the map sat still (below)                 |
+| `cpu.process_ms`                                                                           | CPU the process has used since it started, every thread           |
 
 Caches register while mounted (`registerMapMemory`) and are summed per owner. Read
 `map.*.bytes + hermes.heap_bytes` against `process.footprint`'s `footprint_bytes` (iOS) or
@@ -1215,6 +1218,35 @@ release gave it back:
 { name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
 ```
 
+### Is the map warming the phone? (`map.idle.*`)
+
+On 2026-12-30 two phones ran hot with the map open. `map.load.*` could say how much was drawn, and
+nothing could say what the map cost when nobody touched it. It took a simulator and a profiler to find
+that figures hidden at every street zoom animated for ever underneath it.
+
+`map.idle.*` (`src/features/map/perf/idle-cost.ts`) measures it on the phone. Once the camera has been
+still for 9 s with nothing loading, longer than any animation at street zoom is allowed to run, the
+process's CPU clock is read twice, 10 s apart. A touch, a new region or leaving the screen in between
+throws the window away. `cpu_ms / wall_ms` is the share of one core over every window since the map
+mounted; `core_pct_max` is the worst window since the last sample. It is the whole process, so a sync
+that lands in a window counts too: one high window is not a finding, a high ratio is.
+
+On an iPhone simulator (Apple silicon) the ratio was 17% before the fix and 1 to 2.5% after. Take the
+first readings from each phone as its own baseline. No `map.idle.*` windows on a phone that had the map
+open for a while means its binary is older than `processCpuMs` (2026-12-31), or it was never left alone.
+
+It is CPU only: an app cannot read what the GPU is doing. iOS's daily account has `metric.gpu_ms`
+(`ios.metrics`), but it is not wall time (18,406 s for a day with 1,017 s on screen, on 2026-12-30), so
+only compare it between days, per second of `metric.foreground_ms`.
+
+```traceql
+# What the map costs at rest, and how much it drew, per phone.
+{ name = "map.memory" && span.map.idle.windows > 0 } | select(resource.service.instance.id, span.map.idle.core_pct_max, span.map.idle.cpu_ms, span.map.idle.wall_ms, span.map.load.renders, span.map.load.redrawn, span.map.load.render_ms_sum, span.cpu.process_ms)
+```
+
+The difference of `cpu.process_ms` between two samples with one `sc.run_id` is what the app used
+between them, which is how to compare two builds over the same few minutes of use.
+
 ### How long ground takes to appear: `map.region`
 
 Until 2026-12-30 nothing recorded this: when the Rust renderer shipped and Tokyo took a minute to
@@ -1234,6 +1266,8 @@ second while a finger moves.
 | `map.pack_ms` / `map.render_ms` | JS packing the job, and Rust drawing it (off the JS thread)           |
 | `map.load_ms`                   | from the build starting to the picture being ready to show            |
 | `map.relief` / `map.drawn`      | whether elevation was drawn, and whether the renderer answered        |
+| `map.redraw`                    | the region just drawn, again (late relief, a retried tile): its       |
+|                                 | `source_ms` repeats the first span's; leave these out of load times   |
 
 `map.source_ms` is the network on a cold bundle and should be most of `map.load_ms`; a
 `map.render_ms` in the seconds is the renderer. `map.load.failed` climbing is a binary older than

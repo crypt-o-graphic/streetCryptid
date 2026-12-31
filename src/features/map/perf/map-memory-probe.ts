@@ -2,6 +2,7 @@ import { AppState } from 'react-native';
 
 import { getTelemetry } from '@/features/dev/telemetry';
 
+import { processCpuMs } from './idle-cost';
 import { mapMemorySnapshot } from './map-memory';
 import { isMapReleased, subscribeMapRelease } from './map-release';
 
@@ -60,6 +61,12 @@ function hermesAttributes(stats: HermesStats | undefined): Record<string, number
   return out;
 }
 
+/** CPU the process has used since it started: the difference of two records is what it cost. */
+function cpuAttributes(): Record<string, number> {
+  const ms = processCpuMs();
+  return ms === undefined ? {} : { 'cpu.process_ms': Math.round(ms) };
+}
+
 function defaultHermesStats(): HermesStats | undefined {
   const hermes = (globalThis as { HermesInternal?: { getInstrumentedStats?: () => HermesStats } })
     .HermesInternal;
@@ -91,6 +98,7 @@ export function startMapMemoryProbe(options: MapMemoryProbeOptions = {}): () => 
         'memory.app_state': AppState.currentState ?? 'unknown',
         ...mapMemorySnapshot(),
         ...hermesAttributes(hermesStats()),
+        ...cpuAttributes(),
       });
     } catch {
       // A diagnostic must never be the thing that fails.

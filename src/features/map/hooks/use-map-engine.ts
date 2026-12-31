@@ -30,6 +30,8 @@ import {
   createLiveExplorationSource,
 } from '../exploration/exploration-source';
 import { sharedExplorationStore } from '../exploration/exploration-store';
+import { useIsAppActive } from '@/hooks/use-is-app-active';
+import { IdleCostMeter } from '../perf/idle-cost';
 import { loadReport } from '../perf/map-load';
 import { tileStoreReport } from '../tiles/native-tile-store';
 import { registerMapMemory } from '../perf/map-memory';
@@ -144,16 +146,20 @@ export function useMapEngine(
       source.release();
     };
   }, [dataset]);
+  const [idleCost] = useState(() => new IdleCostMeter());
+  const appActive = useIsAppActive();
   // The drawn half of every tile lives in Rust now, out of sight of the JS-side count above
   // (`map.store.*`), and how long regions took to appear rides the same span (`map.load.*`).
   useEffect(() => {
     const store = registerMapMemory('store', () => ({ ...tileStoreReport() }));
     const load = registerMapMemory('load', loadReport);
+    const idle = registerMapMemory('idle', () => idleCost.report());
     return () => {
       store();
       load();
+      idle();
     };
-  }, []);
+  }, [idleCost]);
   const requestedHome = useMemo(
     () => (initialCenter ? latLonToWorld(initialCenter) : null),
     [initialCenter]
@@ -396,6 +402,12 @@ export function useMapEngine(
     cancelRetry,
   ]);
 
+  // At rest until the next camera, region, download or trip off screen (`map.idle.*`).
+  useEffect(() => {
+    idleCost.setResting(region !== null && !region.partial && pending === null && appActive);
+    return () => idleCost.setResting(false);
+  }, [idleCost, camera, region, pending, appActive]);
+
   // Idle prefetch: once the on-screen camera has held still for a beat, warm the
   // neighboring regions so the next pan/zoom lands on a cache hit instead of a
   // blank fetch. Any camera change cancels it (aborting the in-flight warm),
@@ -442,9 +454,10 @@ export function useMapEngine(
       }
       readoutCameraRef.current = next;
       readoutSettledRef.current = true;
+      idleCost.moved();
       measureRef.current(true);
     },
-    [viewport, anchor, constraints]
+    [viewport, anchor, constraints, idleCost]
   );
 
   const track = useCallback(
@@ -456,13 +469,14 @@ export function useMapEngine(
         constraints
       );
       readoutSettledRef.current = false;
+      idleCost.moved();
       if (pendingTrackRef.current !== null) return;
       pendingTrackRef.current = setTimeout(() => {
         pendingTrackRef.current = null;
         measureRef.current(false);
       }, 0);
     },
-    [viewport, anchor, constraints]
+    [viewport, anchor, constraints, idleCost]
   );
   useEffect(
     () => () => {

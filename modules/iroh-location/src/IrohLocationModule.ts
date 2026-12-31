@@ -237,6 +237,8 @@ export declare class IrohLocationNativeModule
   nativeNodeOwner?(): string;
   restartNode?(config?: TransportConfig): Promise<void>;
   nodeHostSnapshot?(): NodeHostSnapshot | null;
+  /** CPU milliseconds this process has used. OPTIONAL: absent on binaries before 2026-12-31. */
+  processCpuMs?(): number;
   isolationStatus?(): IsolationStatus | null;
   startNativeBackground?(): void;
   stopNativeBackground?(): void;
