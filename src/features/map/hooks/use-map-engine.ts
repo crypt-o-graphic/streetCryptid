@@ -13,7 +13,13 @@ import { createH3Grid, realH3 } from '../core/h3-grid';
 import { skeletonResForZoom } from '../core/cell-ladder';
 import { measureHexLattice, type HexLattice } from '../core/hex-lattice';
 import { createNativeH3Enumerator } from '../core/native-h3-enumerator';
-import { coverageInView, coverageMeasurable, nearestPlaceName } from '../core/readout';
+import {
+  coverageInView,
+  coverageMeasurable,
+  namedGrounds,
+  placeNameAt,
+  type NamedGround,
+} from '../core/readout';
 import {
   computeRegionSpec,
   coversView,
@@ -61,6 +67,8 @@ export interface MapEngineState {
   readonly dataZooms: DataZoomRange;
   /** The latest built data region (shader textures). */
   readonly region: MapRegion | null;
+  /** What {@link placeNameAt} reads names from: `region`, and what it is still loading over. */
+  readonly named: readonly NamedGround[];
   /**
    * A build is in flight over a not-yet-covered area — drives the loading
    * skeleton. Null whenever a retained layer still covers the view (no blank to
@@ -262,7 +270,10 @@ export function useMapEngine(
   const readoutSettledRef = useRef(true);
   /** The coalesced live measurement `track` has scheduled, if any. */
   const pendingTrackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [region, setRegion] = useState<MapRegion | null>(null);
+  const [{ region, named }, setShown] = useState<Pick<MapEngineState, 'region' | 'named'>>({
+    region: null,
+    named: [],
+  });
   /** A build in flight over an uncovered area (drives the skeleton). */
   const [pending, setPending] = useState<PendingLoad | null>(null);
   const [retryTick, setRetryTick] = useState(0);
@@ -275,7 +286,11 @@ export function useMapEngine(
     retryTimerRef.current = null;
   }, []);
   const publishRegion = useCallback((built: MapRegion) => {
-    setRegion((current) => (current && current.publication > built.publication ? current : built));
+    setShown((current) =>
+      current.region === built || (current.region && current.region.publication > built.publication)
+        ? current
+        : { region: built, named: namedGrounds(built, current.named) }
+    );
   }, []);
 
   // Read the live region imperatively so the build effect can decide to reuse it
@@ -463,11 +478,17 @@ export function useMapEngine(
   const track = useCallback(
     (t: ViewTransform, rotation = 0) => {
       if (!viewport) return;
-      readoutCameraRef.current = clampCamera(
+      const live = clampCamera(
         applyViewTransform(anchor, viewport, t, rotation),
         viewport,
         constraints
       );
+      // The last frame of a flight or a fling commits, and then reports itself like any other. The
+      // map is at rest there: taken for a move, it left the settled name as it was at the commit,
+      // before any tile of the new place had landed, until somebody touched the map.
+      if (readoutSettledRef.current && cameraAlmostEqual(readoutCameraRef.current, live, viewport))
+        return;
+      readoutCameraRef.current = live;
       readoutSettledRef.current = false;
       idleCost.moved();
       if (pendingTrackRef.current !== null) return;
@@ -545,7 +566,7 @@ export function useMapEngine(
       const coverage = viewport
         ? quantizeCoverage(coverageInView(exploration.index(), grid, cam, viewport))
         : 0;
-      const placeName = region ? nearestPlaceName(region.places, cam.center, cam.zoom) : null;
+      const placeName = placeNameAt(named, cam.center, cam.zoom);
       sink.set({
         coverage,
         ...(settle ? { settledCoverage: coverage, settledPlaceName: placeName } : null),
@@ -554,13 +575,12 @@ export function useMapEngine(
         // layer draws: the ladder keeps drawing coarse rungs far below this.
         sectorsVisible: coverageMeasurable(cam.zoom),
         // Zoom-aware: a neighbourhood when the map shows one, the STATE once pulled back past a
-        // county (`headlineTiers` in `readout.ts`). The region's places, not the camera's: a
-        // prefetch keeps the region ahead of a pan, so the live center is inside it everywhere but
-        // the leading edge of a fast fling.
+        // county (`headlineTiers` in `readout.ts`). Null over ground with no tile yet: a jump to
+        // somewhere new, or the leading edge of a fling the prefetch has not kept ahead of.
         placeName,
       });
     },
-    [viewport, exploration, grid, region, sink]
+    [viewport, exploration, grid, named, sink]
   );
   useEffect(() => {
     measureRef.current = measure;
@@ -569,7 +589,7 @@ export function useMapEngine(
   // at a committed camera: the build a commit started lands after it, and the settled name has to
   // come from that region, while a prefetch landing mid-gesture must not re-render the screen.
   // New exploration or a resize changes what the settled number should say.
-  useEffect(() => measureRef.current(readoutSettledRef.current), [region]);
+  useEffect(() => measureRef.current(readoutSettledRef.current), [named]);
   useEffect(
     () => measureRef.current(true),
     // explorationVersion re-keys it: the index is identity-stable but mutable.
@@ -588,6 +608,7 @@ export function useMapEngine(
     theme,
     dataZooms: dataset.dataZooms,
     region,
+    named,
     pending,
     camera,
     anchor,

@@ -11,7 +11,8 @@ import {
   needsNewRegion,
   shouldPrefetchRegion,
 } from '../../core/region';
-import type { Viewport, WorldPoint } from '../../core/types';
+import { placeNameAt } from '../../core/readout';
+import type { Place, Viewport, WorldPoint } from '../../core/types';
 import {
   MapEngine,
   type BuildProgressListener,
@@ -59,10 +60,11 @@ jest.mock('../../core/native-h3-enumerator', () => ({
   createNativeH3Enumerator: () => null,
 }));
 jest.mock('../../core/readout', () => ({
+  namedGrounds: jest.requireActual('../../core/readout').namedGrounds,
   coverageInView: () => 0,
   // The real cutoff, so a test can cross it.
   coverageMeasurable: (zoom: number) => zoom >= 12.5,
-  nearestPlaceName: (_places: unknown, _center: unknown, zoom: number) => `z${zoom.toFixed(1)}`,
+  placeNameAt: jest.fn(),
 }));
 jest.mock('../../exploration/exploration-source', () => ({
   createDemoExplorationSource: jest.fn(),
@@ -162,6 +164,12 @@ describe('useMapEngine publication and recovery', () => {
       backfill: jest.fn(async () => {}),
       dispose: jest.fn(),
     };
+    // The zoom a name was read at, which is what most tests here are about: WHEN it is read.
+    jest
+      .mocked(placeNameAt)
+      .mockImplementation((grounds, _point, zoom) =>
+        grounds.length > 0 ? `z${zoom!.toFixed(1)}` : null
+      );
     jest.mocked(createMapDataset).mockReturnValue(DATASET);
     jest.mocked(createDemoExplorationSource).mockReturnValue(exploration);
     jest.mocked(useMapTheme).mockReturnValue(CryptidThemes.daybreak);
@@ -507,7 +515,7 @@ describe('useMapEngine publication and recovery', () => {
   it('lets a commit supersede a live measurement still pending', async () => {
     await mount();
     await finish(0);
-    act(() => latest.track(transformFor(15)));
+    act(() => latest.track(transformFor(14)));
     commitZoom(13);
     expect(readouts.get().placeName).toBe('z13.0');
     await advance(0);
@@ -519,10 +527,10 @@ describe('useMapEngine publication and recovery', () => {
     await mount();
     await finish(0);
     const settled = readouts.get().settledPlaceName;
-    expect(settled).not.toBeNull();
-    act(() => latest.track(transformFor(15)));
+    expect(settled).toBe('z15.0');
+    act(() => latest.track(transformFor(14)));
     await advance(0);
-    expect(readouts.get().placeName).toBe('z15.0');
+    expect(readouts.get().placeName).toBe('z14.0');
     expect(readouts.get().settledPlaceName).toBe(settled);
     // A prefetch landing mid-gesture updates the live name only.
     const prefetched = prefetchZoom(16);
@@ -535,10 +543,90 @@ describe('useMapEngine publication and recovery', () => {
     expect(readouts.get().settledPlaceName).toBe('z13.0');
   });
 
+  describe('what the place is called while its tiles load', () => {
+    const here: Place = { name: 'Hanyu', world: [0.5, 0.5], kind: 'city' };
+
+    beforeEach(() => {
+      jest
+        .mocked(placeNameAt)
+        .mockImplementation(jest.requireActual('../../core/readout').placeNameAt);
+    });
+
+    async function openOnHere() {
+      await mount();
+      return finish(0, { ...regionFor(calls[0].request, 1), places: [here] });
+    }
+
+    it('is nothing over ground the map has jumped to, not a name from where it was', async () => {
+      const home = await openOnHere();
+      expect(readouts.get().placeName).toBe('Hanyu');
+      expect(readouts.get().settledPlaceName).toBe('Hanyu');
+
+      const distant = { center: [0.8, 0.5] as WorldPoint, zoom: 15 };
+      act(() => latest.commit(viewTransformFor(latest.anchor, VIEWPORT, distant)));
+      expect(readouts.get().placeName).toBeNull();
+      expect(readouts.get().settledPlaceName).toBeNull();
+      // Nothing of the new region came, so the engine hands back the one it has.
+      await finish(1, home);
+      expect(readouts.get().placeName).toBeNull();
+      expect(readouts.get().settledPlaceName).toBeNull();
+    });
+
+    it('settles when the tiles of a place flown to land, though the last frame came after', async () => {
+      await openOnHere();
+      const there = { center: [0.8, 0.5] as WorldPoint, zoom: 15 };
+      const landing = viewTransformFor(latest.anchor, VIEWPORT, there);
+      // The order the last frame of a flight sends them in.
+      act(() => latest.commit(landing));
+      act(() => latest.track(landing));
+      await advance(0);
+      expect(readouts.get().settledPlaceName).toBeNull();
+      const place: Place = { name: 'Sapporo', world: [0.8, 0.5], kind: 'city' };
+      await finish(1, { ...regionFor(calls[1].request, 2), places: [place] });
+      expect(readouts.get().placeName).toBe('Sapporo');
+      expect(readouts.get().settledPlaceName).toBe('Sapporo');
+    });
+
+    it('stays what it was while a zoom loads new tiles for the same ground', async () => {
+      await openOnHere();
+      commitZoom(13);
+      const { request, onPreview } = calls[1];
+      const next = regionFor(request, 2);
+      const z = next.spec.tileZoom;
+      const middle = Math.floor(0.5 * 2 ** z);
+      const loading: MapRegion = { ...next, partial: true, holes: [[z, middle, middle]] };
+      act(() => onPreview!(loading));
+      expect(latest.region).toBe(loading);
+      expect(readouts.get().placeName).toBe('Hanyu');
+      expect(readouts.get().settledPlaceName).toBe('Hanyu');
+
+      const town: Place = { ...here, name: 'Hanyu Station', kind: 'suburb' };
+      await finish(1, { ...next, publication: 3, places: [town] });
+      expect(readouts.get().placeName).toBe('Hanyu Station');
+      expect(readouts.get().settledPlaceName).toBe('Hanyu Station');
+    });
+
+    it('stays what it was on a link so slow that the last region never finished either', async () => {
+      await mount();
+      const first = regionFor(calls[0].request, 1);
+      // The middle of it is in, the rest is not.
+      act(() =>
+        calls[0].onPreview!({ ...first, partial: true, holes: [[14, 0, 0]], places: [here] })
+      );
+      expect(readouts.get().placeName).toBe('Hanyu');
+      commitZoom(11);
+      const next = regionFor(calls[1].request, 2);
+      const z = next.spec.tileZoom;
+      const middle = Math.floor(0.5 * 2 ** z);
+      act(() => calls[1].onPreview!({ ...next, partial: true, holes: [[z, middle, middle]] }));
+      expect(readouts.get().placeName).toBe('Hanyu');
+    });
+  });
+
   it('cancels a pending live measurement on unmount', async () => {
     await mount();
     await finish(0);
-    act(() => latest.track(transformFor(15)));
+    act(() => latest.track(transformFor(14)));
     const set = jest.spyOn(readouts, 'set');
     act(() => renderer!.unmount());
     renderer = undefined;

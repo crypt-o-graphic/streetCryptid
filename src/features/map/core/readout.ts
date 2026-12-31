@@ -2,6 +2,7 @@ import { visibleWorldRect } from './camera';
 import { H3_DISPLAY_RES, resForZoom } from './cell-ladder';
 import type { ExplorationIndex } from './exploration-index';
 import type { H3Grid } from './h3-grid';
+import { DATA_ZOOM_BIAS } from '../tiles/tile-math';
 import { latLonToWorld } from './mercator';
 import type {
   CameraState,
@@ -13,21 +14,69 @@ import type {
   WorldRect,
 } from './types';
 
-/** Withhold a locality while the selected location's own tiles are still loading. */
-export function placeNameInRegion(
-  places: readonly Place[],
-  bounds: WorldRect,
-  location: LatLon
+/** A region as something to read names from: its places, and which tiles they came in. */
+export interface NamedGround {
+  readonly places: readonly Place[];
+  readonly spec: { readonly rect: WorldRect; readonly tileZoom: number };
+  /** Tiles of it that have not landed, as `[z, x, y]`. */
+  readonly holes?: readonly (readonly [z: number, x: number, y: number])[];
+}
+
+/**
+ * What places are named from once `region` is on the map, newest first. While it has tiles missing,
+ * the regions before it still answer for that ground: a zoom loads tiles of another zoom for
+ * streets that already had a name. One for each zoom of tiles is enough, because over the same
+ * ground a newer region starts with every tile an older one at its zoom had.
+ *
+ * The names alone are kept. A tile that never comes would otherwise hold on to the geometry and
+ * relief of every region here.
+ */
+export function namedGrounds(
+  region: NamedGround & { readonly partial?: boolean },
+  earlier: readonly NamedGround[]
+): readonly NamedGround[] {
+  const { places, spec, holes, partial } = region;
+  const before = partial ? earlier.filter((ground) => ground.spec.tileZoom !== spec.tileZoom) : [];
+  return [{ places, spec, holes }, ...before];
+}
+
+/**
+ * The name for `point` from the first of `grounds` that has the tile under it, or null while none
+ * does. A tile brings its places with it, so where one has landed the nearest name is the right
+ * one, and where none has every name on hand belongs to somewhere else: over Sapporo with no tiles
+ * the panel named a town 667 km away, out of the region the map had left.
+ *
+ * The tile decides and not the region's rect, because a region's tiles reach past it: a swipe at
+ * city zoom is often over one of those, correctly named, before the next region lands.
+ */
+export function placeNameAt(
+  grounds: readonly NamedGround[],
+  point: WorldPoint,
+  zoom?: number
 ): string | null {
-  const point = latLonToWorld(location);
-  if (
-    point[0] < bounds.minX ||
-    point[0] > bounds.maxX ||
-    point[1] < bounds.minY ||
-    point[1] > bounds.maxY
-  )
-    return null;
-  return nearestPlaceName(places, point);
+  const ground = grounds.find((candidate) => hasTileAt(candidate, point));
+  return ground ? nearestPlaceName(ground.places, point, zoom, ground.spec.tileZoom) : null;
+}
+
+function hasTileAt({ spec, holes = [] }: NamedGround, [x, y]: WorldPoint): boolean {
+  const index = (z: number, v: number) => Math.floor(v * 2 ** z);
+  const { rect, tileZoom } = spec;
+  const spans = (v: number, min: number, max: number) =>
+    index(tileZoom, v) >= index(tileZoom, min) && index(tileZoom, v) <= index(tileZoom, max);
+  return (
+    spans(x, rect.minX, rect.maxX) &&
+    spans(y, rect.minY, rect.maxY) &&
+    !holes.some(([z, tileX, tileY]) => index(z, x) === tileX && index(z, y) === tileY)
+  );
+}
+
+/** The coarsest tiles a friend is named from. */
+const FRIEND_NAME_MIN_TILE_ZOOM = 10;
+
+/** Where a friend is: their town, or nothing. The state they are in is no answer to that. */
+export function friendLocality(grounds: readonly NamedGround[], location: LatLon): string | null {
+  const fine = grounds.filter(({ spec }) => spec.tileZoom >= FRIEND_NAME_MIN_TILE_ZOOM);
+  return placeNameAt(fine, latLonToWorld(location));
 }
 
 /** Selection and fix can change before the map's next readout effect runs. */
@@ -71,12 +120,18 @@ const COUNTRY_KINDS = new Set(['country']);
  * The headline tiers at `zoom`, most specific first. A cascade rather than one set, because a
  * tier can legitimately be empty — a small country has no `state` place at all, and an ocean view
  * has nothing but the country on its far shore. Falling through beats rendering an em dash.
+ *
+ * A tier is offered only from tiles as fine as the map loads at that tier's zoom. z4 tiles hold
+ * hardly any towns, so the nearest "locality" in them is the nearest big city: zoomed from all of
+ * Hokkaido into Wakkanai before its own tiles came, the panel named a city 193 km away in another
+ * country. What z4 tiles do know is the state.
  */
-function headlineTiers(zoom: number): readonly ReadonlySet<string>[] {
-  if (zoom >= LOCALITY_HEADLINE_MIN_ZOOM)
+function headlineTiers(zoom: number, tileZoom: number): readonly ReadonlySet<string>[] {
+  const offered = (min: number) => zoom >= min && tileZoom >= Math.floor(min) - DATA_ZOOM_BIAS;
+  if (offered(LOCALITY_HEADLINE_MIN_ZOOM))
     return [LOCALITY_KINDS, CITY_KINDS, STATE_KINDS, COUNTRY_KINDS];
-  if (zoom >= CITY_HEADLINE_MIN_ZOOM) return [CITY_KINDS, STATE_KINDS, COUNTRY_KINDS];
-  if (zoom >= STATE_HEADLINE_MIN_ZOOM) return [STATE_KINDS, COUNTRY_KINDS, CITY_KINDS];
+  if (offered(CITY_HEADLINE_MIN_ZOOM)) return [CITY_KINDS, STATE_KINDS, COUNTRY_KINDS];
+  if (offered(STATE_HEADLINE_MIN_ZOOM)) return [STATE_KINDS, COUNTRY_KINDS, CITY_KINDS];
   return [COUNTRY_KINDS, STATE_KINDS];
 }
 
@@ -86,7 +141,7 @@ function headlineTiers(zoom: number): readonly ReadonlySet<string>[] {
  *
  * `zoom` defaults to the locality tier, which is the right answer for the callers that are asking
  * about a POINT rather than about the camera — a friend's dot is in a neighbourhood no matter how
- * far back you are looking at it from.
+ * far back you are looking at it from. `tileZoom` is the zoom of the tiles `places` came in.
  *
  * **The state tier is a Voronoi cell, not a containment test.** OMT gives a state one label POINT,
  * so "which state is this" is answered by whichever label point is nearest — which is right across
@@ -98,9 +153,10 @@ function headlineTiers(zoom: number): readonly ReadonlySet<string>[] {
 export function nearestPlaceName(
   places: readonly Place[],
   center: WorldPoint,
-  zoom: number = LOCALITY_HEADLINE_MIN_ZOOM
+  zoom: number = LOCALITY_HEADLINE_MIN_ZOOM,
+  tileZoom = Infinity
 ): string | null {
-  for (const kinds of headlineTiers(zoom)) {
+  for (const kinds of headlineTiers(zoom, tileZoom)) {
     let best: Place | null = null;
     let bestDist = Infinity;
     for (const place of places) {

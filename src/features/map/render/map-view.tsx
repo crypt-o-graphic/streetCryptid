@@ -82,7 +82,7 @@ import { PLACED_OCEAN_CRYPTIDS } from '../core/ocean-cryptids';
 import type { LiveReadoutStore } from '../hooks/live-readout';
 import { useMapEngine } from '../hooks/use-map-engine';
 import { latLonToWorld } from '../core/mercator';
-import { placeNameInRegion } from '../core/readout';
+import { friendLocality } from '../core/readout';
 import { useMapPerfRunner } from '../perf/use-map-perf-runner';
 import { FriendLocator } from './friend-locator';
 import { FriendClusterPuck } from './friend-cluster-puck';
@@ -429,6 +429,7 @@ export function MapView({
     theme,
     dataZooms,
     region,
+    named,
     pending,
     camera,
     anchor,
@@ -895,12 +896,9 @@ export function MapView({
     return {
       id: friend.id,
       location: friend.location,
-      name:
-        region && region.spec.tileZoom >= 10
-          ? placeNameInRegion(region.places, region.spec.rect, friend.location)
-          : null,
+      name: friendLocality(named, friend.location),
     };
-  }, [friends, region, selectedFriendId]);
+  }, [friends, named, selectedFriendId]);
   useEffect(() => {
     onFriendPlace?.(friendPlace);
   }, [friendPlace, onFriendPlace]);

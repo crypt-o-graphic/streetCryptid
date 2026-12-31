@@ -1388,6 +1388,15 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   map whole (+40 MB a trip on a simulator). `release-gpu-memory.ts` collects the UI runtime, then
   JS, then calls `Skia.purgeGpuResources()` (our patch to RN Skia, iOS only), in that order. A new
   GPU context on another thread needs the same purge.
+- **A place is named only where a tile has landed, and only as finely as those tiles can know**
+  (`core/readout.ts`: `placeNameAt`, `namedGrounds`). The panel took the nearest name in the newest
+  region wherever the camera was. Over Sapporo with no tiles it named a town 667 km away, and zoomed
+  from all of Hokkaido into Wakkanai it named a city in another country, because z4 tiles hold hardly
+  any towns (2026-12-31). Place names come with a tile's first part, so `holes` is exactly where they are
+  unknown. The TILE under the point decides and not the region's rect, which its tiles reach past: by
+  the rect, ordinary swipes at city zoom would blank a name that was right. While a region is loading,
+  the ones before it answer for its holes, one for each tile zoom and names only; without them every
+  zoom that loads new tiles blinks to "—". A friend's card goes through the same function.
 - **Nothing live reaches the map's props, and the map screen must stay compiled.** The island's
   readouts change mid-gesture, so they live in `LiveReadoutStore`. A prop on the map, such as its
   accessibility label, reads the `settled*` copies, and only `MeIsland` subscribes to the live
@@ -1396,7 +1405,9 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   `MapScreenBody`, the compiler skipped it, and with the live place name every pan re-rendered the
   whole map. `screens/__tests__/react-compiler.test.ts` fails if that happens again. Live
   `track` measurements run a macrotask after the gesture's JS hop, coalesced, so they do not
-  hold up the labels that hop moves.
+  hold up the labels that hop moves. The last frame of a flight or fling commits and then calls `track`
+  as well, so `track` ignores a camera that is still where the commit put it. Without that the map
+  counted as mid-gesture at rest, and its label said "Map loading." until somebody touched it.
 
 ## Screenshot fixtures
 
