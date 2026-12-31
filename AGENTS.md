@@ -1261,14 +1261,14 @@ out.png` diffs a change against a picture taken before it. Three things are draw
   drifting for ever. Under Fabric each frame of an animated style is a whole shadow-tree commit,
   however small or invisible the view, so they kept the main thread busy on every frame, and each
   took a new transform on every frame of every pan. On a simulator, before and after everything in
-  this bullet and the next two: a still map went from 17% of a core to 1-2.5%, and the same six
+  this bullet and the next two: a still map went from 17% of a core to 1-3%, and the same six
   swipes from 10.0 CPU seconds to 4.4 (main thread 17.6% of a core to 2.3%). The figures now unmount
   where they are invisible, the gate `SunlightLayer` uses, and rest after `DRIFT_LEGS`. The YOU
   ring, 3 to 4% of a core by itself, beats `PULSE_BEATS` times when it appears or the app comes
   back. The loading grid's sweep stops after `LOADING_STALL_MS` without a new tile: against a tile
   server that is down it repainted the whole screen at 12% of a core for as long as the map was open,
-  and at rest it costs 1 to 4%. A `withRepeat(…, -1)` on the map needs a condition that is sure to end
-  it. `map.idle.*` on `map.memory` measures a still map on real phones (`infra/otel/README.md`).
+  and at rest it costs about 4%, retries included. A `withRepeat(…, -1)` on the map needs a condition
+  that is sure to end it. `map.idle.*` on `map.memory` measures a still map on real phones (`infra/otel/README.md`).
 - **The renderer is compiled for speed, the rest of the core for size** (`Cargo.toml`, the root one:
   Cargo ignores profiles anywhere else). At the phone profile's `opt-level = "z"` a region took about
   twice the CPU for the same bytes: one thread, 361 to 178 ms for Seattle at z12.5, 474 to 257 ms for

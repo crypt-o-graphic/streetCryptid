@@ -1231,7 +1231,7 @@ throws the window away. `cpu_ms / wall_ms` is the share of one core over every w
 mounted; `core_pct_max` is the worst window since the last sample. It is the whole process, so a sync
 that lands in a window counts too: one high window is not a finding, a high ratio is.
 
-On an iPhone simulator (Apple silicon) the ratio was 17% before the fix and 1 to 2.5% after. Take the
+On an iPhone simulator (Apple silicon) the ratio was 17% before the fix and 1 to 3% after. Take the
 first readings from each phone as its own baseline. No `map.idle.*` windows on a phone that had the map
 open for a while means its binary is older than `processCpuMs` (2026-12-31), or it was never left alone.
 
