@@ -1166,7 +1166,7 @@ struct FriendTileWidget: Widget {
       kind: "sc.friend", intent: ChooseFriend.self, provider: ChosenTileProvider()
     ) { FriendTileView(entry: $0) }
     .configurationDisplayName("Friend")
-    .description("See where one friend is.")
+    .description("Pick one friend and see where they are")
     .supportedFamilies([.systemSmall, .accessoryRectangular, .accessoryCircular])
     .contentMarginsDisabled()
   }

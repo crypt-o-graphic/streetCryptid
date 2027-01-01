@@ -12,9 +12,9 @@
     <string name="sc_widget_friends_map_label">Friends map</string>
     <string name="sc_widget_friends_map_description">Shows you your friends in the world</string>
     <string name="sc_widget_friends_clear_label">Friends (clear)</string>
-    <string name="sc_widget_friends_clear_description">Your friends, no background.</string>
+    <string name="sc_widget_friends_clear_description">Pick three friends! See what they’re doing</string>
     <string name="sc_widget_friend_clear_label">Friend (clear)</string>
-    <string name="sc_widget_friend_clear_description">One friend, no background.</string>
+    <string name="sc_widget_friend_clear_description">Pick one friend and see where they are</string>
     <string name="sc_widget_choose_friend">Which friend?</string>
     <string name="sc_widget_most_recent">Most recently seen</string>
     <string name="sc_widget_choose_friends">Which friends?</string>
