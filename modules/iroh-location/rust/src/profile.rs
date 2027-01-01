@@ -323,8 +323,8 @@ pub fn is_newer_epoch(candidate: u64, last_seen: Option<u64>) -> bool {
 /// fresh namespace on `create()`.
 pub const PROFILE_NS_FILE: &str = "profile-namespace.bin";
 
-// The `read_ns_file`/`write_ns_file` helpers now live in `docs` (shared by the native + wasm
-// crates); re-exported here so the profile init/tests keep referring to them unqualified.
+// The `read_ns_file`/`write_ns_file` helpers live in `docs`; re-exported here so the profile
+// init/tests keep referring to them unqualified.
 pub use crate::docs::{read_ns_file, write_ns_file};
 
 // ── Live-node wrapper ───────────────────────────────────────────────────────────────────
@@ -386,7 +386,6 @@ pub struct ProfileDocs {
     /// `docs::fetch_stranded`. Each `Downloader` owns a connection-pool actor that holds a sender to
     /// itself, so dropping the handle never stops it: one per settle pass leaked a pool (with its
     /// channels and preallocated futures) per pass for the life of the process.
-    #[cfg(not(target_arch = "wasm32"))]
     downloader: std::sync::OnceLock<iroh_blobs::api::downloader::Downloader>,
     author: AuthorId,
     own_ns: NamespaceId,
@@ -496,7 +495,6 @@ impl ProfileDocs {
         Ok(Self {
             docs,
             blobs,
-            #[cfg(not(target_arch = "wasm32"))]
             downloader: std::sync::OnceLock::new(),
             author,
             own_ns,

@@ -154,3 +154,26 @@ describe('native dev-command intent rewriting', () => {
     ).toBe('/settings/repeaters/setup');
   });
 });
+
+describe('widget links', () => {
+  const A = 'a'.repeat(64);
+  const B = 'b'.repeat(64);
+  const open = (path: string) => redirectSystemPath({ path, initial: false });
+
+  it('opens the friend a widget was showing', () => {
+    expect(open(`streetcryptid://widget?friends=${A}`)).toBe(`/?friend=${A}`);
+  });
+
+  it('puts a stop with several friends on screen together', () => {
+    expect(open(`streetcryptid://widget?friends=${A},${B}`)).toBe(`/?friends=${A},${B}`);
+  });
+
+  it('comes home for a widget that shows nobody', () => {
+    expect(open('streetcryptid://widget')).toBe('/?me=1');
+  });
+
+  it('drops anything that is not an endpoint id', () => {
+    expect(open(`streetcryptid://widget?friends=../settings,${A},47.6`)).toBe(`/?friend=${A}`);
+    expect(open('streetcryptid://widget?friends=%2F..%2Fsettings')).toBe('/?me=1');
+  });
+});

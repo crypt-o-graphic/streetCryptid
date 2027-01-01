@@ -3,8 +3,6 @@ import { AppState, Switch, TextInput } from 'react-native';
 
 import { DebugLocationControls } from '../debug-location-controls';
 
-jest.mock('@/global.css', () => ({}));
-
 describe('DebugLocationControls', () => {
   let renderer: ReactTestRenderer;
   let appStateListener: ((state: string) => void) | undefined;

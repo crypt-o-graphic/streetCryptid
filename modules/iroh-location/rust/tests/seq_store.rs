@@ -177,3 +177,41 @@ fn reserve_hands_out_a_run_in_one_step_and_survives_a_reopen() {
         "a reopened store is past the whole run"
     );
 }
+
+/// What another process sharing this state directory leaves behind: its own store's file, put
+/// where ours is. (A second store on our directory is refused in one process, by design.)
+fn another_process_wrote(theirs: &Scratch, ours: &Scratch) {
+    std::fs::copy(theirs.0.join("seq/counter"), ours.0.join("seq/counter")).unwrap();
+}
+
+#[test]
+fn a_value_another_process_took_is_never_handed_out_again() {
+    let ours = Scratch::new("shared-ours");
+    let theirs = Scratch::new("shared-theirs");
+    let store = SeqStore::open(&ours.0).unwrap();
+    assert_eq!(store.next().unwrap(), 1);
+
+    let other = SeqStore::open(&theirs.0).unwrap();
+    other.seed(5).unwrap();
+    another_process_wrote(&theirs, &ours);
+
+    assert_eq!(store.current(), 5, "read from the file, not from memory");
+    assert_eq!(store.next().unwrap(), 6);
+    assert_eq!(store.reserve(3).unwrap(), 7);
+    assert_eq!(store.current(), 9);
+}
+
+#[test]
+fn a_file_that_went_backwards_does_not_take_the_counter_with_it() {
+    let ours = Scratch::new("backwards-ours");
+    let theirs = Scratch::new("backwards-theirs");
+    let store = SeqStore::open(&ours.0).unwrap();
+    store.seed(40).unwrap();
+
+    let other = SeqStore::open(&theirs.0).unwrap();
+    other.seed(3).unwrap();
+    another_process_wrote(&theirs, &ours);
+
+    assert_eq!(store.current(), 40);
+    assert_eq!(store.next().unwrap(), 41);
+}

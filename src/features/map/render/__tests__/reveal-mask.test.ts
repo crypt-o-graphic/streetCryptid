@@ -5,7 +5,25 @@ import {
   pixelCovered,
   prevRectUniform,
   REVEAL_TARGET,
+  swapAlpha,
 } from '../reveal-mask';
+
+describe('swapAlpha', () => {
+  it('crossfades over ground that already shows a picture, whatever its cell', () => {
+    // A cell that the wipe would not reach until its very end.
+    const late = cellRevealOrder(1, 1);
+    expect(swapAlpha(late, 0.2, 0, true)).toBe(0);
+    expect(swapAlpha(late, 0.2, 0.5, true)).toBe(0.5);
+    expect(swapAlpha(late, 0.2, 1, true)).toBe(1);
+  });
+
+  it('hex-loads ground with nothing under it, whatever the crossfade', () => {
+    const order = cellRevealOrder(0.5, 0.5);
+    expect(swapAlpha(order, 0, 1, false)).toBe(0);
+    expect(swapAlpha(order, REVEAL_TARGET, 0, false)).toBe(1);
+    expect(swapAlpha(order, 0.5, 1, false)).toBe(revealAlpha(order, 0.5));
+  });
+});
 
 describe('cellRevealOrder', () => {
   it('rises with the center-out order channel (outer cells reveal later)', () => {

@@ -52,7 +52,24 @@ describe('hexClipUniforms', () => {
       uHexRot: [Math.cos(0.3), Math.sin(0.3)],
       uHexRect: [100, 200, 400, 900],
       uHexAA: 0.8,
+      uHexHoles: 0,
     });
+  });
+
+  // A region still loading: its missing tiles are cut along the same cells as its border.
+  it('cuts around missing tiles when given the lattice to cut them along', () => {
+    const uniforms = hexClipUniforms(rect, lattice, lattice);
+    expect(uniforms.uHexHoles).toBe(1);
+    expect(uniforms.uHexRect).toEqual([100, 200, 400, 900]);
+  });
+
+  // Zoomed far in the border is left square (`clipLatticeFor`), and the holes still are not:
+  // the rect is grown so that no cell is dropped for being near the border.
+  it('cuts the holes without cutting the border', () => {
+    const uniforms = hexClipUniforms(rect, null, lattice);
+    expect(uniforms.uHexHoles).toBe(1);
+    expect(uniforms.uHexRadius).toBe(20);
+    expect(uniforms.uHexRect).toEqual([20, 120, 560, 1060]);
   });
 
   // No lattice (exploration off): the reveal shader still runs, and must keep every pixel.

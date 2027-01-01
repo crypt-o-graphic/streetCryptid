@@ -4,8 +4,6 @@ import { Platform, Share } from 'react-native';
 import type { PairingSnapshot } from '../../net/location-sharing';
 import { PairLinkAction } from '../pair-link-action';
 
-jest.mock('@/global.css', () => ({}));
-
 const LINK = 'https://streetcrypt.id/pair#token=scpair2%3Aabcdef';
 
 const PAIRING: PairingSnapshot = {

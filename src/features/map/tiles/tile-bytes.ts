@@ -1,5 +1,5 @@
 import type { TileCoord } from './tile-math';
-import type { StreamStage, TileBundleEntry } from './tile-bundle';
+import type { StreamStage } from './tile-bundle';
 
 /**
  * One tile's bytes as the decoder receives them: a single buffer, or several
@@ -9,10 +9,24 @@ import type { StreamStage, TileBundleEntry } from './tile-bundle';
  */
 export type TilePayload = Uint8Array | readonly Uint8Array[];
 
-/** Receives each complete coarse stage of a detail stream, in stream order. */
+/**
+ * A tile that can be drawn before all of it has arrived: a z13 overview tile, or the parts
+ * of a z14 tile received so far, in stream order (`null` when they hold nothing).
+ */
+export interface PreviewTileBytes {
+  readonly tile: TileCoord;
+  readonly parts: TilePayload | null;
+}
+
+/**
+ * Receives tiles of a detail stream that can stand in for whole ones, as each arrives.
+ * `stage` names the newest part the entries include: an overview stage for z13 tiles, and
+ * for a z14 tile `ground`, then `buildings` (or SCB3's `structure`, which is both). A tile
+ * may come more than once, each time with more of it. Bundles interleave.
+ */
 export type PreviewStageListener = (
   stage: StreamStage,
-  entries: readonly TileBundleEntry[]
+  entries: readonly PreviewTileBytes[]
 ) => Promise<void>;
 
 /**
@@ -29,11 +43,13 @@ export interface TileByteSource {
    */
   getTileBytes(tile: TileCoord, signal?: AbortSignal): Promise<TilePayload | null>;
   /**
-   * Streams the coarse stages of the fixed-anchor detail streams that cover
-   * `tiles` — never child requests — to `onStage` as each one completes for
-   * every covering bundle. Resolves once no further stage will come.
+   * Streams what can stand in for `tiles` out of the fixed-anchor detail streams that
+   * cover them — never child requests — to `onStage`, tile by tile, as it arrives.
+   * Resolves once nothing further will come.
    */
   getPreviewTiles?(tiles: readonly TileCoord[], onStage: PreviewStageListener): Promise<void>;
+  /** The map wants these tiles now: see `GeometrySource.want`. */
+  wantTiles?(tiles: readonly TileCoord[]): void;
 }
 
 /** A {@link TileByteSource} whose tiles are always one buffer: coarse XYZ, stored as one row. */

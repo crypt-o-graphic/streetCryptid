@@ -90,11 +90,16 @@ const MAP_REANCHOR_DISTANCE_M = 1000;
  * There is no tab bar and no header. Everything else in the app is either an
  * island over this canvas, a sheet pulled over it, or Settings behind the one
  * piece of top chrome.
- *
- * This is the shared screen body. It touches Skia (via `MapView`), so on web it
- * must only mount AFTER CanvasKit has loaded — `map-screen.web.tsx` gates it
- * behind `WithSkiaWeb`. Native renders it directly through `map-screen.tsx`.
  */
+/** A flight for the map: to one place, or (`frame`) to hold several at once. */
+interface LocateTarget {
+  requestId: number;
+  location: MapFriendLocation['location'];
+  frame?: readonly MapFriendLocation['location'][];
+  /** A link from outside the app: land on the street, whatever zoom the map was at. */
+  street?: boolean;
+}
+
 export default function MapScreenBody() {
   const theme = useMapTheme();
   const insets = useSafeAreaInsets();
@@ -104,10 +109,14 @@ export default function MapScreenBody() {
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
     friend?: string | string[];
+    friends?: string | string[];
+    me?: string | string[];
     dev?: string | string[];
     devId?: string | string[];
   }>();
   const requestedFriendId = Array.isArray(params.friend) ? params.friend[0] : params.friend;
+  const requestedGroup = Array.isArray(params.friends) ? params.friends[0] : params.friends;
+  const requestedSelf = Array.isArray(params.me) ? params.me[0] : params.me;
   const devCommand = Array.isArray(params.dev) ? params.dev[0] : params.dev;
   const devCommandId = Array.isArray(params.devId) ? params.devId[0] : params.devId;
   const {
@@ -130,9 +139,12 @@ export default function MapScreenBody() {
     sessionFocusId: routeFriendId,
   }));
   if (routeFriendId !== selection.requestId) {
+    // A param that goes away selects nothing and closes nothing. It goes away because a pane was
+    // closed, which cleared the selection already, and the route catches up a moment later: a
+    // friend tapped in that moment was deselected again, a tap that pressed and opened nothing.
     setSelection({
       requestId: routeFriendId,
-      selectedId: routeFriendId,
+      selectedId: routeFriendId ?? selection.selectedId,
       sessionFocusId: routeFriendId ?? selection.sessionFocusId,
     });
   }
@@ -157,10 +169,7 @@ export default function MapScreenBody() {
   // folding back to a phone-width window returns the drawer to where it was.
   const island = islandLayout(screenWidth, insets.left, insets.right, Spacing.three);
   const minimized = detent === 'collapsed';
-  const [locateTarget, setLocateTarget] = useState<{
-    requestId: number;
-    location: MapFriendLocation['location'];
-  } | null>(null);
+  const [locateTarget, setLocateTarget] = useState<LocateTarget | null>(null);
   // Written by the map on the UI thread and followed there by the compass: neither re-renders this
   // screen while the map turns.
   const mapRotation = useSharedValue(0);
@@ -516,6 +525,63 @@ export default function MapScreenBody() {
   // What we hold about friends is from before this open. Already true while the map is released,
   // so coming back starts shimmering instead of flashing the old roster first.
   const updating = friends.length > 0 && (catchingUp || mapReleased);
+  // A link that names friends (a tap on a widget: `+native-intent.tsx`) opens the FRIENDS tab
+  // at once and flies when the map knows where any of them is, which on a cold start is after
+  // the link. One friend is `?friend=`, which also selects them above; several are a stop on
+  // the friends map, put on screen together over the roster. Not while the map is released:
+  // that clears the flight it is handed. (Derived during render, like the selection.)
+  const linkedFriends = requestedFriendId ?? requestedGroup ?? null;
+  const [link, setLink] = useState<{ opened: string | null; flown: string | null }>({
+    opened: null,
+    flown: null,
+  });
+  if (!linkedFriends) {
+    if (link.opened || link.flown) setLink({ opened: null, flown: null });
+  } else if (link.opened !== linkedFriends) {
+    setLink({ opened: linkedFriends, flown: null });
+    setLayersOpen(false);
+    setIslandTab('friends');
+    setDetent('peek');
+    if (requestedGroup) setSelection((current) => ({ ...current, selectedId: null }));
+  } else if (!mapReleased && link.flown !== linkedFriends) {
+    const ids = linkedFriends.split(',');
+    const places = mapFriends.filter((friend) => ids.includes(friend.id)).map((f) => f.location);
+    if (places.length > 0) {
+      setLink({ opened: linkedFriends, flown: linkedFriends });
+      setStoredAnchor((current) => (current.settled ? current : { ...current, settled: true }));
+      setLocateTarget((current) => ({
+        requestId: (current?.requestId ?? 0) + 1,
+        location: places[0],
+        frame: places,
+        street: true,
+      }));
+    }
+  }
+  // `?me=1`, a widget that shows our own ground: the ME tab, and the camera home.
+  const [selfLinkSeen, setSelfLinkSeen] = useState(false);
+  if (!requestedSelf) {
+    if (selfLinkSeen) setSelfLinkSeen(false);
+  } else if (!selfLinkSeen && !mapReleased) {
+    setSelfLinkSeen(true);
+    setLayersOpen(false);
+    setIslandTab('me');
+    setDetent('peek');
+    setSelection((current) => ({ ...current, selectedId: null }));
+    if (selfFix) {
+      setLocateTarget((current) => ({
+        requestId: (current?.requestId ?? 0) + 1,
+        location: { lat: selfFix.lat, lon: selfFix.lon },
+        street: true,
+      }));
+    }
+  }
+  // A group and a homecoming are answered and done; a friend's param stays while their pane is
+  // open, and closing the pane clears it.
+  const groupAnswered = requestedGroup !== undefined && link.flown === requestedGroup;
+  useEffect(() => {
+    if (groupAnswered) router.setParams({ friends: undefined });
+    if (selfLinkSeen) router.setParams({ me: undefined });
+  }, [groupAnswered, router, selfLinkSeen]);
   // Not settled during a catch-up: after a resume the first "live" fix is the one from before
   // the app left, and the read that says otherwise has not landed.
   if (mapReleased) {
@@ -835,7 +901,7 @@ function MapSession({
 }: {
   accessibilityLabel: string;
   initialCenter: MapFriendLocation['location'] | null;
-  locateTarget: { requestId: number; location: MapFriendLocation['location'] } | null;
+  locateTarget: LocateTarget | null;
   obscuredLeft: number;
   rotation: SharedValue<number>;
   northRequestId: number;

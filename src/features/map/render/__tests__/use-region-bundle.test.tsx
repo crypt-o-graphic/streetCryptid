@@ -9,7 +9,7 @@ import type { MapRegion } from '../../engine/map-engine';
 import { EMPTY_PACKED } from '../../tiles/packed-geometry';
 import { useRegionBundle, type RegionBundle } from '../use-region-bundle';
 
-let mockPlatform = 'web';
+let mockPlatform = 'ios';
 const mockUIJobs: (() => void)[] = [];
 
 function mockImage(): SkImage {
@@ -51,15 +51,21 @@ jest.mock('react-native', () => ({
 jest.mock('react-native-worklets', () => ({
   runOnUI: jest.fn((work: () => void) => () => mockUIJobs.push(work)),
 }));
-jest.mock('../region-shader', () => ({
-  makeRegionTextures: () => ({
-    mask: mockImage(),
-    ground: mockImage(),
-    terrain: mockImage(),
-    hasElevation: false,
-  }),
-  makeCellStateImage: () => mockImage(),
-  renderRegionImage: () => mockImage(),
+/** Regions handed to the renderer, in order, and (when held) how to finish each. */
+const mockDrawn: number[] = [];
+let mockHold = false;
+const mockFinish: (() => void)[] = [];
+jest.mock('../region-image', () => ({
+  drawRegion: (at: { publication: number }) => {
+    mockDrawn.push(at.publication);
+    const images = { image: mockImage(), cellImage: mockImage() };
+    return {
+      packMs: 0,
+      images: mockHold
+        ? new Promise((resolve) => mockFinish.push(() => resolve(images)))
+        : Promise.resolve(images),
+    };
+  },
 }));
 jest.mock('../../perf/map-perf', () => ({
   emitMapPerfEvent: jest.fn(),
@@ -102,15 +108,15 @@ function region(publication: number): MapRegion {
 
 const options = {
   palette: CryptidThemes.daybreak.canvas,
-  lutImage: mockImage(),
   explorationEnabled: true,
   highwaysEnabled: true,
   transitEnabled: true,
   structuresEnabled: true,
 };
 let latest: RegionBundle | null = null;
+let held: readonly (RegionBundle | null)[] = [];
 function Harness({ at }: { at: MapRegion | null }) {
-  const bundle = useRegionBundle(at, options);
+  const bundle = useRegionBundle(at, options, held);
   useEffect(() => {
     latest = bundle;
   }, [bundle]);
@@ -121,9 +127,13 @@ let root: ReactTestRenderer;
 beforeEach(async () => {
   jest.useFakeTimers();
   jest.clearAllMocks();
-  mockPlatform = 'web';
+  mockPlatform = 'ios';
   mockUIJobs.length = 0;
+  mockDrawn.length = 0;
+  mockFinish.length = 0;
+  mockHold = false;
   latest = null;
+  held = [];
   await act(async () => {
     root = create(<Harness at={null} />);
   });
@@ -142,31 +152,6 @@ async function draw(publication: number): Promise<RegionBundle> {
   return latest!;
 }
 
-it('keeps retired web images alive for queued draws, then releases them exactly once', async () => {
-  const first = await draw(1);
-  const drawn = jest.fn();
-  mockUIJobs.push(() => {
-    expect(first.image?.width()).toBe(1);
-    expect(first.cellImage?.width()).toBe(1);
-    drawn();
-  });
-  const second = await draw(2);
-  const outgoing = await draw(3);
-  const current = await draw(4);
-  expect(first.image?.dispose).not.toHaveBeenCalled();
-  expect(first.cellImage?.dispose).not.toHaveBeenCalled();
-  expect(runOnUI).toHaveBeenCalledTimes(1);
-
-  while (mockUIJobs.length) mockUIJobs.shift()!();
-  expect(drawn).toHaveBeenCalledTimes(1);
-  expect(first.image?.dispose).toHaveBeenCalledTimes(1);
-  expect(first.cellImage?.dispose).toHaveBeenCalledTimes(1);
-  for (const bundle of [second, outgoing, current]) {
-    expect(bundle.image?.dispose).not.toHaveBeenCalled();
-    expect(bundle.cellImage?.dispose).not.toHaveBeenCalled();
-  }
-});
-
 it.each(['ios', 'android'])('keeps immediate wrapper release on %s', async (platform) => {
   mockPlatform = platform;
   const first = await draw(1);
@@ -180,4 +165,43 @@ it.each(['ios', 'android'])('keeps immediate wrapper release on %s', async (plat
     expect(bundle.image?.dispose).not.toHaveBeenCalled();
     expect(bundle.cellImage?.dispose).not.toHaveBeenCalled();
   }
+});
+
+// The map keeps the last whole picture under a region that is still loading, for as many
+// publications as that takes. Released under it, the map would draw a freed image.
+it('does not release a bitmap the map still draws as a layer', async () => {
+  const whole = await draw(1);
+  held = [whole];
+  for (let publication = 2; publication <= 6; publication++) await draw(publication);
+  expect(whole.image?.dispose).not.toHaveBeenCalled();
+  expect(whole.cellImage?.dispose).not.toHaveBeenCalled();
+
+  // Let go of, it is released at the next swap like any other.
+  held = [];
+  await draw(7);
+  expect(whole.image?.dispose).toHaveBeenCalledTimes(1);
+});
+
+it('draws one region at a time and, of those that arrive meanwhile, only the newest', async () => {
+  mockHold = true;
+  const show = async (publication: number) => {
+    await act(async () => root.update(<Harness at={region(publication)} />));
+    await act(async () => {
+      jest.runAllTimers();
+    });
+  };
+  await show(1);
+  await show(2);
+  await show(3);
+  // The first is with the renderer; 2 was replaced by 3 before it started.
+  expect(mockDrawn).toEqual([1]);
+
+  await act(async () => mockFinish.shift()!());
+  // The one being drawn is shown even though a newer region is waiting, and 3 starts.
+  expect(latest?.region.publication).toBe(1);
+  expect(mockDrawn).toEqual([1, 3]);
+
+  await act(async () => mockFinish.shift()!());
+  expect(latest?.region.publication).toBe(3);
+  expect(mockDrawn).toEqual([1, 3]);
 });

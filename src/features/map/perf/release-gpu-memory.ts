@@ -1,6 +1,6 @@
-import { Skia } from '@shopify/react-native-skia';
 import { scheduleOnUI } from 'react-native-worklets';
 
+import { purgeGpuResources } from './gpu-purge';
 import { isMapReleased, subscribeMapRelease } from './map-release';
 
 /**
@@ -42,7 +42,7 @@ function collectGarbage(): void {
 const steps = {
   collectUi: () => scheduleOnUI(collectGarbage),
   collectJs: collectGarbage,
-  purgeGpu: () => (Skia as { purgeGpuResources?: () => void }).purgeGpuResources?.(),
+  purgeGpu: purgeGpuResources,
 };
 
 /** Start purging on every map release. Returns a stop function. */

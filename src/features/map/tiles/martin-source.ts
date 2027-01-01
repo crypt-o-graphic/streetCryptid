@@ -1,5 +1,6 @@
 import type { SingleTileByteSource } from './tile-bytes';
 import type { TileCoord } from './tile-math';
+import { statusError, withRetry } from './fetch-retry';
 import { withRequestDeadline } from './request-deadline';
 import { addMapPerfMetric, captureMapPerfMetricScope, perfNow } from '../perf/map-perf';
 
@@ -20,23 +21,25 @@ export class MartinByteSource implements SingleTileByteSource {
   async getTileBytes(tile: TileCoord, signal?: AbortSignal): Promise<Uint8Array | null> {
     const metrics = captureMapPerfMetricScope();
     const url = `${this.baseUrl}/${tile.z}/${tile.x}/${tile.y}`;
-    return withRequestDeadline(
-      async (requestSignal) => {
-        const started = metrics ? perfNow() : 0;
-        const response = await fetch(url, { signal: requestSignal });
-        // Servers signal "no data here" as 204 or 404 for sparse tiles.
-        if (response.status === 204 || response.status === 404) return null;
-        if (!response.ok) {
-          throw new Error(`Tile request failed: ${response.status} ${url}`);
-        }
-        const buffer = await response.arrayBuffer();
-        if (metrics) addMapPerfMetric('networkMs', perfNow() - started, metrics);
-        addMapPerfMetric('responseBytes', buffer.byteLength, metrics);
-        if (buffer.byteLength === 0) return null;
-        return new Uint8Array(buffer);
-      },
-      TILE_REQUEST_TIMEOUT_MS,
-      signal
+    return withRetry(
+      () =>
+        withRequestDeadline(
+          async (requestSignal) => {
+            const started = metrics ? perfNow() : 0;
+            const response = await fetch(url, { signal: requestSignal });
+            // Servers signal "no data here" as 204 or 404 for sparse tiles.
+            if (response.status === 204 || response.status === 404) return null;
+            if (!response.ok) throw statusError(`Tile request failed (${url})`, response);
+            const buffer = await response.arrayBuffer();
+            if (metrics) addMapPerfMetric('networkMs', perfNow() - started, metrics);
+            addMapPerfMetric('responseBytes', buffer.byteLength, metrics);
+            if (buffer.byteLength === 0) return null;
+            return new Uint8Array(buffer);
+          },
+          TILE_REQUEST_TIMEOUT_MS,
+          signal
+        ),
+      { signal }
     );
   }
 }

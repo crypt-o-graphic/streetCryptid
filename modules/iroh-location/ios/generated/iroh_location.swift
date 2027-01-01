@@ -505,6 +505,22 @@ fileprivate struct FfiConverterUInt64: FfiConverterPrimitive {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterFloat: FfiConverterPrimitive {
+    typealias FfiType = Float
+    typealias SwiftType = Float
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> Float {
+        return try lift(readFloat(&buf))
+    }
+
+    public static func write(_ value: Float, into buf: inout [UInt8]) {
+        writeFloat(&buf, lower(value))
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterDouble: FfiConverterPrimitive {
     typealias FfiType = Double
     typealias SwiftType = Double
@@ -1674,6 +1690,8 @@ public protocol LocationNodeProtocol: AnyObject, Sendable {
      * the new generation again. See [`ReplicaListener`].
      */
     func watchReplica(listener: ReplicaListener) 
+    
+    func widgetScene(dataPath: String, cacheDir: String, asks: [WidgetAsk]) async throws  -> WidgetScene
     
 }
 /**
@@ -3978,6 +3996,23 @@ open func watchReplica(listener: ReplicaListener)  {try! rustCall() {
 }
 }
     
+open func widgetScene(dataPath: String, cacheDir: String, asks: [WidgetAsk])async throws  -> WidgetScene  {
+    return
+        try  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_method_locationnode_widget_scene(
+                    self.uniffiCloneHandle(),
+                    FfiConverterString.lower(dataPath),FfiConverterString.lower(cacheDir),FfiConverterSequenceTypeWidgetAsk.lower(asks)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWidgetScene_lift,
+            errorHandler: FfiConverterTypeLocationError_lift
+        )
+}
+    
 
     
 }
@@ -4686,9 +4721,9 @@ public func FfiConverterTypeRepeaterSetupSession_lower(_ value: RepeaterSetupSes
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 public protocol ReplicaListener: AnyObject, Sendable {
     
@@ -4704,9 +4739,9 @@ public protocol ReplicaListener: AnyObject, Sendable {
  * The replica is the only inbound path. Every friend namespace this node replicates is in the
  * iroh-docs live engine, which takes entries from whichever peer has them — the author's own phone
  * broadcasting a write, the stash, or a friend relaying a copy — and this is how the app hears
- * that one landed. It carries no fix: opening an envelope advances the ratchet, which only the
- * app's read (`read_latest_ratcheted_events`) may do, so the callback says WHO changed and the app
- * reads. Called once per burst of deliveries, after their content is local.
+ * that one landed. It carries no fix: the callback says WHO changed and the app reads
+ * (`read_latest_ratcheted_events`), which opens what is new and hands over what a pull already
+ * opened. Called once per burst of deliveries, after their content is local.
  */
 open class ReplicaListenerImpl: ReplicaListener, @unchecked Sendable {
     fileprivate let handle: UInt64
@@ -5407,6 +5442,129 @@ public func FfiConverterTypeEnqueueOutcome_lift(_ buf: RustBuffer) throws -> Enq
 #endif
 public func FfiConverterTypeEnqueueOutcome_lower(_ value: EnqueueOutcome) -> RustBuffer {
     return FfiConverterTypeEnqueueOutcome.lower(value)
+}
+
+
+/**
+ * A friend's newest position, as this device last opened it.
+ */
+public struct FriendPosition: Equatable, Hashable {
+    /**
+     * The friend's endpoint id, lowercase hex.
+     */
+    public var endpoint: String
+    public var lat: Double
+    public var lon: Double
+    public var accuracyM: Double
+    /**
+     * When the position was measured (ms).
+     */
+    public var ts: UInt64
+    /**
+     * When the friend's phone sealed the envelope carrying it (ms): the last proof it was
+     * alive. Equal to `ts` from a sender that does not say.
+     */
+    public var sealedMs: UInt64
+    /**
+     * `FIX_STATE_*`, when the sender said.
+     */
+    public var state: UInt8?
+    /**
+     * `LIMIT_*` bits, when the sender said.
+     */
+    public var limits: UInt8?
+    /**
+     * When this device opened it (ms).
+     */
+    public var receivedMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * The friend's endpoint id, lowercase hex.
+         */endpoint: String, lat: Double, lon: Double, accuracyM: Double, 
+        /**
+         * When the position was measured (ms).
+         */ts: UInt64, 
+        /**
+         * When the friend's phone sealed the envelope carrying it (ms): the last proof it was
+         * alive. Equal to `ts` from a sender that does not say.
+         */sealedMs: UInt64, 
+        /**
+         * `FIX_STATE_*`, when the sender said.
+         */state: UInt8?, 
+        /**
+         * `LIMIT_*` bits, when the sender said.
+         */limits: UInt8?, 
+        /**
+         * When this device opened it (ms).
+         */receivedMs: UInt64) {
+        self.endpoint = endpoint
+        self.lat = lat
+        self.lon = lon
+        self.accuracyM = accuracyM
+        self.ts = ts
+        self.sealedMs = sealedMs
+        self.state = state
+        self.limits = limits
+        self.receivedMs = receivedMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension FriendPosition: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeFriendPosition: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> FriendPosition {
+        return
+            try FriendPosition(
+                endpoint: FfiConverterString.read(from: &buf), 
+                lat: FfiConverterDouble.read(from: &buf), 
+                lon: FfiConverterDouble.read(from: &buf), 
+                accuracyM: FfiConverterDouble.read(from: &buf), 
+                ts: FfiConverterUInt64.read(from: &buf), 
+                sealedMs: FfiConverterUInt64.read(from: &buf), 
+                state: FfiConverterOptionUInt8.read(from: &buf), 
+                limits: FfiConverterOptionUInt8.read(from: &buf), 
+                receivedMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: FriendPosition, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterDouble.write(value.lat, into: &buf)
+        FfiConverterDouble.write(value.lon, into: &buf)
+        FfiConverterDouble.write(value.accuracyM, into: &buf)
+        FfiConverterUInt64.write(value.ts, into: &buf)
+        FfiConverterUInt64.write(value.sealedMs, into: &buf)
+        FfiConverterOptionUInt8.write(value.state, into: &buf)
+        FfiConverterOptionUInt8.write(value.limits, into: &buf)
+        FfiConverterUInt64.write(value.receivedMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendPosition_lift(_ buf: RustBuffer) throws -> FriendPosition {
+    return try FfiConverterTypeFriendPosition.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeFriendPosition_lower(_ value: FriendPosition) -> RustBuffer {
+    return FfiConverterTypeFriendPosition.lower(value)
 }
 
 
@@ -10065,6 +10223,741 @@ public func FfiConverterTypeWakeReport_lower(_ value: WakeReport) -> RustBuffer 
     return FfiConverterTypeWakeReport.lower(value)
 }
 
+
+/**
+ * One picture a widget wants.
+ */
+public struct WidgetAsk: Equatable, Hashable {
+    /**
+     * `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
+     * friends map: one picture per stop).
+     */
+    public var kind: String
+    /**
+     * For `friend`: whose map. `None` is the friend heard from most recently.
+     */
+    public var friend: String?
+    /**
+     * The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+     * with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+     * street tiles are fetched for it.
+     */
+    public var width: UInt32
+    public var height: UInt32
+    /**
+     * Pixels per point.
+     */
+    public var scale: Float
+    public var dark: Bool
+    /**
+     * For `stops`: at most this many pictures.
+     */
+    public var maxStops: UInt32
+    /**
+     * For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+     * is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+     * pixels are left clear of markers; all zero for no list.
+     */
+    public var listBase: UInt32
+    public var listRow: UInt32
+    public var listRows: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `ground` (centred on us), `friend` (centred on one friend) or `stops` (the
+         * friends map: one picture per stop).
+         */kind: String, 
+        /**
+         * For `friend`: whose map. `None` is the friend heard from most recently.
+         */friend: String?, 
+        /**
+         * The picture's size in pixels. Zero by zero asks for no picture: the map comes back
+         * with its place and `explored_pct` and nothing to draw (a Lock Screen gauge), and no
+         * street tiles are fetched for it.
+         */width: UInt32, height: UInt32, 
+        /**
+         * Pixels per point.
+         */scale: Float, dark: Bool, 
+        /**
+         * For `stops`: at most this many pictures.
+         */maxStops: UInt32, 
+        /**
+         * For `stops`: the list of who is at a stop is laid over the bottom of its picture, and
+         * is as tall as the stop has friends. `list_base + list_row * min(friends, list_rows)`
+         * pixels are left clear of markers; all zero for no list.
+         */listBase: UInt32, listRow: UInt32, listRows: UInt32) {
+        self.kind = kind
+        self.friend = friend
+        self.width = width
+        self.height = height
+        self.scale = scale
+        self.dark = dark
+        self.maxStops = maxStops
+        self.listBase = listBase
+        self.listRow = listRow
+        self.listRows = listRows
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetAsk: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetAsk: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetAsk {
+        return
+            try WidgetAsk(
+                kind: FfiConverterString.read(from: &buf), 
+                friend: FfiConverterOptionString.read(from: &buf), 
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                scale: FfiConverterFloat.read(from: &buf), 
+                dark: FfiConverterBool.read(from: &buf), 
+                maxStops: FfiConverterUInt32.read(from: &buf), 
+                listBase: FfiConverterUInt32.read(from: &buf), 
+                listRow: FfiConverterUInt32.read(from: &buf), 
+                listRows: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetAsk, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.kind, into: &buf)
+        FfiConverterOptionString.write(value.friend, into: &buf)
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterFloat.write(value.scale, into: &buf)
+        FfiConverterBool.write(value.dark, into: &buf)
+        FfiConverterUInt32.write(value.maxStops, into: &buf)
+        FfiConverterUInt32.write(value.listBase, into: &buf)
+        FfiConverterUInt32.write(value.listRow, into: &buf)
+        FfiConverterUInt32.write(value.listRows, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetAsk_lift(_ buf: RustBuffer) throws -> WidgetAsk {
+    return try FfiConverterTypeWidgetAsk.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetAsk_lower(_ value: WidgetAsk) -> RustBuffer {
+    return FfiConverterTypeWidgetAsk.lower(value)
+}
+
+
+/**
+ * The app's own colours around a map (its chrome, `derive-chrome.ts`), by token name
+ * (`panel`, `ink`, `steel`, `amber`, …), as the app wrote them for the scheme it is set
+ * to. Empty when the app has not written them yet.
+ */
+public struct WidgetChrome: Equatable, Hashable {
+    public var light: [String: String]
+    public var dark: [String: String]
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(light: [String: String], dark: [String: String]) {
+        self.light = light
+        self.dark = dark
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetChrome: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetChrome: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetChrome {
+        return
+            try WidgetChrome(
+                light: FfiConverterDictionaryStringString.read(from: &buf), 
+                dark: FfiConverterDictionaryStringString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetChrome, into buf: inout [UInt8]) {
+        FfiConverterDictionaryStringString.write(value.light, into: &buf)
+        FfiConverterDictionaryStringString.write(value.dark, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetChrome_lift(_ buf: RustBuffer) throws -> WidgetChrome {
+    return try FfiConverterTypeWidgetChrome.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetChrome_lower(_ value: WidgetChrome) -> RustBuffer {
+    return FfiConverterTypeWidgetChrome.lower(value)
+}
+
+
+/**
+ * A friend as a widget shows them.
+ */
+public struct WidgetFriend: Equatable, Hashable {
+    public var endpoint: String
+    public var name: String
+    /**
+     * The friend's cryptid, as lines of text.
+     */
+    public var sigil: String
+    public var color: String
+    /**
+     * The name of the place they are in, when the tiles could say.
+     */
+    public var place: String?
+    public var position: FriendPosition
+    /**
+     * How far from us, when we know where we are.
+     */
+    public var distanceM: Double?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(endpoint: String, name: String, 
+        /**
+         * The friend's cryptid, as lines of text.
+         */sigil: String, color: String, 
+        /**
+         * The name of the place they are in, when the tiles could say.
+         */place: String?, position: FriendPosition, 
+        /**
+         * How far from us, when we know where we are.
+         */distanceM: Double?) {
+        self.endpoint = endpoint
+        self.name = name
+        self.sigil = sigil
+        self.color = color
+        self.place = place
+        self.position = position
+        self.distanceM = distanceM
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetFriend: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetFriend: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetFriend {
+        return
+            try WidgetFriend(
+                endpoint: FfiConverterString.read(from: &buf), 
+                name: FfiConverterString.read(from: &buf), 
+                sigil: FfiConverterString.read(from: &buf), 
+                color: FfiConverterString.read(from: &buf), 
+                place: FfiConverterOptionString.read(from: &buf), 
+                position: FfiConverterTypeFriendPosition.read(from: &buf), 
+                distanceM: FfiConverterOptionDouble.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetFriend, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterString.write(value.name, into: &buf)
+        FfiConverterString.write(value.sigil, into: &buf)
+        FfiConverterString.write(value.color, into: &buf)
+        FfiConverterOptionString.write(value.place, into: &buf)
+        FfiConverterTypeFriendPosition.write(value.position, into: &buf)
+        FfiConverterOptionDouble.write(value.distanceM, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetFriend_lift(_ buf: RustBuffer) throws -> WidgetFriend {
+    return try FfiConverterTypeWidgetFriend.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetFriend_lower(_ value: WidgetFriend) -> RustBuffer {
+    return FfiConverterTypeWidgetFriend.lower(value)
+}
+
+
+/**
+ * One map, as what the map renderer draws it from (`widget_picture::draw_widget_map`).
+ */
+public struct WidgetMap: Equatable, Hashable {
+    /**
+     * Which ask this answers (its index).
+     */
+    public var ask: UInt32
+    /**
+     * The name of the place the map shows.
+     */
+    public var place: String?
+    /**
+     * The picture's size in pixels, which `pins` and `you` are in.
+     */
+    public var width: UInt32
+    public var height: UInt32
+    /**
+     * What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
+     * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+     * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+     * and `layers` when the app has written them. No map is fogged.
+     */
+    public var request: String
+    /**
+     * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+     * draws. Empty when no tile could be had: the picture is then the bare ground.
+     */
+    public var tiles: [Data]
+    public var pins: [WidgetPin]
+    /**
+     * Where we are, if we are in the picture: `[x, y]`.
+     */
+    public var you: [Float]?
+    /**
+     * Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
+     */
+    public var exploredPct: UInt32
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * Which ask this answers (its index).
+         */ask: UInt32, 
+        /**
+         * The name of the place the map shows.
+         */place: String?, 
+        /**
+         * The picture's size in pixels, which `pins` and `you` are in.
+         */width: UInt32, height: UInt32, 
+        /**
+         * What to draw, as JSON for the renderer (`sc_map_render::widget::WidgetRequest`): the
+         * camera (`center` in world coordinates, `zoom`), the size in points and `scale`,
+         * `dark`, each tile's `[z, x, y]` in the order of `tiles`, and the app's `palette`
+         * and `layers` when the app has written them. No map is fogged.
+         */request: String, 
+        /**
+         * The geometry, one SCG1 buffer per tile (`mvt.rs`), cut down to what the picture
+         * draws. Empty when no tile could be had: the picture is then the bare ground.
+         */tiles: [Data], pins: [WidgetPin], 
+        /**
+         * Where we are, if we are in the picture: `[x, y]`.
+         */you: [Float]?, 
+        /**
+         * Of the hexes in the picture, the share we have walked, 0 to 100. For the ground.
+         */exploredPct: UInt32) {
+        self.ask = ask
+        self.place = place
+        self.width = width
+        self.height = height
+        self.request = request
+        self.tiles = tiles
+        self.pins = pins
+        self.you = you
+        self.exploredPct = exploredPct
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetMap: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetMap: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetMap {
+        return
+            try WidgetMap(
+                ask: FfiConverterUInt32.read(from: &buf), 
+                place: FfiConverterOptionString.read(from: &buf), 
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                request: FfiConverterString.read(from: &buf), 
+                tiles: FfiConverterSequenceData.read(from: &buf), 
+                pins: FfiConverterSequenceTypeWidgetPin.read(from: &buf), 
+                you: FfiConverterOptionSequenceFloat.read(from: &buf), 
+                exploredPct: FfiConverterUInt32.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetMap, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.ask, into: &buf)
+        FfiConverterOptionString.write(value.place, into: &buf)
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterString.write(value.request, into: &buf)
+        FfiConverterSequenceData.write(value.tiles, into: &buf)
+        FfiConverterSequenceTypeWidgetPin.write(value.pins, into: &buf)
+        FfiConverterOptionSequenceFloat.write(value.you, into: &buf)
+        FfiConverterUInt32.write(value.exploredPct, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetMap_lift(_ buf: RustBuffer) throws -> WidgetMap {
+    return try FfiConverterTypeWidgetMap.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetMap_lower(_ value: WidgetMap) -> RustBuffer {
+    return FfiConverterTypeWidgetMap.lower(value)
+}
+
+
+/**
+ * The view in RGBA, eight bits a channel, every pixel opaque, rows top to bottom.
+ */
+public struct WidgetPicture: Equatable, Hashable {
+    public var width: UInt32
+    public var height: UInt32
+    public var rgba: Data
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(width: UInt32, height: UInt32, rgba: Data) {
+        self.width = width
+        self.height = height
+        self.rgba = rgba
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetPicture: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetPicture: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetPicture {
+        return
+            try WidgetPicture(
+                width: FfiConverterUInt32.read(from: &buf), 
+                height: FfiConverterUInt32.read(from: &buf), 
+                rgba: FfiConverterData.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetPicture, into buf: inout [UInt8]) {
+        FfiConverterUInt32.write(value.width, into: &buf)
+        FfiConverterUInt32.write(value.height, into: &buf)
+        FfiConverterData.write(value.rgba, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPicture_lift(_ buf: RustBuffer) throws -> WidgetPicture {
+    return try FfiConverterTypeWidgetPicture.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPicture_lower(_ value: WidgetPicture) -> RustBuffer {
+    return FfiConverterTypeWidgetPicture.lower(value)
+}
+
+
+/**
+ * A marker to draw over a map, in the picture's pixels.
+ */
+public struct WidgetPin: Equatable, Hashable {
+    public var endpoint: String
+    public var x: Float
+    public var y: Float
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(endpoint: String, x: Float, y: Float) {
+        self.endpoint = endpoint
+        self.x = x
+        self.y = y
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetPin: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetPin: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetPin {
+        return
+            try WidgetPin(
+                endpoint: FfiConverterString.read(from: &buf), 
+                x: FfiConverterFloat.read(from: &buf), 
+                y: FfiConverterFloat.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetPin, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.endpoint, into: &buf)
+        FfiConverterFloat.write(value.x, into: &buf)
+        FfiConverterFloat.write(value.y, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPin_lift(_ buf: RustBuffer) throws -> WidgetPin {
+    return try FfiConverterTypeWidgetPin.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetPin_lower(_ value: WidgetPin) -> RustBuffer {
+    return FfiConverterTypeWidgetPin.lower(value)
+}
+
+
+/**
+ * What one widget refresh did.
+ */
+public struct WidgetRead: Equatable, Hashable {
+    /**
+     * `read` (positions returned, nothing dialled) | `pulled` (a pull ran; see `opened`) |
+     * `not_ready` (the state cannot be used from here: `error` says what is missing).
+     */
+    public var outcome: String
+    public var friends: [FriendPosition]
+    /**
+     * Friend namespaces asked for, and how many answered with content.
+     */
+    public var namespaces: UInt32
+    public var answered: UInt32
+    /**
+     * Envelopes this refresh opened.
+     */
+    public var opened: UInt32
+    public var totalMs: UInt64
+    public var error: String?
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(
+        /**
+         * `read` (positions returned, nothing dialled) | `pulled` (a pull ran; see `opened`) |
+         * `not_ready` (the state cannot be used from here: `error` says what is missing).
+         */outcome: String, friends: [FriendPosition], 
+        /**
+         * Friend namespaces asked for, and how many answered with content.
+         */namespaces: UInt32, answered: UInt32, 
+        /**
+         * Envelopes this refresh opened.
+         */opened: UInt32, totalMs: UInt64, error: String?) {
+        self.outcome = outcome
+        self.friends = friends
+        self.namespaces = namespaces
+        self.answered = answered
+        self.opened = opened
+        self.totalMs = totalMs
+        self.error = error
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetRead: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetRead: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetRead {
+        return
+            try WidgetRead(
+                outcome: FfiConverterString.read(from: &buf), 
+                friends: FfiConverterSequenceTypeFriendPosition.read(from: &buf), 
+                namespaces: FfiConverterUInt32.read(from: &buf), 
+                answered: FfiConverterUInt32.read(from: &buf), 
+                opened: FfiConverterUInt32.read(from: &buf), 
+                totalMs: FfiConverterUInt64.read(from: &buf), 
+                error: FfiConverterOptionString.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetRead, into buf: inout [UInt8]) {
+        FfiConverterString.write(value.outcome, into: &buf)
+        FfiConverterSequenceTypeFriendPosition.write(value.friends, into: &buf)
+        FfiConverterUInt32.write(value.namespaces, into: &buf)
+        FfiConverterUInt32.write(value.answered, into: &buf)
+        FfiConverterUInt32.write(value.opened, into: &buf)
+        FfiConverterUInt64.write(value.totalMs, into: &buf)
+        FfiConverterOptionString.write(value.error, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetRead_lift(_ buf: RustBuffer) throws -> WidgetRead {
+    return try FfiConverterTypeWidgetRead.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetRead_lower(_ value: WidgetRead) -> RustBuffer {
+    return FfiConverterTypeWidgetRead.lower(value)
+}
+
+
+public struct WidgetScene: Equatable, Hashable {
+    public var read: WidgetRead
+    /**
+     * Newest first.
+     */
+    public var friends: [WidgetFriend]
+    /**
+     * The name of the place we are in.
+     */
+    public var ownPlace: String?
+    public var maps: [WidgetMap]
+    /**
+     * New hexes per day this week, Monday first, as the app last counted them.
+     */
+    public var week: [UInt32]
+    public var chrome: WidgetChrome
+    public var totalMs: UInt64
+
+    // Default memberwise initializers are never public by default, so we
+    // declare one manually.
+    public init(read: WidgetRead, 
+        /**
+         * Newest first.
+         */friends: [WidgetFriend], 
+        /**
+         * The name of the place we are in.
+         */ownPlace: String?, maps: [WidgetMap], 
+        /**
+         * New hexes per day this week, Monday first, as the app last counted them.
+         */week: [UInt32], chrome: WidgetChrome, totalMs: UInt64) {
+        self.read = read
+        self.friends = friends
+        self.ownPlace = ownPlace
+        self.maps = maps
+        self.week = week
+        self.chrome = chrome
+        self.totalMs = totalMs
+    }
+
+    
+
+    
+}
+
+#if compiler(>=6)
+extension WidgetScene: Sendable {}
+#endif
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public struct FfiConverterTypeWidgetScene: FfiConverterRustBuffer {
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> WidgetScene {
+        return
+            try WidgetScene(
+                read: FfiConverterTypeWidgetRead.read(from: &buf), 
+                friends: FfiConverterSequenceTypeWidgetFriend.read(from: &buf), 
+                ownPlace: FfiConverterOptionString.read(from: &buf), 
+                maps: FfiConverterSequenceTypeWidgetMap.read(from: &buf), 
+                week: FfiConverterSequenceUInt32.read(from: &buf), 
+                chrome: FfiConverterTypeWidgetChrome.read(from: &buf), 
+                totalMs: FfiConverterUInt64.read(from: &buf)
+        )
+    }
+
+    public static func write(_ value: WidgetScene, into buf: inout [UInt8]) {
+        FfiConverterTypeWidgetRead.write(value.read, into: &buf)
+        FfiConverterSequenceTypeWidgetFriend.write(value.friends, into: &buf)
+        FfiConverterOptionString.write(value.ownPlace, into: &buf)
+        FfiConverterSequenceTypeWidgetMap.write(value.maps, into: &buf)
+        FfiConverterSequenceUInt32.write(value.week, into: &buf)
+        FfiConverterTypeWidgetChrome.write(value.chrome, into: &buf)
+        FfiConverterUInt64.write(value.totalMs, into: &buf)
+    }
+}
+
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetScene_lift(_ buf: RustBuffer) throws -> WidgetScene {
+    return try FfiConverterTypeWidgetScene.lift(buf)
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+public func FfiConverterTypeWidgetScene_lower(_ value: WidgetScene) -> RustBuffer {
+    return FfiConverterTypeWidgetScene.lower(value)
+}
+
 // Note that we don't yet support `indirect` for enums.
 // See https://github.com/mozilla/uniffi-rs/issues/396 for further discussion.
 /**
@@ -11844,6 +12737,30 @@ fileprivate struct FfiConverterOptionTypeSealReport: FfiConverterRustBuffer {
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionTypeWidgetPicture: FfiConverterRustBuffer {
+    typealias SwiftType = WidgetPicture?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterTypeWidgetPicture.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterTypeWidgetPicture.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterOptionTypeFixRejection: FfiConverterRustBuffer {
     typealias SwiftType = FixRejection?
 
@@ -11892,6 +12809,30 @@ fileprivate struct FfiConverterOptionTypeRepeaterSetupReply: FfiConverterRustBuf
 #if swift(>=5.8)
 @_documentation(visibility: private)
 #endif
+fileprivate struct FfiConverterOptionSequenceFloat: FfiConverterRustBuffer {
+    typealias SwiftType = [Float]?
+
+    public static func write(_ value: SwiftType, into buf: inout [UInt8]) {
+        guard let value = value else {
+            writeInt(&buf, Int8(0))
+            return
+        }
+        writeInt(&buf, Int8(1))
+        FfiConverterSequenceFloat.write(value, into: &buf)
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> SwiftType {
+        switch try readInt(&buf) as Int8 {
+        case 0: return nil
+        case 1: return try FfiConverterSequenceFloat.read(from: &buf)
+        default: throw UniffiInternalError.unexpectedOptionalTag
+        }
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
 fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
     typealias SwiftType = [UInt32]
 
@@ -11909,6 +12850,56 @@ fileprivate struct FfiConverterSequenceUInt32: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterUInt32.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceUInt64: FfiConverterRustBuffer {
+    typealias SwiftType = [UInt64]
+
+    public static func write(_ value: [UInt64], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterUInt64.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [UInt64] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [UInt64]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterUInt64.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceFloat: FfiConverterRustBuffer {
+    typealias SwiftType = [Float]
+
+    public static func write(_ value: [Float], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterFloat.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [Float] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [Float]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterFloat.read(from: &buf))
         }
         return seq
     }
@@ -12009,6 +13000,31 @@ fileprivate struct FfiConverterSequenceTypeBlePeer: FfiConverterRustBuffer {
         seq.reserveCapacity(Int(len))
         for _ in 0 ..< len {
             seq.append(try FfiConverterTypeBlePeer.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeFriendPosition: FfiConverterRustBuffer {
+    typealias SwiftType = [FriendPosition]
+
+    public static func write(_ value: [FriendPosition], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeFriendPosition.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [FriendPosition] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [FriendPosition]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeFriendPosition.read(from: &buf))
         }
         return seq
     }
@@ -12413,6 +13429,132 @@ fileprivate struct FfiConverterSequenceTypeTransportAddressDiagnostic: FfiConver
         return seq
     }
 }
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWidgetAsk: FfiConverterRustBuffer {
+    typealias SwiftType = [WidgetAsk]
+
+    public static func write(_ value: [WidgetAsk], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWidgetAsk.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WidgetAsk] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WidgetAsk]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWidgetAsk.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWidgetFriend: FfiConverterRustBuffer {
+    typealias SwiftType = [WidgetFriend]
+
+    public static func write(_ value: [WidgetFriend], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWidgetFriend.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WidgetFriend] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WidgetFriend]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWidgetFriend.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWidgetMap: FfiConverterRustBuffer {
+    typealias SwiftType = [WidgetMap]
+
+    public static func write(_ value: [WidgetMap], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWidgetMap.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WidgetMap] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WidgetMap]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWidgetMap.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterSequenceTypeWidgetPin: FfiConverterRustBuffer {
+    typealias SwiftType = [WidgetPin]
+
+    public static func write(_ value: [WidgetPin], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for item in value {
+            FfiConverterTypeWidgetPin.write(item, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [WidgetPin] {
+        let len: Int32 = try readInt(&buf)
+        var seq = [WidgetPin]()
+        seq.reserveCapacity(Int(len))
+        for _ in 0 ..< len {
+            seq.append(try FfiConverterTypeWidgetPin.read(from: &buf))
+        }
+        return seq
+    }
+}
+
+#if swift(>=5.8)
+@_documentation(visibility: private)
+#endif
+fileprivate struct FfiConverterDictionaryStringString: FfiConverterRustBuffer {
+    public static func write(_ value: [String: String], into buf: inout [UInt8]) {
+        let len = Int32(value.count)
+        writeInt(&buf, len)
+        for (key, value) in value {
+            FfiConverterString.write(key, into: &buf)
+            FfiConverterString.write(value, into: &buf)
+        }
+    }
+
+    public static func read(from buf: inout (data: Data, offset: Data.Index)) throws -> [String: String] {
+        let len: Int32 = try readInt(&buf)
+        var dict = [String: String]()
+        dict.reserveCapacity(Int(len))
+        for _ in 0..<len {
+            let key = try FfiConverterString.read(from: &buf)
+            let value = try FfiConverterString.read(from: &buf)
+            dict[key] = value
+        }
+        return dict
+    }
+}
 private let UNIFFI_RUST_FUTURE_POLL_READY: Int8 = 0
 private let UNIFFI_RUST_FUTURE_POLL_WAKE: Int8 = 1
 
@@ -12695,6 +13837,94 @@ public func recordLocationRuntime(event: LocationRuntimeEvent)  {try! rustCall()
 }
 }
 /**
+ * Draw the region `job` describes: its tiles by key from the store (or, for a tile with
+ * key 0, from `data`), with the elevation and the cells in `data` after any such tiles.
+ *
+ * Answers with JSON. Drawn: `{"picture", "width", "height", "cellWidth", "cellHeight"}`
+ * (and the store's `storeTiles`, `storeBytes`, `storeEvicted`, for the app's memory
+ * telemetry), and the pixels wait for [`map_region_take`]. A tile gone from the store:
+ * `{"missing": [keys]}`, and nothing was drawn. Otherwise `{"error": "..."}`.
+ */
+public func mapRegionRender(job: String, data: Data) -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_map_region_render(
+        FfiConverterString.lower(job),
+        FfiConverterData.lower(data),$0
+    )
+})
+}
+/**
+ * One of a drawn region's two buffers, premultiplied RGBA8 and exactly its own size:
+ * `part` 0 is the bitmap, 1 the cell-state texture. A buffer can be taken once; the
+ * picture is forgotten when both have been. Empty for a picture that is gone.
+ */
+public func mapRegionTake(picture: UInt64, part: UInt8) -> Data  {
+    return try!  FfiConverterData.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_map_region_take(
+        FfiConverterUInt64.lower(picture),
+        FfiConverterUInt8.lower(part),$0
+    )
+})
+}
+/**
+ * Decode one tile (raw MVT or gzip members, as [`crate::mvt::decode_tile`] takes them),
+ * keep what the renderer draws under `key`, and answer with what the app's labels read
+ * (SCG1 with the named streets, the named parks and the named points).
+ *
+ * `key` is the app's: any number it has not handed to a tile still in use. Decoding the
+ * same tile again under its old key replaces it, which is how a tile dropped from the
+ * store comes back.
+ *
+ * Bytes that cannot be read (damaged gzip) answer with nothing at all, and nothing is
+ * kept: the app treats that as a tile that failed, and fetches it again. A real answer is
+ * never empty, since SCG1 has a header.
+ */
+public func mapTileDecode(bytes: Data, z: UInt32, x: UInt32, y: UInt32, key: UInt64) -> Data  {
+    return try!  FfiConverterData.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_map_tile_decode(
+        FfiConverterData.lower(bytes),
+        FfiConverterUInt32.lower(z),
+        FfiConverterUInt32.lower(x),
+        FfiConverterUInt32.lower(y),
+        FfiConverterUInt64.lower(key),$0
+    )
+})
+}
+/**
+ * What the tile store holds, as JSON: `{"tiles", "bytes", "budget", "evicted",
+ * "pictures"}`. For the app's memory telemetry.
+ */
+public func mapTileStoreReport() -> String  {
+    return try!  FfiConverterString.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_map_tile_store_report($0
+    )
+})
+}
+/**
+ * Drop tiles the app no longer holds. Unknown keys are ignored.
+ */
+public func mapTilesForget(keys: [UInt64])  {try! rustCall() {
+    uniffi_iroh_location_fn_func_map_tiles_forget(
+        FfiConverterSequenceUInt64.lower(keys),$0
+    )
+}
+}
+/**
+ * Draw the region `job` describes from `data` (its tiles, elevation and cells, end to
+ * end). Empty when the region could not be drawn.
+ *
+ * The form older app bundles call: every tile crosses with every render. Kept so a bundle
+ * that predates [`map_region_render`] still draws.
+ */
+public func renderMapRegion(job: String, data: Data) -> Data  {
+    return try!  FfiConverterData.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_render_map_region(
+        FfiConverterString.lower(job),
+        FfiConverterData.lower(data),$0
+    )
+})
+}
+/**
  * Record one `net.health` span: the tallies since the last call (which this resets) and the live
  * endpoint's state. Sync and bounded: it reads the node with `try_lock`, and a node lock someone
  * is holding is reported as `net.node = busy` rather than waited for — the pulse must never be
@@ -12814,6 +14044,28 @@ public func setTelemetrySpoolDir(dir: String) -> Bool  {
 })
 }
 /**
+ * [`drain_wake`] for the platform: the state ROOT (the directory the app's node keeps
+ * per-identity state under), the clock read here.
+ *
+ * `fix` is a position measured on this wake, or `None` when there was none: the drain then
+ * repeats the last one under whatever the app last declared, as a heartbeat does.
+ */
+public func wakeDrain(stateRoot: String, identitySeed: Data, fix: LocationFix?, battery: BatteryState, budgetMs: UInt64)async  -> WakeReport  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_wake_drain(FfiConverterString.lower(stateRoot),FfiConverterData.lower(identitySeed),FfiConverterOptionTypeLocationFix.lower(fix),FfiConverterTypeBatteryState_lower(battery),FfiConverterUInt64.lower(budgetMs)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWakeReport_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
  * Record one wake as the extension saw it. See [`WakeExtensionEvent`].
  */
 public func recordWakeExtension(event: WakeExtensionEvent)  {try! rustCall() {
@@ -12836,6 +14088,57 @@ public func wakePublish(kitDir: String, identitySeed: Data, fix: LocationFix?, l
             completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
             freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
             liftFunc: FfiConverterTypeWakeReport_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
+ * Draw the map `request` describes from `tiles` (`WidgetMap.request` and `.tiles`).
+ * `None` when the request does not parse or names a picture with no pixels: the widget
+ * then shows its panel, markers and words without one.
+ */
+public func drawWidgetMap(request: String, tiles: [Data]) -> WidgetPicture?  {
+    return try!  FfiConverterOptionTypeWidgetPicture.lift(try! rustCall() {
+    uniffi_iroh_location_fn_func_draw_widget_map(
+        FfiConverterString.lower(request),
+        FfiConverterSequenceData.lower(tiles),$0
+    )
+})
+}
+/**
+ * [`receive_in`] for the platform: the state ROOT (the directory the app's node keeps
+ * per-identity state under).
+ */
+public func widgetReceive(stateRoot: String, identitySeed: Data, pull: Bool, budgetMs: UInt64)async  -> WidgetRead  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_widget_receive(FfiConverterString.lower(stateRoot),FfiConverterData.lower(identitySeed),FfiConverterBool.lower(pull),FfiConverterUInt64.lower(budgetMs)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWidgetRead_lift,
+            errorHandler: nil
+            
+        )
+}
+/**
+ * Receive, name and draw, for a process with no node. See the module docs; where a node is
+ * running in this process, ask it instead ([`crate::LocationNode::widget_scene`]).
+ */
+public func widgetScene(stateRoot: String, identitySeed: Data, dataPath: String, cacheDir: String, pull: Bool, budgetMs: UInt64, asks: [WidgetAsk])async  -> WidgetScene  {
+    return
+        try!  await uniffiRustCallAsync(
+            rustFutureFunc: {
+                uniffi_iroh_location_fn_func_widget_scene(FfiConverterString.lower(stateRoot),FfiConverterData.lower(identitySeed),FfiConverterString.lower(dataPath),FfiConverterString.lower(cacheDir),FfiConverterBool.lower(pull),FfiConverterUInt64.lower(budgetMs),FfiConverterSequenceTypeWidgetAsk.lower(asks)
+                )
+            },
+            pollFunc: ffi_iroh_location_rust_future_poll_rust_buffer,
+            completeFunc: ffi_iroh_location_rust_future_complete_rust_buffer,
+            freeFunc: ffi_iroh_location_rust_future_free_rust_buffer,
+            liftFunc: FfiConverterTypeWidgetScene_lift,
             errorHandler: nil
             
         )
@@ -12916,6 +14219,24 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_func_record_location_runtime() != 22013) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_func_map_region_render() != 10028) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_map_region_take() != 56889) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_map_tile_decode() != 2773) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_map_tile_store_report() != 54072) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_map_tiles_forget() != 24361) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_render_map_region() != 45785) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_func_record_network_health() != 40417) {
         return InitializationResult.apiChecksumMismatch
     }
@@ -12940,10 +14261,22 @@ private let initializationResult: InitializationResult = {
     if (uniffi_iroh_location_checksum_func_set_telemetry_spool_dir() != 28941) {
         return InitializationResult.apiChecksumMismatch
     }
+    if (uniffi_iroh_location_checksum_func_wake_drain() != 24443) {
+        return InitializationResult.apiChecksumMismatch
+    }
     if (uniffi_iroh_location_checksum_func_record_wake_extension() != 47605) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_func_wake_publish() != 49358) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_draw_widget_map() != 25226) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_widget_receive() != 30699) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_func_widget_scene() != 1692) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_devicesecrets_identity_secret() != 9294) {
@@ -13247,6 +14580,9 @@ private let initializationResult: InitializationResult = {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_locationnode_watch_replica() != 20728) {
+        return InitializationResult.apiChecksumMismatch
+    }
+    if (uniffi_iroh_location_checksum_method_locationnode_widget_scene() != 42442) {
         return InitializationResult.apiChecksumMismatch
     }
     if (uniffi_iroh_location_checksum_method_meshcapsulestore_deliver() != 47836) {

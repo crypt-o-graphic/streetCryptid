@@ -64,7 +64,7 @@ use crate::ratchet::{
     SESSION_ID_LEN,
 };
 use crate::session_store::{
-    Prekey, RestartRequest, SessionEntry, SessionRecord, SessionStore, StoreError,
+    LatestPosition, Prekey, RestartRequest, SessionEntry, SessionRecord, SessionStore, StoreError,
 };
 
 pub use crate::session_store::MAX_PREVIOUS_SESSIONS;
@@ -311,6 +311,13 @@ impl std::fmt::Debug for WrapSet {
     }
 }
 
+/// What [`SessionManager::lock`] holds. Fields drop in declaration order: the in-process guard
+/// goes first, then the cross-process one.
+struct Critical<'a> {
+    _critical: std::sync::MutexGuard<'a, ()>,
+    _state: crate::durable::StateGuard<'a>,
+}
+
 /// Every friend's ratchet sessions, and the critical section around them.
 pub struct SessionManager {
     store: SessionStore,
@@ -458,8 +465,16 @@ impl SessionManager {
         Role::for_pair(&self.self_id, peer)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ()>, SessionError> {
-        self.critical.lock().map_err(|_| SessionError::Poisoned)
+    /// The whole load → derive → persist sequence, against other threads (`critical`) and
+    /// other processes (the state directory's lock, `durable::StateLock`). The state lock is
+    /// taken first, always, so the two cannot be acquired in opposite orders.
+    fn lock(&self) -> Result<Critical<'_>, SessionError> {
+        let state = self.store.state_lock().hold();
+        let critical = self.critical.lock().map_err(|_| SessionError::Poisoned)?;
+        Ok(Critical {
+            _critical: critical,
+            _state: state,
+        })
     }
 
     pub fn has_session(&self, peer: &[u8]) -> bool {
@@ -796,6 +811,67 @@ impl SessionManager {
         now_ms: u64,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
         let _guard = self.lock()?;
+        self.open_locked(author, verified, now_ms)
+    }
+
+    /// [`Self::open`], and if what opened is a position, keep it as the one held for `author`
+    /// before the lock is let go.
+    ///
+    /// Opening spends the key, so the result has to outlive the caller: with the state directory
+    /// shared, the process that opens an envelope is often not the one that draws it. A null
+    /// envelope (the watch-only lane) carries no position and replaces nothing. An older `seq`
+    /// than the one held replaces nothing either: the two lanes are opened in `seq` order, and a
+    /// late arrival on an archived session must not put a friend back where they were.
+    ///
+    /// A position that cannot be written is still returned. The caller has it; the next one
+    /// opened replaces it.
+    pub fn open_keeping(
+        &self,
+        author: &[u8],
+        verified: &VerifiedEnvelope,
+        now_ms: u64,
+        via_peer: Option<[u8; 32]>,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
+        let _guard = self.lock()?;
+        let payload = self.open_locked(author, verified, now_ms)?;
+        let is_position = crate::pad::unpad(&payload).is_ok_and(|inner| !inner.is_empty());
+        let newer = self
+            .store
+            .load_latest(author)
+            .is_none_or(|held| verified.seq > held.seq);
+        if is_position && newer {
+            let latest = LatestPosition {
+                seq: verified.seq,
+                ts: verified.ts,
+                received_ms: now_ms,
+                via_peer,
+                payload: payload.to_vec(),
+            };
+            if let Err(error) = self.store.save_latest(author, &latest) {
+                tracing::warn!(
+                    sc.peer = %crate::telemetry::short_hex(author),
+                    %error,
+                    "could not keep a friend's newest position"
+                );
+            }
+        }
+        Ok(payload)
+    }
+
+    /// The position held for every friend: at most one each, the newest opened.
+    pub fn latest_positions(&self) -> Vec<([u8; 32], LatestPosition)> {
+        let Ok(_guard) = self.lock() else {
+            return Vec::new();
+        };
+        self.store.all_latest()
+    }
+
+    fn open_locked(
+        &self,
+        author: &[u8],
+        verified: &VerifiedEnvelope,
+        now_ms: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
         let (mut record, load_error) = match self.store.load_record(author) {
             Ok(Some(record)) => (record, None),
             Ok(None) => return Err(SessionError::NoSession),

@@ -8,7 +8,6 @@ import { MapLayersControl } from '../map-layers-control';
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 
 const layers = {
   exploration: true,

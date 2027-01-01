@@ -99,10 +99,6 @@
         "com.google.android.gms.permission.ACTIVITY_RECOGNITION"
       ]
     },
-    "web": {
-      "output": "single",
-      "favicon": "./assets/images/favicon.png"
-    },
     "plugins": [
       "expo-router",
       [
@@ -148,7 +144,8 @@
       "./plugins/withBackupExclusion",
       "./plugins/withDeferredReactNativeStart",
       "./plugins/withProfileable",
-      "./plugins/withLocationPushExtension"
+      "./plugins/withLocationPushExtension",
+      "./plugins/withFriendsWidgetExtension"
     ],
     "experiments": {
       "typedRoutes": true,

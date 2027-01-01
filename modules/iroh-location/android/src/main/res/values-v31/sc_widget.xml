@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="sc_widget_radius">@android:dimen/system_app_widget_background_radius</dimen>
+    <color name="sc_widget_surface">@android:color/system_neutral1_50</color>
+    <color name="sc_widget_on_surface">@android:color/system_neutral1_900</color>
+</resources>

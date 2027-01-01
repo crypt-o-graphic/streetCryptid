@@ -3,8 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { RosterView } from '../../core/repeaters';
 import { RosterPeople } from '../roster-people';
 
-jest.mock('@/global.css', () => ({}));
-
 const ROSTER: RosterView = {
   rosterId: 'r1',
   owner: '11'.repeat(32),

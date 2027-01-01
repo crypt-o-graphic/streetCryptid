@@ -54,6 +54,36 @@ export function punchRect(outer: Box, hole: Box | null): readonly Box[] {
 }
 
 /**
+ * How far past `rect` the lattice is still drawn, as a multiple of its longer side, and the
+ * most that may be in anchor-space px (float32 keeps whole pixels up to 2^24).
+ */
+const REACH_FACTOR = 512;
+const REACH_MAX = 2 ** 23;
+
+/**
+ * The ground around `rect`, out to `REACH_FACTOR` of its size, as four rectangles relative to
+ * `rect`'s origin.
+ *
+ * `rect` follows the COMMITTED camera, and the camera on screen can leave it without a commit:
+ * "locate me" from Tokyo to the mountains flies eighty views in a third of a second, a tap on
+ * a friend further still, and a long fling is a few. Past the rect there was nothing, so the
+ * flight crossed bare background (black, in the dark theme) and the grid only appeared once
+ * the camera settled. These are separate rectangles from the ones cut around the built map
+ * so that, as with those, Skia rejects each by its bounds whenever the view is inside `rect`.
+ */
+export function reachBoxes(rect: Box): readonly Box[] {
+  const reach = Math.min(REACH_FACTOR * Math.max(rect.width, rect.height), REACH_MAX);
+  if (!(reach > 0)) return [];
+  const outer = {
+    x: rect.x - reach,
+    y: rect.y - reach,
+    width: rect.width + 2 * reach,
+    height: rect.height + 2 * reach,
+  };
+  return punchRect(outer, rect).map((box) => ({ ...box, x: box.x - reach, y: box.y - reach }));
+}
+
+/**
  * The unloaded world: the exploration grid, drawn analytically, under everything the map has
  * actually built.
  *
@@ -79,11 +109,15 @@ export function LoadingHexGrid({
   covered,
   lattice,
   loading,
+  stalled = false,
   reducedMotion,
   ink,
   pattern = DEFAULT_LOADING_PATTERN,
 }: {
-  /** Where to draw, anchor-space px. Generously larger than the view: see `loadingRect`. */
+  /**
+   * Where the committed view is, anchor-space px, generously larger than it: see `loadingRect`.
+   * `covered` is cut out of this; the lattice itself goes on far past it (`reachBoxes`).
+   */
   rect: Box;
   /**
    * Anchor-space rect the built layer is currently covering OPAQUELY, cut out of the draw. Null
@@ -94,6 +128,8 @@ export function LoadingHexGrid({
   lattice: ScreenHexLattice;
   /** A build is in flight — run the sweep. */
   loading: boolean;
+  /** It has been in flight too long with nothing landing: hold the sweep still. */
+  stalled?: boolean;
   reducedMotion: boolean;
   ink: Rgb;
   pattern?: LoadingPattern;
@@ -101,7 +137,7 @@ export function LoadingHexGrid({
   const phase = useSharedValue(0.5);
   // Off screen is the same answer as reduced motion: stop moving. See `useIsAppActive`.
   const appActive = useIsAppActive();
-  const animate = loading && !reducedMotion && appActive;
+  const animate = loading && !stalled && !reducedMotion && appActive;
   // Plain render-time state, not a shared value: how bright the sweep is follows props, and only
   // its POSITION is animated. Reduced motion still says "loading" — with a crest that sits still,
   // which is the same bargain the old grid struck.
@@ -147,7 +183,7 @@ export function LoadingHexGrid({
     uMode: mode,
     uInk,
   }));
-  const pieces = useMemo(() => punchRect(rect, covered), [rect, covered]);
+  const pieces = useMemo(() => [...punchRect(rect, covered), ...reachBoxes(rect)], [rect, covered]);
 
   if (!effect) return null;
 

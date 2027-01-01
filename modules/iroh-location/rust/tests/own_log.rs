@@ -211,3 +211,33 @@ fn visited_cells_survive_a_restart_and_are_bounded() {
         "the newest are kept"
     );
 }
+
+#[test]
+fn what_another_process_published_is_taken_by_this_one() {
+    let ours = Scratch::new("shared-ours");
+    let theirs = Scratch::new("shared-theirs");
+    let log = OwnLog::open(ours.path()).unwrap();
+    assert_eq!(log.pending(), 0);
+
+    // Another process sharing the state directory (an extension that published while the app
+    // was suspended) leaves its file where ours is.
+    let other = OwnLog::open(theirs.path()).unwrap();
+    other.record(11, &fix(1_000));
+    other.record(12, &fix(2_000));
+    for file in std::fs::read_dir(theirs.path().join("own-log")).unwrap() {
+        let file = file.unwrap();
+        std::fs::copy(
+            file.path(),
+            ours.path().join("own-log").join(file.file_name()),
+        )
+        .unwrap();
+    }
+
+    assert_eq!(log.pending(), 2);
+    let taken = log.take().unwrap();
+    assert_eq!(
+        taken.iter().map(|p| p.seq).collect::<Vec<_>>(),
+        vec![11, 12]
+    );
+    assert_eq!(log.pending(), 0);
+}

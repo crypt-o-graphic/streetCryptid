@@ -30,17 +30,14 @@ pub(crate) fn custom_relay_mode(
     ))
 }
 
-/// The relays this process's node is configured with, set at `start`. `None` until then (and in
-/// the wasm build), which makes [`scrub_addr`] a no-op.
+/// The relays this process's node is configured with, set at `start`. `None` until then,
+/// which makes [`scrub_addr`] a no-op.
 static KNOWN_RELAYS: std::sync::RwLock<Option<Vec<RelayUrl>>> = std::sync::RwLock::new(None);
 /// Relay URLs [`scrub_addr`] has already reported dropping, so each is logged once per process.
 static REPORTED: std::sync::Mutex<Vec<RelayUrl>> = std::sync::Mutex::new(Vec::new());
 
 /// Record the relays this node uses. Called by `start` with the same URLs it builds the relay map
 /// from; `None` when relaying is disabled, which leaves peer addresses untouched.
-// Unused by the wasm build, which shares this file and leaves addresses alone: a browser can only
-// reach a peer through a relay, so it keeps every one a ticket names.
-#[allow(dead_code)]
 pub(crate) fn set_known_relays(relay_urls: Option<&[String]>) {
     let known = relay_urls.map(|urls| {
         urls.iter()

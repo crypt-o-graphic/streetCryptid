@@ -7,7 +7,6 @@ import { SettingsControl } from '../settings-control';
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 
 describe('SettingsControl', () => {
   let renderer: ReactTestRenderer;

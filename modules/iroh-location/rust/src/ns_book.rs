@@ -31,9 +31,6 @@
 //! are sealed to recipients), and the replica in `data_dir` already holds the same secret, so
 //! keeping it in `state_dir` too adds no exposure: both are app-private, and `state_dir` is the one
 //! excluded from backup.
-//!
-//! Self-contained (std, serde, postcard, iroh-docs) because the wasm crate includes `docs.rs` by
-//! path and therefore this file with it. The web build passes no book and keeps its in-memory store.
 
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;

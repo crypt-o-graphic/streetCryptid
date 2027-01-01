@@ -63,6 +63,11 @@ import { isPairingFigureIndex } from '../core/pairing-figures';
 import { BUMP_SEARCH_DURATION_MS } from '../core/pairing-countdown';
 import { hasVerifiedProfile } from '../core/persona-reveal';
 import * as pool from '../core/pool';
+import { buildWidgetData } from './widget-data';
+import {
+  selectedMapColorScheme,
+  subscribeToMapColorScheme,
+} from '@/features/map/theme/map-color-scheme-store';
 import { mergeProfileIntoFriend } from '../core/profile';
 import type {
   ContactCard,
@@ -651,6 +656,11 @@ async function readBatteryForNative(): Promise<BatteryState> {
  * - The background service (started via {@link startBackground}) samples GPS foreground and
  *   background and feeds fixes through a {@link LocationEngine} into the same native drain.
  */
+const NO_EXPLORATION = {
+  exportCells: async () => [],
+  firstSeenSince: async () => [],
+};
+
 export class LocationSharingService {
   private mod: IrohLocationNativeModule | null = null;
   private keys: NodeKeys | null = null;
@@ -673,6 +683,7 @@ export class LocationSharingService {
    * rather than remembered.
    */
   private poolRestored = false;
+  private widgetThemeUnsub: (() => void) | null = null;
   private status = 'idle';
   /**
    * Friends the last native seal could not reach, and the human-actionable reason (§4.5).
@@ -722,6 +733,12 @@ export class LocationSharingService {
    * their cached points are dropped, or a re-added friend would never be re-read.
    */
   private readonly replicaWatermarks = new Map<string, { ts: number; seq: number }>();
+  /**
+   * Whether {@link replicaWatermarks} has been filled from the trail store this run. The node
+   * hands a new process every position it holds, once (it cannot know what an earlier run of the
+   * app stored), and without this each launch would store and report every friend again.
+   */
+  private replicaWatermarksSeeded = false;
   private readonly errorListeners = new Set<ErrorListener>();
   /** The node's friend-replica announcements; see {@link scheduleReplicaRefresh}. */
   private replicaSub: Removable | null = null;
@@ -2830,7 +2847,7 @@ export class LocationSharingService {
    * expo-task-manager). Lets the UI disable the toggle instead of failing on tap.
    */
   async isBackgroundAvailable(): Promise<boolean> {
-    if (Platform.OS === 'web' || !this.mod) return false;
+    if (!this.mod) return false;
     try {
       return typeof this.mod.startNativeBackground === 'function';
     } catch {
@@ -3166,6 +3183,15 @@ export class LocationSharingService {
     // no per-author range to walk and nothing to collapse. The watermark is kept only to skip
     // re-storing a fix we have already seen — it is no longer a read bound.
     const events = await this.mod.readLatest().catch(() => [] as NativeRatchetEvent[]);
+    if (!this.replicaWatermarksSeeded && events.length > 0) {
+      this.replicaWatermarksSeeded = true;
+      const stored = await this.trail.friendLatest().catch(() => []);
+      for (const point of stored) {
+        if (!this.replicaWatermarks.has(point.author)) {
+          this.replicaWatermarks.set(point.author, { ts: point.fix.ts, seq: point.seq });
+        }
+      }
+    }
 
     let recoveredFriendFixes = 0;
     const opened = new Set<string>();
@@ -3348,9 +3374,6 @@ export class LocationSharingService {
    * Native-only. See docs/social/ARCHITECTURE.md §9.
    */
   async startBackground(config?: Partial<CadenceTarget>): Promise<BackgroundAccess> {
-    if (Platform.OS === 'web') {
-      throw new Error('Background location sharing is not supported on web.');
-    }
     if (!this.mod) {
       throw new Error('Background sharing needs the native module (custom dev client).');
     }
@@ -3787,6 +3810,8 @@ export class LocationSharingService {
   private async performShutdown(): Promise<void> {
     this.telemetryConsentUnsub?.();
     this.telemetryConsentUnsub = null;
+    this.widgetThemeUnsub?.();
+    this.widgetThemeUnsub = null;
     // FIRST and synchronously: from here no poll starts, no post-ready step reports or applies,
     // and nobody is left waiting on either — including an init that lands after this.
     this.pairingPoll.stop();
@@ -3900,6 +3925,8 @@ export class LocationSharingService {
     // is the pool we have not looked at yet — which is indistinguishable from it by value alone,
     // and is why the ordering bug above was invisible to every check that only saw the list.
     this.poolRestored = true;
+    // A widget is drawn in the colours the app is set to, so it hears of a change of scheme.
+    this.widgetThemeUnsub ??= subscribeToMapColorScheme(() => void this.pushWidgetData());
     if (!persisted) return;
     this.state = persisted;
     if (interactive) {
@@ -4088,6 +4115,7 @@ export class LocationSharingService {
         });
       }),
     ];
+    writes.push(this.pushWidgetData());
     // Every friend's receiving key, for native session recovery (§4.6). The resync record is
     // sealed to it, the ratchet session does not carry it, and a headless wake has no pool to ask —
     // so without this the only driver of recovery left would have nothing to seal for.
@@ -4801,7 +4829,7 @@ export class LocationSharingService {
 
   private pairingSnapshot(): PairingSnapshot {
     return {
-      available: Platform.OS !== 'web' && this.mod !== null,
+      available: this.mod !== null,
       ready: this.pairingReadyFlag,
       capabilities: this.bleCaps,
       radio: this.bluetoothRadio,
@@ -4998,7 +5026,31 @@ export class LocationSharingService {
   /**
    * The app left the screen. Stop the work that cannot accomplish anything out here.
    */
+  /**
+   * Hand the home screen widgets what they cannot work out without JavaScript: friends' names
+   * and sigils, the tile server, and our own explored hexes (`widget-data.ts`). Never a
+   * position. Sent when the friend list changes and when the app leaves the screen, which is
+   * when a widget is next looked at.
+   */
+  private async pushWidgetData(): Promise<void> {
+    const mod = this.mod;
+    if (typeof mod?.setWidgetRoster !== 'function' || !this.poolRestored) return;
+    try {
+      const json = await buildWidgetData(
+        pool.friendList(this.state),
+        // An injected sink (tests) records visits and holds nothing to read.
+        this.explorationSink ? NO_EXPLORATION : sharedExplorationStore(),
+        process.env.EXPO_PUBLIC_TILE_URL,
+        await selectedMapColorScheme()
+      );
+      await mod.setWidgetRoster(json);
+    } catch {
+      // A widget showing last hour's names is not worth a failed sync.
+    }
+  }
+
   private onEnterBackground(): void {
+    void this.pushWidgetData();
     // Stop the pairing loop. It is the single largest consumer of a backgrounded phone's
     // CPU and it cannot accomplish anything out here — a pair needs two present humans,
     // and every sampled poll returned zero sessions and zero BLE peers.

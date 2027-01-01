@@ -12,7 +12,6 @@ import type { PermissionContext, PermissionStepId } from '../../core/permission-
 import { PermissionJourneyScreen } from '../../screens/permissions-journey-screen';
 import { PermissionSteps, PermissionsGate } from '../permissions-gate';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('../../screens/permissions-journey-screen', () => ({
   PermissionJourneyScreen: () => null,
 }));

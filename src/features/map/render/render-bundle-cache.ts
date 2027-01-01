@@ -22,6 +22,15 @@ export function sameRegionRenderInput(a: MapRegion, b: MapRegion): boolean {
   ) {
     return false;
   }
+  // A tile still missing is drawn clear: the same parts with another hole is another picture.
+  const aHoles = a.holes ?? [];
+  const bHoles = b.holes ?? [];
+  if (
+    aHoles.length !== bHoles.length ||
+    !aHoles.every((hole, i) => hole.every((value, j) => value === bHoles[i][j]))
+  ) {
+    return false;
+  }
   // The pixels come from the drawn geometry, not from labels that arrive later.
   const aParts = (a.rasterGeometry ?? a.geometry).parts;
   const bParts = (b.rasterGeometry ?? b.geometry).parts;

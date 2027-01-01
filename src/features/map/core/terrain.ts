@@ -53,6 +53,8 @@ export interface ElevationRaster {
   readonly metres: Float32Array;
   /** World rect the grid's outer pixel edges span. */
   readonly rect: WorldRect;
+  /** The DEM zoom its pixels are from. */
+  readonly zoom?: number;
 }
 
 /** Where `raster` lands on `spec`'s mask, in mask pixels (may overhang the mask). */

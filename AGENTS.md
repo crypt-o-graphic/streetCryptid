@@ -4,7 +4,8 @@ One repository, four products, their website and a wake service, one Cargo works
 `docs/MONOREPO.md`):
 
 - **The app** — the Expo app at the root (`src/`, `modules/`, `app.json`, …) and its Rust core
-  (`modules/iroh-location/rust`, plus the browser bridge in `rust-wasm`). Releases as `v*` to the
+  (`modules/iroh-location/rust`). There is no web build: it was removed on 2026-12-29, unused,
+  with its wasm bridge, its CI and the Chrome-driven tools; do not add one back. Releases as `v*` to the
   stores (`release.yml`).
 - **The repeater server** — `repeater/server` (crate `trail-stash`): the hosted stash and the
   Linux/Docker repeater, with its Helm chart. Releases as `server-v*` plus the image and chart on
@@ -276,13 +277,59 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   89 h. The service sends whole groups one identical empty push every two hours. Never send one
   because an entry arrived or a friend asked: that tells Apple who talks to whom. Never give the
   stash a push token or the wake service an endpoint id (ARCHITECTURE §10). Rules on the phone:
-  - **The extension opens none of the app's stores and builds no node on the app's identity.**
-    The suspended app still holds them. The app sets keys aside instead: a wake kit of 12 tickets
-    (reserved `seq` + one ratchet wrap per friend, already stepped past), valid 24 h. Only the app
-    writes `kit.bin`, only the extension writes `spent.bin`. Every publish DELETES the kit before
-    deriving its own wraps, and `WakeKitMinter` mints again 1.5 s after the last publish of a
-    burst. Do not mint per publish without the debounce: each mint steps every friend's chain 12
-    positions.
+  - **The extension runs the app's own drain over the shared state, and builds no node on the
+    app's identity** (`wake_drain.rs`, `docs/social/ONE-PATH.md`). It opens the stores in the
+    App Group per wake (counter, gate, outbox, recipients, sessions, trail log), runs
+    `DrainEngine`, and seals with `seal_ratcheted`, the function the app's node seals with. It
+    cannot open the app's replica, so the iroh-docs author key is kept beside the namespace
+    book (`trail-author.key`); a state directory without it answers `not_ready`. Open the
+    stores per wake and never keep one across wakes: iOS reuses the process, and only the app
+    writes the recipients, the carriers and the relay settings.
+  - **A widget receives the same way, and the one map renderer draws it**
+    (`widget_receive.rs`, `widget_scene.rs`, `widget_map.rs`, `widget_tiles.rs`,
+    `widget_picture.rs`; `modules/iroh-location/map-render`; `ios/widget/FriendsWidget.swift`,
+    Android's `widget/`): the sessions in the group, a pull into memory, `receive_into`, then
+    place names and, for each map, a request and the tiles it shows. There is ONE map
+    renderer, the Rust crate `sc-map-render`, which the core links: the platform calls
+    `drawWidgetMap(request, tiles)` once per map and gets RGBA back. The core drew maps
+    itself until 2026-12-28 (a second look that followed neither the app's rendering nor
+    its colour scheme), and for a day the widget ran the app's TypeScript renderer in a bare
+    Hermes runtime on CPU Skia; do not add either back. The raster draws no text. Memory is
+    the constraint, about 30 MB on a phone: maps are drawn at 2 px a point, frame only, one
+    at a time, on one thread. Every pass logs `[sc-widget] … core_mb= end_mb= peak_mb=`
+    (simulator, 2026-12-29: peak 22.3 MB, resting 15.8 MB; the Hermes renderer peaked at
+    27.2 to 27.7 MB). A pass iOS kills logs nothing, so `WidgetLedger` counts each pass's
+    beginning and ending in the App Group and the app reports them as `wake.widget_*`
+    (`widget_died`, `widget_footprint_peak_max`). The iOS target is in every build (iOS 17
+    and later) and has not run on a physical phone yet. It must
+    never write a friend's position anywhere, monitor a region for anyone, or send a
+    coordinate to a geocoder: one position per friend, in the session store, is all there is.
+    A tap opens the app on whoever the widget showed (`streetcryptid://widget?friends=<ids>`,
+    `+native-intent.tsx`: one friend's view, a group framed together, or home); the link
+    names friends and never a place, since WidgetKit saves a widget's views and Android logs
+    an activity's link.
+    Place names come out of map tiles, tiles are fetched as whole z10 bundle streams like the
+    app's (to disk, stopped before the labels stage, read out a tile at a time), and the
+    tile cache drops every bundle the current positions do not need (`keep_only`), or it
+    would say where friends have been. The friends map's stops are worked out from the
+    positions in hand on each refresh and never stored. What the app hands over
+    (`setWidgetRoster`, `widget-data.ts`) is names, sigils, the tile address, our own
+    explored hexes and the colour scheme in use, light and dark, with the chrome derived
+    from it; it is written again when the scheme changes. `just widget-shot` draws the maps to PNG on a Mac
+    without a phone: the core writes each map's request and tiles, and `map-render-shot
+--widget` draws them with the same renderer (`scripts/widget-shot.sh`). On Android the
+    widget shares the app's process: with a node alive it must ask the node
+    (`LocationNode::widget_scene`), because the node holds the session store and a second
+    open is refused, and the node receives from its replica before it answers (off screen
+    nothing else opens a live arrival until the next pull, and widgets ran up to half an hour
+    behind); only with none does it call the free `widgetScene`, which pulls before
+    it opens the sessions so a starting node is not locked out for a dial.
+  - **The wake kit is the fallback until the drain has run on a physical iPhone**, and is
+    then deleted. A kit is 12 tickets (reserved `seq` + one ratchet wrap per friend, already
+    stepped past), valid 24 h. Only the app writes `kit.bin`, only the extension writes
+    `spent.bin`. Every publish DELETES the kit before deriving its own wraps, and
+    `WakeKitMinter` mints again 1.5 s after the last publish of a burst. Do not mint per
+    publish without the debounce: each mint steps every friend's chain 12 positions.
   - **One wake is one fix, one seal and one iroh push**, to the stash and the repeaters carrying
     the trail: a throwaway endpoint identity, an in-memory replica of our own namespace, and the
     app's own `TrailDocs::push`. There is no HTTP road (the stash's batch endpoint is being shut
@@ -460,12 +507,18 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   reconciles the newest slot from any peer holding it: the author, the stash or another friend.
   The native drain pushes after it writes (`trail.push`: the stash and every friend ticket under one
   `docs::PUSH_TIMEOUT_SECS` deadline); JS never pushes. The one inbound signal is
-  `ReplicaListener::on_friend_entries` — WHO changed, never a fix, because only the app's read may
-  advance the ratchet — after which the app reads the replica. Gossip still runs, but only inside
+  `ReplicaListener::on_friend_entries` — WHO changed, never a fix — after which the app reads the
+  replica. **One function opens a friend's envelope, `receive_from_replica`, and it keeps what it
+  opens.** Opening spends the key, so the position goes into the session store (sealed, one per
+  friend, replaced by the next, removed with the friend) before the lock is let go, and the app's
+  read is handed whatever it has not seen: what it opened, what a pull opened before it, and any
+  held position newer than the last it was given. Every pull receives (`sync.opened`), so a phone
+  nobody opens no longer pulls for days without opening anything, and a position opened by a
+  process that then died still reaches the map. Do not open an envelope anywhere else, and do not
+  keep more than the newest position (`docs/social/ONE-PATH.md`). Gossip still runs, but only inside
   iroh-docs. Until 2026-11 a parallel app gossip topic carried each fix sealed a second time, with a
   JS subscribe/topic/reachability model of its own; it was deleted, not kept as a fallback, so do
-  not add a second lane to speed delivery up — fix the docs path. Web (wasm) reads the replica and
-  does not publish (`web-no-publish`).
+  not add a second lane to speed delivery up — fix the docs path.
 - **A record is not its bytes, and a reader must fetch the bytes itself** (`TrailDocs::settle_stranded`).
   iroh-docs reconciles entry records; the content behind each is a separate iroh-blobs download
   that the engine attempts ONCE, from whichever peer handed the record over, and then waits for a
@@ -491,8 +544,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   two profile entries ran 213 of 214 pulls to the 20 s deadline: 6 s of CPU and 20 s of radio
   every 5-15 minutes, for nothing. Do not shorten the backoff back to "every pull". Do not move
   either into the replica read (a read never dials), and do not drop the `rsy` lane: a control
-  record without bytes is a restart request the leader cannot see. The web build does not run it
-  yet.
+  record without bytes is a restart request the leader cannot see.
 - **There is ONE node per process, and only `NodeHost` builds it** (`rust/src/host.rs`). The
   mounted app (every JS context, through the module's `createNode`/`shutdown`) and the native
   background runtime (`acquireBackground`) take LEASES on it; the last one out shuts it down,
@@ -529,6 +581,19 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   its read ticket. Rules: an unreadable book fails the start rather than starting over; a
   namespace that is listed but fails to open fails the start rather than being replaced; removing a
   friend must call `forgetDocTicket` / `forgetProfileTicket`, or every later start reopens them.
+- **The state directory is shared between processes, under one lock, and a store never answers
+  from memory** (`durable::StateLock`, `docs/social/ONE-PATH.md`). The publish counter, the gate,
+  the outbox and the own-trail log read their file under the lock before every use, and the
+  ratchet's load → derive → persist runs inside the same lock, so an extension can run the app's
+  own send and receive against the app's state instead of a copy of it. The lock is a file lock
+  (`.state-lock`) plus a re-entrant in-process half. Never hold it across an `await`: iOS ends a
+  process suspended holding a lock in a shared container, and the guard is not `Send` so most
+  attempts do not compile. A store that caches again brings back the wake kit's reason to exist:
+  the second process hands out a counter value or a ratchet key the first already used. On iOS
+  the state root is the App Group since this change (`WakeShared.resolveStateRoot`: one rename
+  from Application Support, marked after; any failure leaves the app where it was, and nothing
+  on that path may delete or create state). `wake.state_root` on `device.health` says where a
+  phone's state is. `claim_dir` is still what makes a store the only writer INSIDE a process.
 - **The stash grant belongs to the node** (`rust/src/stash.rs`, span `stash.grant`). The stash keeps
   its namespace list in memory and forgets it on every restart (2026-10-03 18:39, 2026-10-06 03:56);
   JS re-registered only on a foreground launch, so a phone the native runtime drove stayed
@@ -618,6 +683,10 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   cannot build the XCFramework, so a checkout can carry today's bindings against a weeks-old
   binary. The symptom is not obvious: two `iroh_locationFFI.h` headers disagree and the Swift fails
   with "missing argument for parameter 'onSync'" inside generated code you did not touch.
+  The other way round is quieter still: a doc comment on an exported function is part of its
+  UniFFI checksum, so rebuilding the library after editing only a comment, without
+  `scripts/generate-uniffi-bindings.sh`, builds cleanly and then aborts two seconds into launch
+  with "UniFFI API checksum mismatch" (2026-12-30, `map_tile_decode`).
 
 - **Do not add a battery-optimisation prompt to "fix" Android background reliability without
   re-checking this first.** Android already restores sharing on its own: expo-task-manager's
@@ -1003,7 +1072,7 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   wildcard record that fails TLS; every phone held a doomed connection to it. Every ticket-derived
   dial (live-sync bootstrap, push, pull, docs/profile ticket import) keeps only relays in this node's
   own relay map and leaves the rest to the N0 address lookup. Retiring a relay is a config change
-  and nothing more. The wasm build leaves addresses alone (a browser can only use relays).
+  and nothing more.
 - **`process.memory` and `net.health` ride the five-minute runtime pulse, and are counters.**
   `memory.rust_live_bytes` comes from a counting `#[global_allocator]` (`alloc_stats.rs`, `otel`
   only) and is what splits Bionic's native heap into Rust's share and everyone else's;
@@ -1070,31 +1139,38 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
 
 ## Map render pipeline
 
-**Measure with `just map-bench` before and after any change to how a region is built or drawn.**
-It drives the real app (production web bundle, CanvasKit on WebGL, the wasm core) in Chrome at
-phone metrics with a 4× throttled CPU, lets the map's own scripted camera run
-(`perf/use-map-perf-runner.ts`), and prints per view: time to ready and to settled, regions
-rasterized, JS long tasks, dropped frames. `--compare old.json` diffs two runs, `--profile` writes a
-V8 CPU profile, `--shots` photographs each view. It is NOT a phone: V8 is not Hermes, CanvasKit is
-not native Skia, and web decodes tiles in JS where a phone uses the Rust decoder, so tile decode time
-on web is noise. Use it for ratios and for finding work that should not happen at all.
-`EXPO_PUBLIC_MAP_PERF_RUN` arms the camera script in any bundle and is in `FORBIDDEN_KEYS`.
+**There is one map renderer, in Rust. Measure loading with `bun scripts/map-load-bench.ts` before
+and after any change to how tiles are fetched, stored or handed to a region.** It runs the real
+source chain and `MapEngine` (no drawing) through a throttled proxy in front of the tile server
+(`--links lte,poor,wifi,flaky`), and prints per place when the first picture came, when the view
+had no hole, when it was all at the wanted zoom, when its buildings were in, and when the build
+resolved; `--compare old.json` diffs two runs, `--planet <url>` puts the map server's replay
+server (`cmd/fixture-server -replay`) in front for a wire format production does not serve yet,
+and `--v3` makes the proxy answer 404 to `/bundle/v4`. It needs `EXPO_PUBLIC_TILE_URL` and never
+prints it. Time the renderer itself with `map-render-shot <dump>.json --repeat 5 --threads 4`
+(below). `EXPO_PUBLIC_MAP_PERF_RUN` still arms the map's scripted camera
+(`perf/use-map-perf-runner.ts`) in any bundle and is in `FORBIDDEN_KEYS`.
 
-- **A tile's Skia paths are built once per tile, never per region** (`render/tile-paths.ts`,
-  text in `render/tile-path-svg.ts`). Regions draw them under a transform. Projecting a whole region
-  into SVG text and having Skia parse it back, for every layer of every publication, was 43% of
-  region render time on the 2026-10-18 profile. A stroke width or dash interval drawn under
-  `drawTileLayers` must be divided by `k`. A blur must see one path for the whole region
-  (`assembleRegionPath`), or it draws a false park edge on every tile seam. An OUTLINED area is
-  the opposite: it must draw tile by tile under `clipToTile`, or the flat cut where a neighbour's
-  clip buffer ends is stroked as a wall through every house it crosses
+- **Map regions are drawn in Rust, off the JS thread** (`modules/iroh-location/map-render`,
+  `render/region-image.ts`, `render/region-job.ts`). `sc-map-render` draws the dot field
+  (`field.rs`), the feature textures and the overlays on tiny-skia, CPU only. It is the one
+  renderer the widgets and the app use: `useRegionBundle` packs a region as one JSON description
+  and one buffer (the tiles' SCG1 as the Rust decoder returned it, the elevation, the cells),
+  calls `renderMapRegion`, and wraps the pixels that come back as CPU images, one region at a
+  time with only the newest waiting. It began as a line-for-line port of a TypeScript/Skia
+  renderer (SkSL dot field, per-tile Skia paths), held to it within a mean of about 0.3 to 2 of
+  255 across city, mountain, forest and open-water views, light and dark; that renderer was
+  deleted on 2026-12-29, so the Rust one is now the definition of the look.
+  `bun scripts/map-shot.ts` draws any place and zoom with it on a Mac (`--dump` keeps what a
+  region was drawn from), and `map-render-shot <dump>.json --compare before.region.png --side
+out.png` diffs a change against a picture taken before it. Three things are drawn by hand
+  because tiny-skia gets them wrong or slow: hairlines that cross the bitmap edge (it draws them
+  at full coverage), building outlines under a pixel, and round-capped road strokes in the mask.
+- **A blur sees one path for the whole region, and an outlined area is drawn tile by tile.** A
+  blur over per-tile paths draws a false park edge on every tile seam. An OUTLINED area is the
+  opposite: it must draw under its tile's clip, or the flat cut where a neighbour's clip buffer
+  ends is stroked as a wall through every house it crosses
   (`bun scripts/map-shot.ts --places tileseam --zooms 17`).
-- **Say who consumes an offscreen image** (`render/offscreen.ts`). `same-thread` stays a GPU
-  texture; `ui` is read back to CPU memory because Skia's GPU contexts are per thread. RN Skia's
-  `drawAsImageFromPicture` always reads back, which stalled the JS thread on the GPU three extra
-  times per region. On web RN Skia makes a new WebGL context per offscreen surface and never frees
-  it; Chrome then drops contexts, the map's included (a white canvas with the crashed-GPU icon), so
-  `offscreen.web.ts` keeps one.
 - **No region build waits behind another one's network** (`MapEngine`). A build awaits every tile of
   its rect, and the old one-deep pipeline ran each started build to the end before the next began, so
   one cold bundle (tens of seconds on LTE) froze every later pan on one bitmap, cached ground included.
@@ -1103,9 +1179,131 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   newest waiter first, an idle warm holds at most one download even after its abort, and idle warming
   stays below `DATA_ZOOM_FULL_DETAIL_ZOOM` — lowering that threshold silently made it warm 22 MiB
   bundles.
+  Idle warming also waits until no build is running (`MapEngine.quiet`): the camera settles
+  the moment a pinch ends, which is when the region on screen starts its download, and a warm
+  started then took one of the two stream slots and half the link from it.
+- **The link belongs to the view on screen: a download the map no longer wants stops for one it
+  wants now** (`streaming-bundle-source.ts`, `GeometrySource.want`). Newest-first only ordered the
+  waiters. A pan from a wide view of Tokyo to Kyoto, four seconds into Tokyo's download, waited for
+  one of Tokyo's two 30 MB streams to finish and then shared the link with the other: 32 s to
+  anything on screen and 39 s to sharp over LTE, against 5 s for Kyoto alone. (Measure a pan with
+  `--after tokyo-wide:4` on `scripts/map-load-bench.ts`; `--no-want` is how it was.) The engine now
+  says which tiles a region wants, when it builds one and again when it retries a missing tile,
+  and the stream source runs only the freshest: a
+  stream wanted more than 750 ms before the newest is stopped, keeps its bytes in the resume
+  journal, and is started again (a `Range` request) once nothing fresher is running or waiting.
+  Rules that keep it from thrashing: everything a region needs is wanted in ONE call, and the
+  decision runs after that call, so the bundles of one view never stop each other; a retry wants
+  the whole region, not the missing tile alone; asking for a tile does not say it is wanted, so
+  idle warming never stops a view's download and is the first to stop. Anything new that builds
+  regions for the screen must go through `buildRegion` (which says `want`), and anything that
+  downloads speculatively must not.
+- **A region is drawn from whatever has arrived, tile by tile, and one tile never takes the rest
+  with it** (`engine/region-ground.ts`, `MapEngine.buildRegion`). The first Rust build awaited
+  every tile of the rect and then drew once: dense ground showed one stretched old bitmap for the
+  whole download (Tokyo, 41 MB: 23 s to anything sharp on LTE, 115 s on a poor link), and one
+  failed tile threw away every tile that had landed. Each tile now has a slot filled by the best
+  of: the whole tile, as much of it as its stream has sent, or its z13 parent from the stream's
+  overview; a tile with none is a hole (`MapRegion.holes`, drawn as the hex skeleton) and is
+  retried alone. Pictures of what has landed are published while the rest is on the wire
+  (`MapRegion.partial`), paced by `EnginePacing` so a stream of arrivals is not a stream of
+  renders. A parent stands in for a whole z13 family until every child in the region has
+  something finer, because a parent drawn beside its own child covers it.
+- **A tile is readable the moment its own bytes are in, not when its stage is** (`EntryScan` in
+  `tiles/bundle-stream.ts`, `LiveBundle` in `tiles/bundle-fetch.ts`). A z10 bundle is 256 z14
+  tiles per stage and a view wants about a dozen; waiting for the stage's checksum made every
+  one of them as late as the last. The decoder reports each entry as its last byte arrives, the
+  bundle source hands it to whoever asked for that tile, and the stage is still verified when it
+  is whole (a stage that fails its hash rejects the bundle and stores nothing; a tile handed
+  over early whose bytes cannot be read fails in the decoder, `mapTileDecode` answering with
+  nothing, so it is a hole that is fetched again and never a blank tile). The decoder is fed BEFORE the resume journal is appended, and stages are written
+  to the store beside the download, in order, never in its way: a bundle resolves only once it is
+  stored, but nothing on the way to the screen waits for SQLite.
+- **The client asks `/bundle/v4` and falls back to v3 only on 404/405, remembered for six hours**
+  (`StreamingBundleSource`, `V4_RETRY_MS`). SCB4 is SCB3's framing with a z14 request sent as z13
+  ground, z14 ground, z14 buildings, z14 labels: streets, water and parks are what a map is read
+  by and are a quarter of the bytes, so they go first. A z14 tile is stored as up to three rows
+  (`sourceId`, `#buildings`, `#labels`), all stamped with one `fetchedAt` per download; it is
+  fresh only when its labels row is as new as its first row, and a buildings row older than the
+  first row is ignored, so a v3 download over a v4 one (or a refresh that stopped part way) never
+  reads as a whole tile. **Rows without their labels row are a preview, never the tile**: a
+  download that died after its ground stage used to be served offline as the tile, was decoded
+  and cached as one, and its buildings and labels were never asked for again. `getTileBytes`
+  rejects for such a tile and `getPreviewTiles` hands the rows over to be drawn while it is
+  fetched. SCB4's z13 overview is ground only and is NOT stored as the z13 tiles.
+  A ground-only tile changes pixels when its buildings land; from then on (`pixels` in
+  `RegionGround`) the whole tile adds labels alone and the bitmap is reused. Any other failure is
+  retried on the same route: one stray 404 once put a phone on v1 until it was force-quit.
+- **Every decode Rust keeps has one owner in JS, and the owner lets go of it** (`forgetTiles`).
+  The Rust tile store belongs to the process and holds a decode under a key until JS forgets it
+  or its 48 MiB budget pushes it out. A whole tile is the tile cache's, which forgets on eviction
+  and all at once on unmount (`CachedGeometrySource.release`, or an off-screen map leaves its
+  tiles behind). A stage decode is its `RegionGround`'s: forgotten when it is turned away, when
+  the region is whole, and when the region is replaced or its map goes (`releaseStages(true)`).
+  A picture never names a key that is about to be forgotten: once a retry fills the last hole
+  the region is drawn from whole tiles, then the stage decodes go.
+- **A picture of a region that is still loading does not count as that region** (`use-map-engine.ts`).
+  It carries the region's final spec, so a nudge inside it looked like nothing to build, while
+  the listeners completing it died with the effect: the map stayed on the holed picture with the
+  loading grid off. A commit over a `partial` region always builds.
+- **The loading grid is drawn wherever the camera can get to, not only around the committed
+  view** (`render/loading-hex-grid.tsx`, `reachBoxes`). Its rect follows the committed camera,
+  and the camera on screen leaves that without a commit: "locate me" from Tokyo to Hakone flies
+  eighty views in a third of a second, and the lattice stopped three and a half views out, so
+  the flight and the moment after it were bare background (black in the dark theme) where the
+  grid should have been. The lattice now continues around the rect as four more rectangles.
+  Keep them apart from the ones cut around the built map: Skia rejects a rectangle by its
+  bounds, which is what makes the grid free while the map covers the screen, and one rectangle
+  for everything would be a full-screen shader pass under an opaque bitmap on every frame.
+- **Anything on the map that repeats must end, and what cannot be seen is not mounted.** On
+  2026-12-30 both test phones ran hot with the map open, and most of what a still map cost was not
+  the map. `OceanCryptidLayer` kept fifteen sea figures mounted at opacity 0 over every street,
+  drifting for ever. Under Fabric each frame of an animated style is a whole shadow-tree commit,
+  however small or invisible the view, so they kept the main thread busy on every frame, and each
+  took a new transform on every frame of every pan. On a simulator, before and after everything in
+  this bullet and the next two: a still map went from 17% of a core to 1-3%, and the same six
+  swipes from 10.0 CPU seconds to 4.4 (main thread 17.6% of a core to 2.3%). The figures now unmount
+  where they are invisible, the gate `SunlightLayer` uses, and rest after `DRIFT_LEGS`. The YOU
+  ring, 3 to 4% of a core by itself, beats `PULSE_BEATS` times when it appears or the app comes
+  back. The loading grid's sweep stops after `LOADING_STALL_MS` without a new tile: against a tile
+  server that is down it repainted the whole screen at 12% of a core for as long as the map was open,
+  and at rest it costs about 4%, retries included. A `withRepeat(…, -1)` on the map needs a condition
+  that is sure to end it. `map.idle.*` on `map.memory` measures a still map on real phones (`infra/otel/README.md`).
+- **The renderer is compiled for speed, the rest of the core for size** (`Cargo.toml`, the root one:
+  Cargo ignores profiles anywhere else). At the phone profile's `opt-level = "z"` a region took about
+  twice the CPU for the same bytes: one thread, 361 to 178 ms for Seattle at z12.5, 474 to 257 ms for
+  Tokyo at z15. The app binary came out no larger. A new crate that touches every pixel goes in the
+  same list.
+- **Relief that already covers a region is used, not waited for** (`rasterServes`). From z13 up every
+  region reads DEM z12, so a zoom-in already holds its elevation. Waiting for the new crop drew the
+  region with what it had and then drew all of it again. `map.load.redrawn` counts whole regions
+  drawn again over the same ground at the same zoom; below z13 one per finer DEM zoom is expected.
 - **Regions are rasterized off React's render path, newest first** (`render/use-region-bundle.ts`).
   A region superseded before its work starts is never drawn; a cache hit lands during render; a
   bitmap that finishes after its successor arrived is still shown, or a pan never shows one.
+- **The map keeps the last whole picture under a region that is still loading**
+  (`render/region-layers.ts`). A region arrives as several pictures, each with more of its tiles,
+  and a two-deep stack (newest, outgoing) lost the last whole map at the second of them: the
+  screen went to the loading grid with a few tiles on it, on every pan (2026-12-30). The layers
+  are `base`, `prev`, `cur`; `base` goes when a whole `cur` has finished arriving, and is not
+  kept at all more than `STAND_IN_ZOOMS` from the region over it (a smear says less than the
+  grid). Any layer the map draws must be in `useRegionBundle`'s `held`, or its bitmap is
+  released under it.
+- **A new picture crossfades where a picture is showing and hex-loads where none is**
+  (`reveal-mask.ts`, `uFade` beside `uReveal`). A swap that uncovers no ground (`coveredBy`: a
+  zoom-in, relief, buildings) skips the reveal shader and the grid under it. "Showing" is read
+  from the lower layers' alpha, not their rects: a loading region is clear where tiles are
+  missing, and its successor has the same rect.
+- **A picture with missing tiles is cut along the hex cells, not the tiles** (`hex-clip.ts`,
+  `uHexHoles`): a cell shows only if its centre and six corners are on drawn ground. A missing
+  tile is a square, and a square of loading grid in a field of hexagons reads as a broken map.
+- **The tile store's eviction is one statement** (`sqlite-tile-store.ts`, `trimTo`). It was a
+  loop that summed the whole table once per row deleted. With the store at its cap and a 30 MB
+  bundle landing, that was 1,034 scans (27 s on a laptop), every tile read queued behind them,
+  and a region sat for 75 s on a stretched old bitmap (2026-12-30, Android). The total and the
+  eviction both read the `tiles_lru_size` covering index. Geometry and terrain share ONE store
+  object (`sharedTileStore`): two on one database refuse each other's writes. A coarse tile is
+  answered when its bytes arrive, not when they are stored.
 - **The render cache key is everything the pixels depend on** (`render-bundle-cache.ts`): spec,
   cell field, the drawn geometry's tiles by identity, and the elevation raster by identity. It
   ignored elevation once, so the relief upgrade was answered from cache with the canopy bitmap it
@@ -1130,11 +1328,22 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms
   get real footprints; `SC_SHOT_TILE_ZOOM=13 bun scripts/map-shot.ts --places queenanne` shows the
   blobs.
+- **A building is shown by its own size, never by its feature's** (`buildings_path` in
+  `map-render/src/overlays.rs`). The bake merges a tile's buildings into a few features of
+  thousands of polygons each. Testing a feature's first ring against `BUILDING_MIN_PX` (the TS
+  renderer did too) drew one tile's whole city and left the next tile nearly bare: at z14.6
+  over Tokyo, tile-edged blocks of dense dark footprints beside pale ones, which reads as an
+  exploration or cache fault and is neither. A polygon is an outer ring and the holes after it;
+  holes follow their outer ring.
 - **A persisted "no tile" is not trusted for the tile TTL** (`BundleFetchOptions.emptyTtlMs`). A 404
   from a route or bake that is not live yet looks exactly like a sparse tile; the terrain store
   kept such answers for 30 days and drew relief in only some DEM tiles of a view (straight edges on
   tile boundaries). Terrain trusts an empty answer for a day; bump its `sourceId` to flush one.
-- **An area's tone is its wash, and nothing else, at every zoom** (`dot-field-sksl.ts`). Do not
+- **A lit slope is the lighter end of its ramp, in every theme** (`Lut::toward_light`). The
+  ramps run pale to ink on a light theme and dark to light on a dark one, so indexing a ramp by
+  "how lit" shaded sunlit faces dark on light themes: Rainier read as a crater (2026-12-30; the
+  TypeScript shader had it too). Anything new that shades by the hillshade goes through it.
+- **An area's tone is its wash, and nothing else, at every zoom** (`field.rs`). Do not
   put zoom into how much ink a park or water lays down. Dots that grew with `uLod` made one forest
   more than twice as dark in a z12 region as in the z14 region over it, which read as a lighter
   patch with hex edges, and the dots loud enough to carry a tone were the static. Grain sits on
@@ -1145,13 +1354,12 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   a new canvas layer out with `drawAnchor`. `WorldLayers` is keyed by the origin so a move changes
   the group and its children in the same frame. Overlays outside the canvas stay on `anchor`,
   because they add the transform in doubles.
-- **Elevation is never resampled in JS, and never filtered by the GPU.** The DEM crop goes to the
-  GPU at its own resolution (`ElevationRaster.rect`), sampled nearest, and `terrainAt` evaluates the
+- **Elevation is never resampled in JS, and never filtered.** The DEM crop goes to the renderer
+  at its own resolution (`ElevationRaster.rect`), sampled nearest, and `terrain_at` evaluates the
   cubic spline and its exact derivative over sixteen decoded texels. Per-mask-pixel sampling in JS
   cost 1.3–2.5 s of interpreter time per region build. Filtered taps cost two artifacts: differencing
   them makes a slope that jumps at every DEM pixel (square hillshade tiles), and the height's low
-  byte wraps every 256 m, which drew ghost lines along that elevation on the iOS GPU. CanvasKit's
-  software filter does not show the second, so a CPU pixel test cannot catch it coming back.
+  byte wraps every 256 m, which drew ghost lines along that elevation.
 - **Camera animations move `(k, tx, ty)` on ONE clock** (`useCameraAnimation`), never as three
   `withTiming`s. Each `withTiming` reads its own start time when assigned, and outside Reanimated's
   frame loop (a gesture callback, a JS hop) those reads differ slightly. The focal-point error is
@@ -1166,6 +1374,10 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   and was jetsammed 7-11 times a day while its own limit had 2.8 GB to spare (the phone was short,
   and the biggest background process goes first), and a killed process stops sharing. Do not
   shorten the delay to "at once": a remount is a new engine and empty caches, reopening on the user.
+  The unmount also calls `MapEngine.release()`: a region with a tile that never arrives retries
+  every 30 s for as long as it is the engine's newest, and until 2026-12-30 nothing ended that,
+  so an unmounted map kept its engine, its region and a download loop alive for the life of the
+  process. Anything new the engine repeats on a timer must stop at `release`.
   Do not lengthen it past iOS's hold either: a parked iPhone is suspended within seconds off
   screen, and a suspended process runs no JS timer and gets no memory warning, so
   `ProcessFootprintSampler` holds it awake 25 s under a background task for the release to run.
@@ -1176,6 +1388,15 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   map whole (+40 MB a trip on a simulator). `release-gpu-memory.ts` collects the UI runtime, then
   JS, then calls `Skia.purgeGpuResources()` (our patch to RN Skia, iOS only), in that order. A new
   GPU context on another thread needs the same purge.
+- **A place is named only where a tile has landed, and only as finely as those tiles can know**
+  (`core/readout.ts`: `placeNameAt`, `namedGrounds`). The panel took the nearest name in the newest
+  region wherever the camera was. Over Sapporo with no tiles it named a town 667 km away, and zoomed
+  from all of Hokkaido into Wakkanai it named a city in another country, because z4 tiles hold hardly
+  any towns (2026-12-31). Place names come with a tile's first part, so `holes` is exactly where they are
+  unknown. The TILE under the point decides and not the region's rect, which its tiles reach past: by
+  the rect, ordinary swipes at city zoom would blank a name that was right. While a region is loading,
+  the ones before it answer for its holes, one for each tile zoom and names only; without them every
+  zoom that loads new tiles blinks to "—". A friend's card goes through the same function.
 - **Nothing live reaches the map's props, and the map screen must stay compiled.** The island's
   readouts change mid-gesture, so they live in `LiveReadoutStore`. A prop on the map, such as its
   accessibility label, reads the `settled*` copies, and only `MeIsland` subscribes to the live
@@ -1184,17 +1405,15 @@ on web is noise. Use it for ratios and for finding work that should not happen a
   `MapScreenBody`, the compiler skipped it, and with the live place name every pan re-rendered the
   whole map. `screens/__tests__/react-compiler.test.ts` fails if that happens again. Live
   `track` measurements run a macrotask after the gesture's JS hop, coalesced, so they do not
-  hold up the labels that hop moves.
+  hold up the labels that hop moves. The last frame of a flight or fling commits and then calls `track`
+  as well, so `track` ignores a camera that is still where the commit put it. Without that the map
+  counted as mid-gesture at rest, and its label said "Map loading." until somebody touched it.
 
-## Store screenshots
+## Screenshot fixtures
 
-**`just store-shots` photographs the REAL app, not a mockup** — there is no iOS simulator on the
-machine this was built on, so it drives the web target (react-native-web + CanvasKit + the
-`rust-wasm` build of the location core) in Chrome over a hand-rolled CDP client
-(`scripts/cdp.ts`), at the exact pixel sizes App Store Connect demands: iPhone 6.9" 1290×2796 and,
-while `ios.supportsTablet` is true, iPad 13" 2064×2752. It then frames each capture with a
-headline in the app's own typefaces. Same argument as `map-shot.ts` one level up: use the wasm
-path we already ship rather than a device we cannot run.
+**Nothing photographs the app for the stores at the moment.** `just store-shots` and
+`just island-shots` drove the web build in Chrome and went with it (2026-12-29). The demo people
+and walk they used are still here, for a simulator run with `EXPO_PUBLIC_SCREENSHOT_FIXTURES=1`.
 
 - **The demo people and the demo walk are compiled out, not switched off.**
   `@/features/dev/fixtures` resolves to `index.noop.ts` unless
@@ -1215,19 +1434,6 @@ path we already ship rather than a device we cannot run.
   too many points and the one-awaited-`recordFix`-per-point fold starves the JS thread badly
   enough that no tile finishes and the capture comes out blank (3000 did). 400 points inside a
   450 m radius is the middle.
-- **Scenes navigate by CLICKING, never by `Page.navigate`.** A navigation reloads the document,
-  which reboots CanvasKit, the wasm node and first-run onboarding. Getting back from the pairing
-  sheet or the settings modal uses each screen's own dismiss control, never `history.back()` —
-  neither pushes a history entry, so going back walks off the origin and kills the CDP target.
-- **Anything gated on a native capability photographs its unavailable state.** The pairing screen
-  on web renders "PAIRING UNAVAILABLE — installed build required", which is true of a browser and
-  nonsense in an iOS listing, so the pairing scene drives the one-time LINK instead — same
-  handshake, same crypto, and it works here. Check any new scene for this before trusting it.
-- Tiles need `scripts/tile-proxy.ts` in front of the tileset: `/bundle/v2` already sends CORS and
-  exposes its `ETag` (the stream decoder refuses a bundle without a strong one), but the coarse
-  `/{z}/{x}/{y}` path sends no CORS headers at all. The proxy is transparent on purpose — an
-  earlier allowlisting version broke the map twice, once by dropping the ETag and once by
-  re-declaring `content-encoding` on a body `fetch` had already decoded.
 
 ## CI build profiling
 

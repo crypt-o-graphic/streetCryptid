@@ -106,7 +106,6 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 jest.mock('../island-tabs', () => ({ IslandTabs: () => null }));
-jest.mock('@/global.css', () => ({}));
 
 /** What the list reports while it scrolls, or while its end bounces. */
 function scrollList(renderer: ReactTestRenderer, y: number) {

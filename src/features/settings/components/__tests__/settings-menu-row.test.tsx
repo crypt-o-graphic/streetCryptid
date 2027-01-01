@@ -2,8 +2,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { SettingsMenuRow } from '../settings-menu-row';
 
-jest.mock('@/global.css', () => ({}));
-
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: mockPush }),

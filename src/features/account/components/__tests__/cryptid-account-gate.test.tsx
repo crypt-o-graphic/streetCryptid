@@ -4,7 +4,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { AccountOnboardingScreen } from '../../screens/account-onboarding-screen';
 import { CryptidAccountGate } from '../cryptid-account-gate';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('../../screens/account-onboarding-screen', () => ({
   AccountOnboardingScreen: () => null,
 }));

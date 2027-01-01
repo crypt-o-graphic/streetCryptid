@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useState } from 'react';
-import { Platform } from 'react-native';
 
 import type { PersistentKV } from '@/features/social/net/background/persistent-kv';
 import { createPersistentKV } from '@/features/social/net/persistence';
@@ -36,7 +35,6 @@ export function useRepeatersIntro(kv?: PersistentKV): {
   const [visible, setVisible] = useState(false);
 
   useEffect(() => {
-    if (Platform.OS === 'web') return;
     let live = true;
     loadRepeatersIntroSeen(store).then(
       (seen) => {

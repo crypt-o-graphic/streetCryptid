@@ -47,7 +47,8 @@ fi
 # profiles and [patch.crates-io]), the one Cargo.lock, the patched crates under third_party/, and
 # repeater/protocol, which the phone links by path -- a protocol change that reused an old .so
 # would ship an old roster rule whose UniFFI checksums still match, with no error anywhere. The
-# server is deliberately absent: the phone does not link it.
+# server is deliberately absent: the phone does not link it. The map renderer
+# (modules/iroh-location/map-render) is a crate of its own that the phone links by path too.
 compute_digest() {
   local compiler sdk ndk
   compiler="$(rustc -vV)" || return
@@ -72,7 +73,8 @@ compute_digest() {
     )
     (
       cd "$repo_root"
-      find Cargo.toml Cargo.lock rust-toolchain.toml third_party repeater/protocol -type f |
+      find Cargo.toml Cargo.lock rust-toolchain.toml third_party repeater/protocol \
+        modules/iroh-location/map-render -type f |
         LC_ALL=C sort |
         tr '\n' '\0' |
         xargs -0 "${SHA_CMD[@]}"

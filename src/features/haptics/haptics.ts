@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 /**
  * The app's one haptics entry point, wrapping `expo-better-haptics` (Core Haptics on iOS,
  * `VibrationEffect` compositions on Android 11+) behind a small semantic vocabulary.
@@ -51,10 +49,6 @@ let mod: BetterHaptics | null | undefined;
 
 function haptics(): BetterHaptics | null {
   if (mod !== undefined) return mod;
-  if (Platform.OS === 'web') {
-    mod = null;
-    return mod;
-  }
   try {
     // eslint-disable-next-line @typescript-eslint/no-require-imports -- deliberate lazy load; see above
     const loaded = require('expo-better-haptics') as { default?: BetterHaptics } & BetterHaptics;

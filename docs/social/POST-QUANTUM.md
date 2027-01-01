@@ -176,7 +176,8 @@ risk. The mesh is the tightest budget and the least archived path.
 Pure-Rust and portable, because the same envelope bytes must be produced by
 `modules/iroh-location/rust` (Android NDK cross-build, iOS XCFramework) **and** by
 `modules/iroh-location/rust-wasm` (`wasm32-unknown-unknown`), and those two crates
-already share the ratchet source by `#[path]`. A C/asm dependency here buys speed we
+already share the ratchet source by `#[path]`. (The wasm crate was removed on 2026-12-29 with
+the web build; the portability argument still holds for the two phone targets.) A C/asm dependency here buys speed we
 do not need and costs us the cross-target story plus a cmake dependency in a build
 we just spent real effort profiling.
 

@@ -7,13 +7,13 @@
 #   package in one invocation, so a workspace-wide build would test the server's pure core with
 #   iroh compiled in.
 # - Profiles live here and only here; Cargo ignores them in a member manifest. `release` is the
-#   phone's, because EAS and `just bindgen-*` build with `--release`. The server and the wasm
-#   bridge each reproduce what they had before (below, and `just build-wasm`).
+#   phone's, because EAS and `just bindgen-*` build with `--release`. The server
+#   reproduces what it had before (below).
 [workspace]
 resolver = "2"
 members = [
   "modules/iroh-location/rust",
-  "modules/iroh-location/rust-wasm",
+  "modules/iroh-location/map-render",
   "repeater/protocol",
   "repeater/server",
   "repeater/host",
@@ -62,6 +62,17 @@ opt-level = "z"
 lto = "thin"
 strip = true
 
+# The map renderer is the exception to "z": it is the one CPU-bound loop the phone runs while
+# someone watches. Built for size, a region cost about twice the CPU for the same pixels (2026-12-31,
+# one thread: Seattle z12.5 361 -> 178 ms, Tokyo z15 474 -> 257 ms, PNGs byte-identical), on up to
+# four cores, for every region of every pan. The rasterizer it draws with is the other half of it.
+[profile.release.package.sc-map-render]
+opt-level = 3
+[profile.release.package.tiny-skia]
+opt-level = 3
+[profile.release.package.tiny-skia-path]
+opt-level = 3
+
 # --- the hosted stash and the Docker repeater (repeater/server): the Dockerfile -----------------
 # What `cargo build --release` gave it as its own workspace: Cargo's default release profile.
 [profile.server-release]
@@ -78,11 +89,6 @@ inherits = "release"
 opt-level = 3
 lto = "thin"
 strip = true
-
-# --- the browser bridge (modules/iroh-location/rust-wasm) ---------------------------------------
-# wasm-pack only knows `--release`, so `just build-wasm` turns the phone's release profile into
-# the wasm one with CARGO_PROFILE_RELEASE_LTO=fat, _CODEGEN_UNITS=1 and _PANIC=abort (opt-level
-# "z" and stripped symbols are already shared).
 
 # Optimize dependencies in test builds only; workspace crates stay at opt-level 0 so they keep
 # fast rebuilds and full debuggability. The phone's suite is CPU-bound in dependency code it cannot

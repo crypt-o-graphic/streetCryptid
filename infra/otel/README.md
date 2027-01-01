@@ -386,8 +386,15 @@ process, and are recorded three ways because that process can be ended at any li
   `available_bytes`, and the peak against `wakes_in_process`: iOS reuses the process, so what a
   wake leaves behind adds up), `wake.low_power`, `wake.wakes_in_process`, `wake.since_last_wake_s`,
   `wake.unfinished_before`, `wake.build`.
-- `wake.push`, from the core (`wake_publish.rs`), with `sc.author` / `sc.seq` /
-  `sc.entry_hash` so it joins the stash's `stash.entry.received` and a friend's read:
+- `wake.push`, from the core, with `sc.author` / `sc.seq` so it joins the stash's
+  `stash.entry.received` and a friend's read. `wake.path = drain` is the app's own drain run by
+  the extension over the shared state (`wake_drain.rs`): its `wake.outcome` is `published` /
+  `unsent` / `nothing_due` (the slot was already covered) / `all_lapsed` / `no_position` /
+  `suspended` (critical battery) / `not_ready` (`wake.error` names what the state directory
+  lacks; the wake then spends a kit ticket if there is one) / `failed`, and under it are the
+  app's own `engine.ingest` or `engine.heartbeat` and one `publish.fix` per envelope, which
+  carries `sc.entry_hash`. Without `wake.path` it is a kit ticket (`wake_publish.rs`), with
+  `sc.entry_hash` on the span itself:
   `wake.outcome` (`published` / `unsent` / `stale_kit` / `no_kit` / `kit_expired` /
   `kit_used_up` / `all_lapsed` / `kit_unreadable` / `no_position` / `seal_failed`),
   `wake.tickets_left`, `wake.kit_age_ms` (how long the app has been silent),
@@ -400,6 +407,31 @@ process, and are recorded three ways because that process can be ended at any li
   carriers that reconciled; it ends when each has the bytes, or 1 s after the last transfer
   once one has, and a duration at the full 5 s is nobody collecting). Every wake
   goes over iroh; there is no HTTP call to the stash.
+- `widget.receive`, from the core (`widget_receive.rs`), one per widget refresh: `widget.pull`,
+  `widget.outcome` (`read` / `pulled` / `not_ready`), `widget.friends`, `widget.namespaces`
+  and `widget.answered`, `widget.opened`, `widget.total_ms`, with `peek.pull` under it. The
+  widget extension does not configure the exporter yet, so on a phone this is only the
+  `[sc-widget]` line in the device log.
+- `widget.scene`, beside it (`widget_scene.rs`): `widget.asks`, `widget.friends`,
+  `widget.maps` drawn, `widget.streets` (how many had tiles under them),
+  `widget.bundles_dropped` (tile bundles deleted because no position in hand needed them)
+  and `widget.total_ms`. No attribute carries a coordinate or a place name.
+- `wake.widget_*` on the app's next `device.health`, durable counters the iOS widget extension
+  keeps in the App Group (`WidgetLedger`), because the widget ships no spans and a pass iOS kills
+  writes no log line: `widget_begun`, `widget_ended`, `widget_died` (began in a process that is
+  gone and never ended, counted by the next pass) split into `widget_died_core` (in the receive
+  or the tiles) and `widget_died_draw` (drawing maps), `widget_died_footprint_max` (bytes, the
+  footprint a pass that died drawing had when the core answered), `widget_footprint_peak_max`
+  and `widget_last_footprint_peak` (bytes; the limit is about 30 MB), `widget_maps_drawn` /
+  `_failed`, `widget_not_ready`, where a pass's time went (`widget_pull_ms_total` / `_max`,
+  `widget_tiles_ms_total` / `_max`, `widget_draw_ms_total`), `widget_core_peak_max` (bytes, the
+  peak when the core answered: against `widget_footprint_peak_max` it says whether the pull
+  or the drawing is the high point), `widget_namespaces` and `widget_answered` (friends'
+  trails asked for and answered, summed over passes: far apart means the pull is not
+  reaching friends), `widget_wall_ms_total` / `_max`, `widget_open` (passes open
+  now; above zero with an old `widget_last_age_ms` is a death not counted yet) and
+  `widget_last_outcome`. A death is memory or WidgetKit's time limit; a peak near the limit
+  says which. Android's widget runs in the app's process and is covered by `process.memory`.
 - `wake.ext_*` on the app's next `device.health`, durable counters the extension keeps in the App
   Group: `ext_begun`, `ext_ended`, `ext_died` (began and never recorded an ending), one counter
   per outcome, `ext_fix_fresh`, `ext_iroh_finished`, `ext_iroh_fetched`, `ext_wall_ms_total` /
@@ -408,7 +440,7 @@ process, and are recorded three ways because that process can be ended at any li
 
 Whether a phone can be woken at all is the app's to say, on `device.health`: `wake.push_enabled`,
 `wake.push_token_age_ms`, `wake.push_registration_error` (`not_always`, or the error iOS gave: a
-missing entitlement shows here), `wake.push_upload_failed`, `wake.kit_on_disk`, `wake.kit_minted`,
+missing entitlement shows here), `wake.push_upload_failed`, `wake.state_root` (where the node's state is: `group`, `group:moved` on the launch that moved it, `group:new`, or `legacy:<why>` when it stayed in Application Support: `no-group`, `move-failed`, `both-exist`), `wake.kit_on_disk`, `wake.kit_minted`,
 `wake.kit_hold_expired` (iOS's allowance ran out under a mint; should stay 0), `wake.kit_minted_age_ms`, `wake.kit_recipients`, `wake.kit_mint_error`,
 `wake.identity_share_status` (0, or the Keychain's error; -34018 is a build without the App
 Group), `wake.ext_available`. The app also emits `wake_kit.mint` per kit.
@@ -907,7 +939,10 @@ same for entries in friends' profile namespaces (`ProfileDocs::settle_stranded`)
 and `profile.key`. After two failures in a row a stranded entry backs off (15 min doubling to 6 h,
 `retry_in_s` on the log line); `sync.stranded_deferred` / `sync.profile_stranded_deferred` count
 the ones a pass skipped. A pull whose `trail.sync` runs to `sync.budget_ms` with `ns_content_ready`
-equal to `namespaces` was waiting on stranded fetches, not on the sync.
+equal to `namespaces` was waiting on stranded fetches, not on the sync. `sync.opened` is how many
+friend envelopes the pass then opened (`receive_from_replica`): every pull receives, and the
+positions are kept in the session store for whichever process draws them. A phone whose pulls
+bring entries in (`sync.entries`) and open none is one whose sessions cannot read its friends.
 
 **`sync.stranded` that stays above zero is a friend whose dot is frozen on this phone**, however
 healthy the rest of the pass looks. A record and its bytes travel separately. The docs engine
@@ -1135,6 +1170,13 @@ nothing ticks but the one settle timer):
 | `map.regions.cached` / `.retired` / `.images`                                              | region bitmaps cached, waiting to be released, and distinct alive |
 | `map.regions.bytes`                                                                        | those bitmaps at RGBA (CPU copies; Skia's own caches are extra)   |
 | `hermes.heap_bytes` / `.allocated_bytes` / `.malloc_estimate_bytes` / `.va_bytes` / `.gcs` | the JS heap, from `HermesInternal.getInstrumentedStats`           |
+| `map.store.tiles` / `.bytes` / `.evicted`                                                  | tiles the Rust renderer holds (48 MiB budget), and dropped so far |
+| `map.load.renders` / `.render_ms_sum` / `.render_ms_max`                                   | regions drawn; the max is since the last sample, the rest totals  |
+| `map.load.cold` / `.partial` / `.failed`                                                   | cold regions drawn whole, pictures of a region still loading, and |
+|                                                                                            | regions the renderer gave nothing back for                        |
+| `map.load.redrawn`                                                                         | whole regions drawn again over the same ground at the same zoom   |
+| `map.idle.windows` / `.cpu_ms` / `.wall_ms` / `.core_pct_max`                              | the process's CPU while the map sat still (below)                 |
+| `cpu.process_ms`                                                                           | CPU the process has used since it started, every thread           |
 
 Caches register while mounted (`registerMapMemory`) and are summed per owner. Read
 `map.*.bytes + hermes.heap_bytes` against `process.footprint`'s `footprint_bytes` (iOS) or
@@ -1174,6 +1216,66 @@ release gave it back:
 ```traceql
 # The map's caches and the JS heap at each transition, one phone.
 { name = "map.memory" && resource.service.instance.id = "84f86b144a" } | select(span.memory.trigger, span.map.tiles.entries, span.map.tiles.bytes, span.map.regions.images, span.map.regions.bytes, span.hermes.heap_bytes)
+```
+
+### Is the map warming the phone? (`map.idle.*`)
+
+On 2026-12-30 two phones ran hot with the map open. `map.load.*` could say how much was drawn, and
+nothing could say what the map cost when nobody touched it. It took a simulator and a profiler to find
+that figures hidden at every street zoom animated for ever underneath it.
+
+`map.idle.*` (`src/features/map/perf/idle-cost.ts`) measures it on the phone. Once the camera has been
+still for 9 s with nothing loading, longer than any animation at street zoom is allowed to run, the
+process's CPU clock is read twice, 10 s apart. A touch, a new region or leaving the screen in between
+throws the window away. `cpu_ms / wall_ms` is the share of one core over every window since the map
+mounted; `core_pct_max` is the worst window since the last sample. It is the whole process, so a sync
+that lands in a window counts too: one high window is not a finding, a high ratio is.
+
+On an iPhone simulator (Apple silicon) the ratio was 17% before the fix and 1 to 3% after. Take the
+first readings from each phone as its own baseline. No `map.idle.*` windows on a phone that had the map
+open for a while means its binary is older than `processCpuMs` (2026-12-31), or it was never left alone.
+
+It is CPU only: an app cannot read what the GPU is doing. iOS's daily account has `metric.gpu_ms`
+(`ios.metrics`), but it is not wall time (18,406 s for a day with 1,017 s on screen, on 2026-12-30), so
+only compare it between days, per second of `metric.foreground_ms`.
+
+```traceql
+# What the map costs at rest, and how much it drew, per phone.
+{ name = "map.memory" && span.map.idle.windows > 0 } | select(resource.service.instance.id, span.map.idle.core_pct_max, span.map.idle.cpu_ms, span.map.idle.wall_ms, span.map.load.renders, span.map.load.redrawn, span.map.load.render_ms_sum, span.cpu.process_ms)
+```
+
+The difference of `cpu.process_ms` between two samples with one `sc.run_id` is what the app used
+between them, which is how to compare two builds over the same few minutes of use.
+
+### How long ground takes to appear: `map.region`
+
+Until 2026-12-30 nothing recorded this: when the Rust renderer shipped and Tokyo took a minute to
+appear on two phones, the fleet could say how much memory the map held and nothing about how long
+a region took to fetch, build or draw. `map.region` (`src/features/map/perf/map-load.ts`) is one
+span per COLD region drawn whole, meaning its tiles were not all in memory, so the tile database
+or the network was involved. Warm redraws and the partial pictures drawn while a region streams
+are counted on `map.memory` (`map.load.*` above), never recorded one by one: there can be one a
+second while a finger moves.
+
+| attribute                       | what                                                                  |
+| ------------------------------- | --------------------------------------------------------------------- |
+| `map.zoom` / `map.tile_zoom`    | the camera zoom the region was built for, and its data zoom           |
+| `map.tiles` / `map.mask_px`     | tiles in the region's rect, and mask pixels (what the renderer walks) |
+| `map.source_ms`                 | tiles: database or network, and the decode                            |
+| `map.cells_ms`                  | the exploration cell field                                            |
+| `map.pack_ms` / `map.render_ms` | JS packing the job, and Rust drawing it (off the JS thread)           |
+| `map.load_ms`                   | from the build starting to the picture being ready to show            |
+| `map.relief` / `map.drawn`      | whether elevation was drawn, and whether the renderer answered        |
+| `map.redraw`                    | the region just drawn, again (late relief, a retried tile): its       |
+|                                 | `source_ms` repeats the first span's; leave these out of load times   |
+
+`map.source_ms` is the network on a cold bundle and should be most of `map.load_ms`; a
+`map.render_ms` in the seconds is the renderer. `map.load.failed` climbing is a binary older than
+its bundle, or tiles evicted from the Rust store faster than they are restored (`map.store.evicted`).
+
+```traceql
+# The slowest cold regions on one phone, and where the time went.
+{ name = "map.region" && resource.service.instance.id = "84f86b144a" && span.map.load_ms > 5000 } | select(span.map.zoom, span.map.tiles, span.map.source_ms, span.map.render_ms, span.map.load_ms, span.map.relief)
 ```
 
 ## Is the network healthy? (`net.health`)

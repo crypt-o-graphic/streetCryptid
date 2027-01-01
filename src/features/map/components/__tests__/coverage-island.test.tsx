@@ -8,7 +8,6 @@ import { CoverageIsland } from '../coverage-island';
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 jest.mock('react-native-reanimated', () => {
   const { Text, View } = jest.requireActual('react-native');
   const { useRef } = jest.requireActual('react');

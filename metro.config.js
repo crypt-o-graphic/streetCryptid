@@ -4,10 +4,6 @@ const { getDefaultConfig } = require('expo/metro-config');
 
 const config = getDefaultConfig(__dirname);
 
-if (!config.resolver.assetExts.includes('wasm')) {
-  config.resolver.assetExts.push('wasm');
-}
-
 /**
  * Keep Metro out of the Rust build directories.
  *
@@ -16,18 +12,18 @@ if (!config.resolver.assetExts.includes('wasm')) {
  * file map crawls and then WATCHES everything under the project root, so
  * without this the watcher hits its start-up timeout and the dev server dies
  * with "Failed to start watch mode" before it serves anything. The per-crate
- * `modules/iroh-location/{rust,rust-wasm}/target` directories predate the
- * workspace and stay blocked for checkouts that still have them on disk.
+ * `modules/iroh-location/rust/target` directory predates the
+ * workspace and stays blocked for checkouts that still have it on disk.
  *
  * Nothing under `target/` is ever imported: the checked-in build outputs the
- * bundler does need are `modules/iroh-location/web/` (the wasm-pack bundle) and
- * the generated bindings under `android/` and `ios/`, none of which live here.
+ * bundler does need are the generated bindings under `android/` and `ios/`, which
+ * do not live here.
  */
 const escapeRegExp = (text) => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 config.resolver.blockList = [
   ...[config.resolver.blockList ?? []].flat(),
   new RegExp(`^${escapeRegExp(path.join(__dirname, 'target'))}[/\\\\].*`),
-  /[/\\]modules[/\\]iroh-location[/\\](rust|rust-wasm)[/\\]target[/\\].*/,
+  /[/\\]modules[/\\]iroh-location[/\\]rust[/\\]target[/\\].*/,
 ];
 
 /**
@@ -54,7 +50,7 @@ config.resolver.blockList = [
 /**
  * Screenshot fixtures are compiled OUT unless `EXPO_PUBLIC_SCREENSHOT_FIXTURES=1`.
  *
- * `@/features/dev/fixtures` supplies the demo friends and the demo walk that `just store-shots`
+ * `@/features/dev/fixtures` supplies the demo friends and the demo walk a screenshot run
  * needs, because neither can be staged on one device: pairing is bilateral and in person, and
  * map coverage is the residue of weeks of walking. It strips by exactly the mechanism above, and
  * for a sharper version of the same reason — a runtime gate on fabricated friends is one mistyped

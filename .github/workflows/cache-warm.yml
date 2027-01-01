@@ -30,6 +30,7 @@ on:
       - bun.lock
       - package.json
       - modules/iroh-location/rust/**
+      - modules/iroh-location/map-render/**
       # The rest of the native digest (scripts/eas-build-pre-install.sh): the root Cargo workspace
       # and the protocol crate the phone links by path.
       - Cargo.toml

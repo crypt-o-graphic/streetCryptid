@@ -4,8 +4,6 @@
  * template's `Colors` tokens from it and adds platform font stacks.
  */
 
-import '@/global.css';
-
 import { Platform } from 'react-native';
 
 import { CryptidThemes, type CryptidChrome } from '@/constants/cryptid-theme';
@@ -63,12 +61,6 @@ export const Fonts = Platform.select({
     serif: 'serif',
     rounded: 'normal',
     mono: 'monospace',
-  },
-  web: {
-    sans: 'var(--font-display)',
-    serif: 'var(--font-serif)',
-    rounded: 'var(--font-rounded)',
-    mono: 'var(--font-mono)',
   },
 });
 

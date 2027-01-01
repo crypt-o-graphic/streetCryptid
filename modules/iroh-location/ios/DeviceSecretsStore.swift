@@ -71,10 +71,19 @@ final class KeychainDeviceSecrets: DeviceSecrets {
     }
   }
 
-  /// Give the Location Push Service Extension its copy of the identity (`WakeShared`), or take
-  /// it away. Only while wakes are on: a secret nobody will use is not left in a shared group.
+  /// Whether this build carries the widget extension, which reads with the identity whether or
+  /// not wakes are on (`FriendsWidget.swift`).
+  static let hasWidgetExtension: Bool = {
+    guard let plugIns = Bundle.main.builtInPlugInsURL else { return false }
+    return FileManager.default.fileExists(
+      atPath: plugIns.appendingPathComponent("FriendsWidget.appex").path)
+  }()
+
+  /// Give the app's extensions their copy of the identity (`WakeShared`), or take it away.
+  /// Only while something will use it (wakes are on, or the build has a widget): a secret
+  /// nobody will use is not left in a shared group.
   func shareWithExtension(_ share: Bool) {
-    guard share else { return WakeShared.removeIdentity() }
+    guard share || Self.hasWidgetExtension else { return WakeShared.removeIdentity() }
     guard let identity = identitySecret() else { return }
     BackgroundWakeLedger.noteIdentityShare(WakeShared.saveIdentity(identity))
   }

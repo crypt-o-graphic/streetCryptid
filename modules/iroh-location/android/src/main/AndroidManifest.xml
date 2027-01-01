@@ -68,5 +68,91 @@
                 <action android:name="android.intent.action.MY_PACKAGE_REPLACED" />
             </intent-filter>
         </receiver>
+        <!-- Home screen widgets (widget/). They run in this process and draw from the core's
+             `widget_scene`; nothing about a friend's position is kept outside it. -->
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.GroundWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_ground_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_ground" />
+        </receiver>
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.FriendsWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_friends_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_friends" />
+        </receiver>
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.FriendMapWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_friend_map_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_friend_map" />
+        </receiver>
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.FriendsMapWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_friends_map_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_friends_map" />
+        </receiver>
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.FriendsClearWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_friends_clear_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_friends_clear" />
+        </receiver>
+        <receiver
+            android:name="com.unrealjune.irohlocation.widget.FriendClearWidget"
+            android:exported="false"
+            android:label="@string/sc_widget_friend_clear_label">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data
+                android:name="android.appwidget.provider"
+                android:resource="@xml/sc_widget_friend_clear" />
+        </receiver>
+        <activity
+            android:name="com.unrealjune.irohlocation.widget.FriendMapConfigActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.Dialog">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
+        <activity
+            android:name="com.unrealjune.irohlocation.widget.FriendsConfigActivity"
+            android:exported="false"
+            android:excludeFromRecents="true"
+            android:theme="@android:style/Theme.DeviceDefault.Light.Dialog">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_CONFIGURE" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

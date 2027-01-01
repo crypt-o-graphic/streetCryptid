@@ -40,6 +40,9 @@ const DOCK_SPAN = 72;
  * Spring for every settle. Slightly over-damped: the drawer is a surface being placed, not a thing
  * being thrown, and an overshoot on a list of friends' locations reads as sloppiness.
  */
+/** How far a finger moves up or down before the drawer reads it as a drag and not a tap. */
+const HANDLE_SLOP = 20;
+
 const SETTLE = { damping: 26, stiffness: 240, mass: 0.9 } as const;
 
 /** Corner radius at peek/mid, matching the island this drawer grew out of. */
@@ -243,7 +246,11 @@ export function MapDrawer({
    * under it. Resolve it in ONE place and push the correction back to the caller below.
    */
   const effective = clampDetent(detent, detents);
-  const resolved = heights[effective];
+  // A stop whose height is not known yet (its body has not measured) stands at the one-line
+  // height until it is. At 0 the body never measured at all when the app opened straight onto
+  // FRIENDS, which a link from a widget does, and the island never appeared.
+  const measured = heights[effective] > 0;
+  const resolved = measured ? heights[effective] : heights.collapsed;
   /**
    * Whether the body is a list with somewhere to scroll where the drawer is now — at ANY detent.
    *
@@ -298,7 +305,8 @@ export function MapDrawer({
   useEffect(() => {
     if (resolved <= 0) return;
     if (!animated.current) {
-      animated.current = true;
+      // Still placed once the stop's own height arrives: only a move from a known height springs.
+      animated.current = measured;
       height.value = resolved;
       return;
     }
@@ -306,7 +314,7 @@ export function MapDrawer({
     // `height` is a shared value — a stable ref, and listing it would make this a hook argument
     // the body is not allowed to modify. `resolved` is the real input.
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [resolved]);
+  }, [resolved, measured]);
 
   // Hand the correction back, so the caller's state stops describing a stop that no longer exists.
   // An effect rather than a render-time call: `onDetentChange` is the parent's setState.
@@ -352,6 +360,10 @@ export function MapDrawer({
         // panel scrolled under the finger. This is the same judgement `hasGrip` makes about the
         // grip strip, applied to the drag itself.
         .enabled(hi > lo)
+        // A drag is a clear vertical move. At the default (any 10 pt, 8 dp on Android) the
+        // handle took a tap whose finger rolled a little, and taking it cancels the press under
+        // it: a friend's row lit up and opened nothing.
+        .activeOffsetY([-HANDLE_SLOP, HANDLE_SLOP])
         .simultaneousWithExternalGesture(nativeScroll)
         .onStart((event) => {
           gestureActive.value = true;

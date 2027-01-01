@@ -5,8 +5,6 @@ import { CryptidThemes } from '@/constants/cryptid-theme';
 
 import { CompassControl } from '../compass-control';
 
-jest.mock('@/global.css', () => ({}));
-
 let mockReact: (() => void) | null = null;
 jest.mock('react-native-reanimated', () => {
   const { View } = jest.requireActual('react-native');

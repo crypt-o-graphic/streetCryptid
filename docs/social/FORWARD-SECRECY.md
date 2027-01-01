@@ -342,6 +342,15 @@ nothing and cost every device a write per tick.
 Received trails are deleted entirely. **Self trails stay** — locally generated, never
 decrypted from the network, bounded by §5.3.
 
+**One received position per friend is kept, beside that friend's sessions.** Opening an
+envelope spends the key that opened it, and the process that opens one (the app, a background
+runtime, an extension) is often not the one that draws it. So the open and the keep are one step
+under the state lock (`SessionManager::open_keeping`): the newest position opened from a friend is
+written to `sessions/<peer>.pos`, sealed under the same key as the sessions and bound to the peer,
+overwriting the one before. It is the position the app already kept in its own store, moved to
+where every reader of the state directory finds it; there is never a second one, and removing the
+friend's sessions (`SessionStore::remove`) removes it first.
+
 ### 4.5 Wrap set
 
 The wrap set is _recipients who are neither revoked nor lapsed_ (no fresh ratchet pub

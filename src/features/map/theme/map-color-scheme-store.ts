@@ -135,6 +135,16 @@ export function loadMapColorSchemePreference(): Promise<void> {
   return loadPromise;
 }
 
+/**
+ * The scheme in use, once the saved choice has been read. For callers outside React (the
+ * home screen widgets are handed it, `social/net/widget-data.ts`); a choice that cannot be
+ * read is the default scheme, as it is on screen.
+ */
+export async function selectedMapColorScheme(): Promise<MapColorScheme> {
+  await loadMapColorSchemePreference().catch(() => undefined);
+  return snapshot.selected;
+}
+
 export async function selectMapColorScheme(id: string): Promise<void> {
   await loadMapColorSchemePreference();
   selectedId = findMapColorScheme(id, custom, materialYou).id;

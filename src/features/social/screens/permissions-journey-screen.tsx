@@ -37,7 +37,6 @@ import { PERMISSION_STEP_COPY, PERMISSIONS_PAGE_COPY } from '@/copy/permissions'
  * location row IS the background-location disclosure Google Play requires before the OS prompt,
  * and is what is recorded for that declaration (`docs/play-store/record-location-disclosure-video.md`):
  * keep its title, its two feature cards and, off iOS, its "Turn on location" button as they are.
- * The web drivers (`store-shots`, `map-bench`, `island-preview`) find that button by its text.
  *
  * Off iOS every step offers "Not now". On iOS none does — see `permissionStepCanDecline`.
  */

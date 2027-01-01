@@ -11,13 +11,7 @@ import {
   Skia,
 } from '@shopify/react-native-skia';
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react';
-import {
-  Platform,
-  StyleSheet,
-  View,
-  type LayoutChangeEvent,
-  type ViewInstance,
-} from 'react-native';
+import { StyleSheet, View, type LayoutChangeEvent } from 'react-native';
 import { Gesture, GestureDetector } from 'react-native-gesture-handler';
 import {
   cancelAnimation,
@@ -82,34 +76,46 @@ import type {
   WorldRect,
 } from '../core/types';
 import { projectHexLattice } from '../core/hex-lattice';
-import { locateCamera } from '../core/locate-camera';
+import { frameCamera, LOCATE_STREET_ZOOM, locateCamera } from '../core/locate-camera';
 import { clusterMarkers } from '../core/marker-clusters';
 import { PLACED_OCEAN_CRYPTIDS } from '../core/ocean-cryptids';
 import type { LiveReadoutStore } from '../hooks/live-readout';
 import { useMapEngine } from '../hooks/use-map-engine';
 import { latLonToWorld } from '../core/mercator';
-import { placeNameInRegion } from '../core/readout';
+import { friendLocality } from '../core/readout';
 import { useMapPerfRunner } from '../perf/use-map-perf-runner';
 import { FriendLocator } from './friend-locator';
 import { FriendClusterPuck } from './friend-cluster-puck';
 import { FriendLocatorStack } from './friend-locator-stack';
 import { MapLabelLayer, useStableMapLabels } from './map-labels';
 import { OceanCryptidLayer } from './ocean-cryptid-layer';
-import { makeLutImage } from './region-shader';
 import { regionImageLayout } from './shader-uniforms';
 import { getRevealMaskEffect } from './reveal-mask-shader';
 import { prevRectUniform, REVEAL_TARGET } from './reveal-mask';
 import { useCameraAnimation } from './use-camera-animation';
 import { useMapRotation, useNorthAnimation } from './use-map-rotation';
-import { useRegionBundle, type RegionBundle } from './use-region-bundle';
+import {
+  advanceLayers,
+  coveredBy,
+  isWhole,
+  NO_LAYERS,
+  settleLayers,
+  wholeUnder,
+  type RegionLayers,
+} from './region-layers';
+import { useRegionBundle } from './use-region-bundle';
 import { clipLatticeFor, hexClipInner, hexClipUniforms } from './hex-clip';
 import { HexClippedImage } from './hex-clipped-image';
 import { YouLocator } from './you-locator';
 import { LoadingHexGrid } from './loading-hex-grid';
+import { useLoadingStalled } from './use-loading-stalled';
 import { SunlightLayer } from './sunlight-layer';
 
-/** Crossfade duration (ms) — fallback only, when a bundle lacks its textures. */
-const CROSSFADE_MS = 200;
+/**
+ * Crossfade duration (ms): how long new detail takes to replace what was showing under it —
+ * a sharper zoom over a stretched one, buildings on their streets, relief over the canopy.
+ */
+const CROSSFADE_MS = 260;
 /**
  * Hex-by-hex load-in duration (ms) for a region swap. The shader swaps in
  * whatever the previous layer already covered instantly and hex-loads only the
@@ -372,7 +378,17 @@ export function MapView({
    * closure every render rebuilds the pan/pinch handlers.
    */
   onInteraction?: () => void;
-  locateTarget?: { readonly requestId: number; readonly location: LatLon } | null;
+  /**
+   * Where to fly. With `frame`, the camera is set to hold all of those places (a group of
+   * friends opened together) instead of centring on `location`.
+   */
+  locateTarget?: {
+    readonly requestId: number;
+    readonly location: LatLon;
+    readonly frame?: readonly LatLon[];
+    /** Land at street zoom at least, not at the town-wide floor: a link from outside the app. */
+    readonly street?: boolean;
+  } | null;
   /**
    * Screen px on the leading edge that chrome covers (a wide window's island column). Anything the
    * map centres on is centred in the rest, and when this changes the map pans by half the change,
@@ -413,6 +429,7 @@ export function MapView({
     theme,
     dataZooms,
     region,
+    named,
     pending,
     camera,
     anchor,
@@ -498,16 +515,32 @@ export function MapView({
   const trailStrokeWidth = useDerivedValue(() => 2.5 / Math.max(0.001, k.value));
   const trailDotRadius = useDerivedValue(() => 2.8 / Math.max(0.001, k.value));
 
-  const lutImage = useMemo(() => makeLutImage(theme.canvas), [theme]);
+  // The pictures on screen, bottom to top (`region-layers.ts`), and how the newest got there.
+  const [track, setTrack] = useState<
+    RegionLayers & {
+      seq: number;
+      /** This swap uncovers ground: play the hex reveal, not the crossfade alone. */
+      reveal: boolean;
+    }
+  >({ ...NO_LAYERS, seq: 0, reveal: false });
+
+  // Every layer drawn keeps its bitmap, the whole map under a loading region included.
+  const drawnLayers = useMemo(
+    () => [track.cur, track.prev, track.base],
+    [track.cur, track.prev, track.base]
+  );
   // The newest region, rasterized off the render path (see `use-region-bundle.ts`).
-  const curBundle = useRegionBundle(region, {
-    palette: theme.canvas,
-    lutImage,
-    explorationEnabled,
-    highwaysEnabled,
-    transitEnabled,
-    structuresEnabled,
-  });
+  const curBundle = useRegionBundle(
+    region,
+    {
+      palette: theme.canvas,
+      explorationEnabled,
+      highwaysEnabled,
+      transitEnabled,
+      structuresEnabled,
+    },
+    drawnLayers
+  );
 
   const visibleLabels = useStableMapLabels(
     curBundle?.region.geometry ?? null,
@@ -543,72 +576,74 @@ export function MapView({
     commit: commitProfileCamera,
   });
 
-  // Region transition (derive-state pattern): the new bitmap fades in over the
-  // outgoing one. Opacity is a UI-thread tween — the bitmaps themselves are
-  // never re-rendered for it. The outgoing layer is RETAINED (not just for the
-  // fade) as the coverage fallback until the next region replaces it, exactly
-  // like a tile map keeps stale tiles under fresh ones.
+  // Region transition (derive-state pattern). A new picture arrives over the ones under it in
+  // one of two ways, both UI-thread tweens over bitmaps that are never re-rendered:
+  // - Where a picture is already showing, it crossfades (`CROSSFADE_MS`).
+  // - Where there is none (the loading grid), it hex-loads (`REVEAL_MS`).
+  // The layers under it are RETAINED as the coverage fallback, exactly like a tile map keeps
+  // stale tiles under fresh ones: the outgoing picture, and under a region that is still
+  // arriving in pieces, the last whole map (`region-layers.ts`).
   const curOpacity = useSharedValue(1);
-  // Reveal wipe front (uReveal): 1 = fully shown. Dropped to 0 when a cold
-  // region lands, then animated to REVEAL_TARGET so its hexes fill in.
+  // Reveal wipe front (uReveal): 1 = fully shown. Dropped to 0 when a picture with new ground
+  // lands, then animated to REVEAL_TARGET so its hexes fill in.
   const revealFront = useSharedValue(REVEAL_TARGET);
-  const [track, setTrack] = useState<{
-    cur: RegionBundle | null;
-    prev: RegionBundle | null;
-    seq: number;
-    /** This swap is a cache-miss arrival — play the hex reveal, not the crossfade. */
-    reveal: boolean;
-  }>({ cur: null, prev: null, seq: 0, reveal: false });
+  // Crossfade over shown ground during a reveal (uFade).
+  const revealFade = useSharedValue(1);
   // Whether the current layer is mid-reveal — while true it draws through the
   // reveal shader (one cheap GPU pass); on completion it hands back to a plain
   // <Image>, so there is zero residual cost once settled. Set here in the
   // derive-during-render block (not an effect) alongside `track`.
   const [revealing, setRevealing] = useState(false);
-  const endReveal = () => setRevealing(false);
+  const loadingStalled = useLoadingStalled(pending);
+  /** The swap has finished on screen: the reveal hands back, and a whole picture lets `base` go. */
+  // The tick is a state change per completed swap: it guarantees the canvas paints the final
+  // (fully opaque) frame even where shared-value updates alone don't schedule a web repaint —
+  // without it a freshly loaded map can sit blank until the first user input.
+  const [, setFadeTick] = useState(0);
+  const endSwap = () => {
+    setRevealing(false);
+    setTrack((t) => settleLayers(t));
+    setFadeTick((n) => n + 1);
+  };
   if (curBundle !== track.cur) {
-    // Every swap hex-loads in: the shader masks off whatever the previous layer
-    // already covered, so only newly-exposed ground animates (covered panning
-    // stays seamless) — no all-at-once crossfade. The plain crossfade remains
-    // only as a fallback when a bundle lacks its textures.
-    const reveal = Boolean(curBundle?.image && curBundle?.cellImage);
+    const next = advanceLayers(track, curBundle);
+    // A picture that lands wholly on a map already showing uncovers nothing: it only
+    // crossfades. That is every zoom-in over known ground, every relief upgrade and every
+    // stage of a region streaming in over the last whole map. The reveal shader and the
+    // full-screen grid under it run only when there is bare ground to fill.
+    const reveal =
+      Boolean(curBundle?.image && curBundle?.cellImage) && !coveredBy(wholeUnder(next), curBundle);
     if (reveal) {
       revealFront.value = 0; // hexes start hidden; the wipe fills them in
+      revealFade.value = 0;
       curOpacity.value = 1; // image is fully opaque — the mask controls visibility
       setRevealing(true);
     } else {
       curOpacity.value = 0; // start hidden this frame (no flash); tween starts post-commit
-      setRevealing(false); // textureless fallback drops back to the <Image> crossfade
+      setRevealing(false);
     }
-    setTrack((t) => ({ cur: curBundle, prev: t.cur, seq: t.seq + 1, reveal }));
+    setTrack({ ...next, seq: track.seq + 1, reveal });
   }
-
-  // A state tick per completed crossfade: guarantees the canvas paints the
-  // final (fully opaque) frame even where shared-value updates alone don't
-  // schedule a web repaint — without it a freshly loaded map can sit blank
-  // until the first user input.
-  const [, setFadeTick] = useState(0);
-  const bumpFadeTick = () => setFadeTick((n) => n + 1);
 
   useEffect(() => {
     if (!track.cur) return;
+    const fadeMs = reducedMotion ? 0 : CROSSFADE_MS;
     if (track.reveal) {
       curOpacity.value = 1;
       // Cancel any prior wipe so its (finished=false) callback can't end this
       // one — overlapping cold reveals are rare but must not cross-cancel.
       cancelAnimation(revealFront);
+      revealFade.value = withTiming(1, { duration: fadeMs });
       revealFront.value = withTiming(
         REVEAL_TARGET,
         { duration: reducedMotion ? 0 : REVEAL_MS },
         (fin) => {
-          if (fin) {
-            runOnJS(endReveal)();
-            runOnJS(bumpFadeTick)();
-          }
+          if (fin) runOnJS(endSwap)();
         }
       );
     } else {
-      curOpacity.value = withTiming(1, { duration: reducedMotion ? 0 : CROSSFADE_MS }, (fin) => {
-        if (fin) runOnJS(bumpFadeTick)();
+      curOpacity.value = withTiming(1, { duration: fadeMs }, (fin) => {
+        if (fin) runOnJS(endSwap)();
       });
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -618,6 +653,10 @@ export function MapView({
   // with, so no region is ever rasterized a second time.
   const curImage = track.cur?.image ?? null;
   const prevImage = track.prev?.image ?? null;
+  const baseImage = track.base?.image ?? null;
+  /** Tiles of the current region are still missing: its bitmap is clear there. */
+  const curHasHoles = (track.cur?.region.holes?.length ?? 0) > 0;
+  const prevHasHoles = (track.prev?.region.holes?.length ?? 0) > 0;
   /** Current region's cell texture — sampled by the reveal wipe for its alpha. */
   const curCellImage = track.cur?.cellImage ?? null;
 
@@ -637,6 +676,18 @@ export function MapView({
     () =>
       track.prev && viewport ? anchorRect(track.prev.region.spec.rect, drawAnchor, viewport) : null,
     [track.prev, drawAnchor, viewport]
+  );
+  const baseRect = useMemo(
+    () =>
+      track.base && viewport ? anchorRect(track.base.region.spec.rect, drawAnchor, viewport) : null,
+    [track.base, drawAnchor, viewport]
+  );
+  const baseImageRect = useMemo(
+    () =>
+      track.base && viewport
+        ? anchorRect(regionImageLayout(track.base.region.spec).rect, drawAnchor, viewport)
+        : null,
+    [track.base, drawAnchor, viewport]
   );
   const curImageRect = useMemo(
     () =>
@@ -659,9 +710,30 @@ export function MapView({
         : null,
     [curImageRect]
   );
-  // The area the outgoing layer already covered — the reveal shader swaps these
-  // pixels in instantly and only hex-loads the newly-exposed ground around them.
-  const prevRectVec = useMemo(() => prevRectUniform(prevRect), [prevRect]);
+  const prevImageRectSk = useMemo(
+    () =>
+      prevImageRect
+        ? Skia.XYWHRect(prevImageRect.x, prevImageRect.y, prevImageRect.width, prevImageRect.height)
+        : null,
+    [prevImageRect]
+  );
+  const baseImageRectSk = useMemo(
+    () =>
+      baseImageRect
+        ? Skia.XYWHRect(baseImageRect.x, baseImageRect.y, baseImageRect.width, baseImageRect.height)
+        : null,
+    [baseImageRect]
+  );
+  // The areas the layers underneath already show — the reveal shader crossfades over
+  // them and only hex-loads the newly-exposed ground around them.
+  const prevRectVec = useMemo(
+    () => prevRectUniform(prevImage ? prevRect : null),
+    [prevImage, prevRect]
+  );
+  const baseRectVec = useMemo(
+    () => prevRectUniform(baseImage ? baseRect : null),
+    [baseImage, baseRect]
+  );
 
   const selfAnchor = useMemo(
     () =>
@@ -748,18 +820,50 @@ export function MapView({
         : null,
     [track.prev, prevRect, drawAnchor, viewport, loadingLattice]
   );
-  // The skeleton may skip only what the clipped bitmap is sure to cover.
+  const baseClipLattice = useMemo(
+    () =>
+      track.base && baseRect && viewport
+        ? clipLatticeFor(
+            baseRect,
+            regionViewRect(track.base.region.spec, drawAnchor, viewport),
+            loadingLattice
+          )
+        : null,
+    [track.base, baseRect, drawAnchor, viewport, loadingLattice]
+  );
+  // A picture with tiles still missing is cut around them along the same cells (`hex-clip.ts`).
+  const curHoleLattice = curHasHoles ? loadingLattice : null;
+  const prevHoleLattice = prevHasHoles ? loadingLattice : null;
+  // The skeleton may skip only what a clipped bitmap is sure to cover: the newest picture
+  // once it is whole and has arrived, and until then the whole map under it.
   const curCovered = useMemo(
     () => (curRect && curClipLattice ? hexClipInner(curRect, curClipLattice) : curRect),
     [curRect, curClipLattice]
   );
+  const underCovered = useMemo(() => {
+    const under = wholeUnder(track);
+    if (!under) return null;
+    const [rect, lattice] =
+      under === track.prev ? [prevRect, prevClipLattice] : [baseRect, baseClipLattice];
+    return rect && lattice ? hexClipInner(rect, lattice) : rect;
+  }, [track, prevRect, prevClipLattice, baseRect, baseClipLattice]);
+  const gridCovered = !revealing && isWhole(track.cur) ? curCovered : underCovered;
   const revealHexUniforms = useMemo(
-    () => (curRect ? hexClipUniforms(curRect, curClipLattice) : hexClipUniforms(ZERO_RECT, null)),
-    [curRect, curClipLattice]
+    () =>
+      curRect
+        ? hexClipUniforms(curRect, curClipLattice, curHoleLattice)
+        : hexClipUniforms(ZERO_RECT, null),
+    [curRect, curClipLattice, curHoleLattice]
   );
   const revealUniforms = useDerivedValue(
-    () => ({ uReveal: revealFront.value, uPrevRect: prevRectVec, ...revealHexUniforms }),
-    [prevRectVec, revealHexUniforms]
+    () => ({
+      uReveal: revealFront.value,
+      uFade: revealFade.value,
+      uPrevRect: prevRectVec,
+      uBaseRect: baseRectVec,
+      ...revealHexUniforms,
+    }),
+    [prevRectVec, baseRectVec, revealHexUniforms]
   );
   const locatorClusters = useMemo(
     () => clusterMarkers(locatorAnchors, CLUSTER_OVERLAP_PX / committedScale),
@@ -792,12 +896,9 @@ export function MapView({
     return {
       id: friend.id,
       location: friend.location,
-      name:
-        region && region.spec.tileZoom >= 10
-          ? placeNameInRegion(region.places, region.spec.rect, friend.location)
-          : null,
+      name: friendLocality(named, friend.location),
     };
-  }, [friends, region, selectedFriendId]);
+  }, [friends, named, selectedFriendId]);
   useEffect(() => {
     onFriendPlace?.(friendPlace);
   }, [friendPlace, onFriendPlace]);
@@ -869,14 +970,26 @@ export function MapView({
         anchor,
         viewport,
         centerBeside(
-          locateCamera(
-            current,
-            latLonToWorld(locateTarget.location),
-            viewport,
-            region?.spec ?? null,
-            zoomFloor,
-            Math.max(zoomCeiling, zoomFloor)
-          ),
+          locateTarget.frame && locateTarget.frame.length > 1
+            ? {
+                ...frameCamera(
+                  locateTarget.frame.map(latLonToWorld),
+                  viewport,
+                  zoomFloor,
+                  Math.max(zoomCeiling, zoomFloor)
+                ),
+                // Like any locate: which way up the map is stays the user's.
+                rotation: current.rotation,
+              }
+            : locateCamera(
+                current,
+                latLonToWorld(locateTarget.location),
+                viewport,
+                region?.spec ?? null,
+                zoomFloor,
+                Math.max(zoomCeiling, zoomFloor),
+                locateTarget.street ? LOCATE_STREET_ZOOM : undefined
+              ),
           framedBesideRef.current
         )
       ),
@@ -1335,48 +1448,8 @@ export function MapView({
     reducedMotion,
   ]);
 
-  // Desktop web: wheel / trackpad zoom at the cursor, like Google Maps. RN Web's
-  // <View> doesn't forward an onWheel prop to the DOM node, so bind a non-passive
-  // native 'wheel' listener to the container element directly.
-  const containerRef = useRef<ViewInstance | null>(null);
-  const wheelCommitTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
-  useEffect(() => {
-    if (Platform.OS !== 'web' || !limits) return;
-    const node = containerRef.current as unknown as HTMLElement | null;
-    if (!node || typeof node.addEventListener !== 'function') return;
-    const onWheel = (e: WheelEvent) => {
-      e.preventDefault();
-      // Web runs worklets on this thread, so this stops a running camera animation synchronously.
-      stopMotion();
-      const rect = node.getBoundingClientRect();
-      const factor = Math.pow(2, -e.deltaY / 480); // one notch (±100) ≈ ±15% scale
-      const focal = unrotatePoint(
-        e.clientX - rect.left,
-        e.clientY - rect.top,
-        rotation.value,
-        limits.viewW / 2,
-        limits.viewH / 2
-      );
-      const t = applyPinch(
-        { k: k.value, tx: tx.value, ty: ty.value },
-        factor,
-        focal.x,
-        focal.y,
-        turnedLimits(limits, rotation.value)
-      );
-      k.value = t.k;
-      tx.value = t.tx;
-      ty.value = t.ty;
-      if (wheelCommitTimer.current) clearTimeout(wheelCommitTimer.current);
-      wheelCommitTimer.current = setTimeout(() => commit(t, rotation.value), 180);
-    };
-    node.addEventListener('wheel', onWheel, { passive: false });
-    return () => node.removeEventListener('wheel', onWheel);
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [limits, commit, stopMotion, rotation]);
-
   // Derived (not the raw shared value): Skia's prop binding tracks derived
-  // values reliably on every platform, including web.
+  // values reliably on every platform.
   const curOpacityValue = useDerivedValue(() => curOpacity.value);
 
   const onLayout = (e: LayoutChangeEvent) => {
@@ -1388,7 +1461,6 @@ export function MapView({
 
   return (
     <View
-      ref={containerRef}
       style={[styles.fill, { backgroundColor: theme.chrome.bg }]}
       onLayout={onLayout}
       testID="map-view"
@@ -1433,22 +1505,32 @@ export function MapView({
                     {loadingRect && loadingLattice && (
                       <LoadingHexGrid
                         rect={loadingRect}
-                        covered={revealing || !curImage ? null : curCovered}
+                        covered={gridCovered}
                         lattice={loadingLattice}
                         loading={Boolean(pending) || revealing}
+                        stalled={loadingStalled && !revealing}
                         reducedMotion={reducedMotion}
                         ink={theme.canvas.streetLabel}
                       />
                     )}
-                    {/* Retained coverage layer — stays under the reveal now: the wipe
-                      swaps its pixels in instantly where prev already covered
-                      (uPrevRect), so only the newly-exposed ground hex-loads in. */}
+                    {/* Retained coverage layers, under the newest picture: the last whole map
+                        while a region is still arriving in pieces, then the outgoing picture.
+                        The reveal crossfades over what they show and hex-loads the rest. */}
+                    {baseImage && baseRect && baseImageRect && (
+                      <HexClippedImage
+                        image={baseImage}
+                        rect={baseRect}
+                        imageRect={baseImageRect}
+                        lattice={baseClipLattice}
+                      />
+                    )}
                     {prevImage && prevRect && prevImageRect && (
                       <HexClippedImage
                         image={prevImage}
                         rect={prevRect}
                         imageRect={prevImageRect}
                         lattice={prevClipLattice}
+                        holes={prevHoleLattice}
                       />
                     )}
                     {curImage &&
@@ -1456,9 +1538,8 @@ export function MapView({
                       curImageRect &&
                       (revealing && revealEffect && curCellImage && curRectSk && curImageRectSk ? (
                         // Hex load-in: paint the finished bitmap through the reveal
-                        // wipe (one cheap GPU pass). Pixels prev already covered swap
-                        // in instantly; only new ground animates. Bounded to curRect;
-                        // hands back to <Image> the instant the wipe completes.
+                        // wipe (one cheap GPU pass). Bounded to curRect; hands back to
+                        // <Image> the instant the wipe completes.
                         <Rect
                           x={curRect.x}
                           y={curRect.y}
@@ -1468,6 +1549,18 @@ export function MapView({
                           <Shader source={revealEffect} uniforms={revealUniforms}>
                             <ImageShader image={curImage} rect={curImageRectSk} fit="fill" />
                             <ImageShader image={curCellImage} rect={curRectSk} fit="fill" />
+                            {/* Only their alpha is read, and only inside uPrevRect / uBaseRect;
+                                with no such layer that rect is empty and any image will do. */}
+                            <ImageShader
+                              image={prevImage ?? curImage}
+                              rect={(prevImage && prevImageRectSk) || curImageRectSk}
+                              fit="fill"
+                            />
+                            <ImageShader
+                              image={baseImage ?? curImage}
+                              rect={(baseImage && baseImageRectSk) || curImageRectSk}
+                              fit="fill"
+                            />
                           </Shader>
                         </Rect>
                       ) : (
@@ -1476,6 +1569,7 @@ export function MapView({
                           rect={curRect}
                           imageRect={curImageRect}
                           lattice={curClipLattice}
+                          holes={curHoleLattice}
                           opacity={curOpacityValue}
                         />
                       ))}
