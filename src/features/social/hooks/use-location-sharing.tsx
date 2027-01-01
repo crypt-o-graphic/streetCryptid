@@ -776,8 +776,16 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       const startedAt = Date.now();
       void locateNow({ prompt: false }).finally(() => catchUp.selfSettled(startedAt));
     };
-    catchUp.start(AppState.currentState !== 'background');
+    const pullAfterAway = (leftAt: number): void => {
+      // Before `ready` there is no node to ask, and init pulls by itself when it gets there.
+      const service = serviceRef.current;
+      if (service && isServiceReady(supervisor.lifecycle)) void service.syncAfterAway(leftAt);
+    };
+    const mountedAfter = catchUp.start(AppState.currentState !== 'background');
     locate();
+    // No `no-friends` here: a fresh mount has not read its friends yet, and the init effect says so
+    // once it has.
+    if (mountedAfter !== null) pullAfterAway(mountedAfter);
     const subscription = AppState.addEventListener('change', (next) => {
       if (next === 'background') {
         catchUp.left();
@@ -787,9 +795,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       if (leftAt === null) return;
       locate();
       if (friendCount.current === 0) catchUp.release('no-friends');
-      // Before `ready` there is no node to ask, and init pulls by itself when it gets there.
-      const service = serviceRef.current;
-      if (service && isServiceReady(supervisor.lifecycle)) void service.syncAfterAway(leftAt);
+      pullAfterAway(leftAt);
     });
     return () => subscription.remove();
   }, [locateNow]);

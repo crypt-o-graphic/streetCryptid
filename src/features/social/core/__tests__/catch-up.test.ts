@@ -117,6 +117,41 @@ describe('CatchUpGate', () => {
     expect(gate.isHolding()).toBe(false);
   });
 
+  // Android: the activity is destroyed, the process is not, and the next activity's `active` fires
+  // before the provider it mounts has subscribed. 2026-12-31, Pixel 10.
+  it('takes a mount on screen for the return nobody heard', () => {
+    open();
+    away(60_000);
+    jest.advanceTimersByTime(900);
+    gate.left();
+    const left = Date.now();
+    jest.advanceTimersByTime(12 * 3_600_000);
+    expect(gate.start(true)).toBe(left);
+    jest.advanceTimersByTime(CATCH_UP_MAX_MS);
+    expect(gate.isHolding()).toBe(false);
+    expect(reports).toMatchObject([{ trigger: 'resume', outcome: 'timeout' }]);
+  });
+
+  it('holds for a mount on screen after a real absence, and not after a quick one', () => {
+    open();
+    gate.left();
+    jest.advanceTimersByTime(CATCH_UP_AFTER_AWAY_MS - 1);
+    expect(gate.start(true)).toBeNull();
+    expect(gate.isHolding()).toBe(false);
+    gate.left();
+    jest.advanceTimersByTime(CATCH_UP_AFTER_AWAY_MS);
+    expect(gate.start(true)).not.toBeNull();
+    expect(gate.isHolding()).toBe(true);
+  });
+
+  it('keeps waiting for the screen when it remounts off it', () => {
+    open();
+    gate.left();
+    jest.advanceTimersByTime(60_000);
+    expect(gate.start(false)).toBeNull();
+    expect(gate.returned()).not.toBeNull();
+  });
+
   it('releases once and tells its subscribers', () => {
     const heard = jest.fn();
     gate.subscribe(heard);

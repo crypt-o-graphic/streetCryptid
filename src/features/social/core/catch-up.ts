@@ -19,6 +19,10 @@
  * - A pull that began before the app left says nothing about now, however recently it ended: iOS
  *   freezes one mid-flight and it fails, or lands, the moment the app is back.
  * - Off screen no clock runs. Leaving during a hold restarts it on the way back.
+ * - A mount on screen is a way back too. Android destroys the activity and keeps the process, and
+ *   the next one reports `active` before the provider it mounts is listening. On 2026-12-31 a
+ *   Pixel 10 was left 0.9 s into a hold; the next two openings never heard `active`, no clock ran,
+ *   and the friends list shimmered until the app was backgrounded and reopened.
  */
 export const CATCH_UP_MAX_MS = 3_000;
 export const CATCH_UP_SELF_WAIT_MS = 1_000;
@@ -65,12 +69,16 @@ export class CatchUpGate {
     };
   };
 
-  /** Begin the launch hold. Idempotent: a remount must not start it again. */
-  start(onScreen: boolean): void {
-    if (this.started) return;
+  /**
+   * The provider mounted. The first time begins the launch hold; a remount must not start that
+   * again, but one on screen after the app had left it is a return, and answers as `returned` does.
+   */
+  start(onScreen: boolean): number | null {
+    if (this.started) return onScreen ? this.returned() : null;
     this.started = true;
     if (onScreen) this.hold('launch');
     else this.leftAt = Date.now();
+    return null;
   }
 
   /** The app left the screen. */
