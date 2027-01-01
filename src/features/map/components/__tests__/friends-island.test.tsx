@@ -73,7 +73,8 @@ describe('FriendsIsland', () => {
     onSelect = jest.fn(),
     onOpenProfile = jest.fn(),
     onOpenPairing = jest.fn(),
-    updating = false
+    updating = false,
+    isUpdating: (friendId: string) => boolean = () => updating
   ) {
     act(() => {
       renderer = create(
@@ -81,6 +82,7 @@ describe('FriendsIsland', () => {
           friends={friends}
           minimized={false}
           updating={updating}
+          isUpdating={isUpdating}
           onOpenPairing={onOpenPairing}
           onOpenProfile={onOpenProfile}
           onSelect={onSelect}
@@ -128,6 +130,7 @@ describe('FriendsIsland', () => {
             friends={[friend, mothman]}
             minimized={false}
             updating={false}
+            isUpdating={() => false}
             onOpenPairing={jest.fn()}
             onOpenProfile={jest.fn()}
             onSelect={jest.fn()}
@@ -211,6 +214,23 @@ describe('FriendsIsland', () => {
     expect(onSelect).toHaveBeenCalledWith(lowBattery.id);
   });
 
+  it('shows a friend whose newest position is in while the others still wait', () => {
+    render(
+      [mothman, noSignal],
+      undefined,
+      undefined,
+      undefined,
+      true,
+      (friendId) => friendId !== mothman.id
+    );
+    expect(findText(renderer, '320 M')).toHaveLength(1);
+    expect(findText(renderer, mothman.status)).toHaveLength(1);
+    expect(findText(renderer, noSignal.status)).toHaveLength(0);
+    // The count is about everyone, so it waits for everyone.
+    expect(findText(renderer, '1 NEARBY')).toHaveLength(0);
+    expect(renderer.root.findAllByType('HexShimmer' as never)).toHaveLength(2);
+  });
+
   it('does not shimmer over an empty roster', () => {
     render([], undefined, undefined, undefined, true);
 
@@ -258,6 +278,7 @@ describe('FriendsIsland', () => {
           friends={friends}
           minimized={false}
           updating={false}
+          isUpdating={() => false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}
@@ -297,6 +318,7 @@ describe('FriendsIsland', () => {
           friends={friends}
           minimized={false}
           updating={false}
+          isUpdating={() => false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}
@@ -398,6 +420,7 @@ describe('FriendsIsland', () => {
           friends={[mothman, jackalope]}
           minimized
           updating={false}
+          isUpdating={() => false}
           onOpenPairing={jest.fn()}
           onOpenProfile={jest.fn()}
           onSelect={jest.fn()}

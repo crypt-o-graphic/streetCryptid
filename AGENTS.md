@@ -1318,11 +1318,15 @@ out.png` diffs a change against a picture taken before it. Three things are draw
 - **An open never states old positions as current, and never blocks the map for the new ones**
   (`social/core/catch-up.ts`, `HexShimmer`, span `app.catch_up`). At launch and after 20 s away the
   FRIENDS tab, the roster's count, statuses and distances, and an open friend's status line shimmer
-  until friends' newest positions are in, 3 s at most. It was a full-screen cover first, which
-  blocked a map that can be used meanwhile. What it waits for is the STASH's answer
-  (p90 under 1 s), which the node announces as an `onReplicaChanged` with no authors, and not the end
-  of `syncLatest`, which waits on friends' sleeping phones (p90 25 s). Do not raise the limit or wait
-  for anything else there. `syncAfterAway` never joins a pull from before the app left: iOS froze it.
+  until friends' newest positions are in. It was a full-screen cover first, which
+  blocked a map that can be used meanwhile. A friend's own row stops as soon as their entry has been
+  read in (`onFriendsRead`); everyone else's stops at the STASH's answer, which the node announces as
+  an `onReplicaChanged` with no authors when the stash has answered or its 8 s are up, and not at
+  the end of `syncLatest`, which waits on friends' sleeping phones (p90 25 s). `CATCH_UP_MAX_MS`
+  (12 s) is a backstop above that 8 s, not the usual ending: at 3 s it gave up on 31 of 183 opens in
+  a week, and showed as current the very positions the shimmer exists to hide. Do not lower it
+  below the stash's budget. `syncAfterAway` never joins a pull from before the app left: iOS froze
+  it. Android rebuilds the screen in a living process, so a mount on screen counts as a return.
 - **Buildings come from z14 tiles only** (`BUILDING_TILE_ZOOM`). OpenMapTiles merges z13 buildings
   into simplified block-sized unions; drawn as footprints (the z13 overview stage of a z14 stream)
   they were a field of ragged blobs. `DATA_ZOOM_FULL_DETAIL_ZOOM` is 14 so everyday street zooms

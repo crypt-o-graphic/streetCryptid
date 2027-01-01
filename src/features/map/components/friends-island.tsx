@@ -50,6 +50,8 @@ interface FriendsIslandProps {
    * claiming anything about now. The friends themselves stay, and stay tappable.
    */
   readonly updating: boolean;
+  /** Whether that is still true of this friend. Their row stops shimmering when theirs is in. */
+  isUpdating(friendId: string): boolean;
   onSelect(friendId: string): void;
   onOpenProfile(friendId: string): void;
   /** Opens the pairing screen. Rendered as the one glyph beside the count. */
@@ -158,7 +160,7 @@ function FriendsHeaderRow({ friends, theme, updating, onOpenPairing }: FriendsIs
   );
 }
 
-function FriendsRows({ friends, theme, updating, onSelect, onOpenProfile }: FriendsIslandProps) {
+function FriendsRows({ friends, theme, isUpdating, onSelect, onOpenProfile }: FriendsIslandProps) {
   const { chrome } = theme;
   const { distanceUnit, ready: displayPreferencesReady } = useDisplayPreferences();
   const sortedFriends = [...friends].sort((a, b) => Number(b.online) - Number(a.online));
@@ -175,7 +177,7 @@ function FriendsRows({ friends, theme, updating, onSelect, onOpenProfile }: Frie
           onOpenProfile={onOpenProfile}
           onSelect={onSelect}
           theme={theme}
-          updating={updating}
+          updating={isUpdating(friend.id)}
         />
       ))}
     </View>

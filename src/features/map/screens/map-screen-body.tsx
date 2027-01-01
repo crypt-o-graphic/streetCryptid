@@ -125,7 +125,7 @@ export default function MapScreenBody() {
     trail,
     friends,
     locationStatus,
-    catchingUp,
+    catchUp,
     snapshot,
     locateNow,
     toggleShare,
@@ -524,7 +524,10 @@ export default function MapScreenBody() {
   const mapReleased = useMapReleased();
   // What we hold about friends is from before this open. Already true while the map is released,
   // so coming back starts shimmering instead of flashing the old roster first.
-  const updating = friends.length > 0 && (catchingUp || mapReleased);
+  const updating = friends.length > 0 && (catchUp.holding || mapReleased);
+  // Friend by friend: one whose newest position is in says so while the others still wait.
+  const isUpdating = (friendId: string) =>
+    updating && (mapReleased || !catchUp.current.has(friendId));
   // A link that names friends (a tap on a widget: `+native-intent.tsx`) opens the FRIENDS tab
   // at once and flies when the map knows where any of them is, which on a cold start is after
   // the link. One friend is `?friend=`, which also selects them above; several are a stop on
@@ -590,7 +593,7 @@ export default function MapScreenBody() {
     if (locateTarget) setLocateTarget(null);
   } else if (!storedAnchor.settled && mapReady && selfFix && !sessionFocus) {
     // (Not when the session opened on a friend: that camera belongs to them.)
-    const settled = hasLiveSelfFix && !catchingUp;
+    const settled = hasLiveSelfFix && !catchUp.selfPending;
     if (!storedAnchor.fix) {
       setStoredAnchor({ fix: selfFix, settled });
     } else if (hasLiveSelfFix) {
@@ -698,6 +701,7 @@ export default function MapScreenBody() {
     onSelect: focusRosterFriend,
     theme,
     updating,
+    isUpdating,
   });
   // In the drawer the roster's title row floats over its list (see `MapDrawer`'s `header`).
   const drawerRoster = !detailPresence && rosterOpen;
@@ -727,7 +731,7 @@ export default function MapScreenBody() {
         sharing={detailSharing}
         stashEndpointId={snapshot?.stash.endpointId ?? null}
         theme={theme}
-        updating={updating}
+        updating={isUpdating(detailPresence.friend.endpointId)}
       />
     ) : (
       <FriendsIsland {...rosterProps(bodyMinimized)} />
@@ -804,7 +808,7 @@ export default function MapScreenBody() {
         visible={
           widgetsIntro.visible &&
           focused &&
-          !catchingUp &&
+          !catchUp.holding &&
           locationStatus !== 'starting' &&
           locationStatus !== 'permission-denied'
         }
