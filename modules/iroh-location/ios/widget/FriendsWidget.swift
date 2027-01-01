@@ -712,7 +712,7 @@ struct GroundWidget: Widget {
       provider: Provider(asks: { GroundView.asks($0, $1, dark: Appearance.isDark) })
     ) { GroundView(entry: $0) }
     .configurationDisplayName("Your map")
-    .description("See how much you’ve explored.")
+    .description("See where you’ve been!")
     .supportedFamilies([.systemSmall, .systemMedium, .accessoryCircular, .accessoryInline])
     .contentMarginsDisabled()
   }
@@ -813,7 +813,7 @@ struct FriendsWidget: Widget {
       kind: "sc.friends", intent: ChooseFriends.self, provider: ChosenFriendsProvider()
     ) { FriendsView(entry: $0) }
     .configurationDisplayName("Friends")
-    .description("See where your friends are.")
+    .description("Pick three friends! See what they’re doing")
     .supportedFamilies([.systemMedium])
     .contentMarginsDisabled()
   }
@@ -909,7 +909,7 @@ struct FriendsMapWidget: Widget {
         asks: { FriendsMapView.asks($0, $1, dark: Appearance.isDark) }, dwell: 5 * 60)
     ) { FriendsMapView(entry: $0, dark: Appearance.isDark) }
     .configurationDisplayName("Friends map")
-    .description("Cycles through everywhere your friends are.")
+    .description("Shows you your friends in the world")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     .contentMarginsDisabled()
   }
@@ -1053,7 +1053,7 @@ struct FriendMapWidget: Widget {
       kind: "sc.friend-map", intent: ChooseFriend.self, provider: ChosenFriendProvider()
     ) { FriendMapView(entry: $0, dark: Appearance.isDark) }
     .configurationDisplayName("Friend map")
-    .description("One friend on the map.")
+    .description("Pick one friend and see where they are")
     .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     .contentMarginsDisabled()
   }
@@ -1166,7 +1166,7 @@ struct FriendTileWidget: Widget {
       kind: "sc.friend", intent: ChooseFriend.self, provider: ChosenTileProvider()
     ) { FriendTileView(entry: $0) }
     .configurationDisplayName("Friend")
-    .description("See where one friend is.")
+    .description("Pick one friend and see where they are")
     .supportedFamilies([.systemSmall, .accessoryRectangular, .accessoryCircular])
     .contentMarginsDisabled()
   }

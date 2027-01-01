@@ -4,8 +4,9 @@
     "strict": true,
     "types": ["jest", "node"],
     "paths": {
-      "@/*": ["./src/*"],
+      // Before "@/*": jest-expo turns these into a list where the first match wins.
       "@/assets/*": ["./assets/*"],
+      "@/*": ["./src/*"],
       "cryptid-generator": ["./modules/cryptid-generator/index.ts"],
       "iroh-location": ["./modules/iroh-location/index.ts"]
     }

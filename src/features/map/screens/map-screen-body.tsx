@@ -64,8 +64,8 @@ import {
   isPresenceOnline,
   isPresenceStale,
 } from '@/features/social/core/presence';
-import { RepeatersIntroSheet } from '@/features/repeaters/components/repeaters-intro-sheet';
-import { useRepeatersIntro } from '@/features/repeaters/hooks/use-repeaters-intro';
+import { WidgetsIntroSheet } from '@/features/widgets/components/widgets-intro-sheet';
+import { useWidgetsIntro } from '@/features/widgets/hooks/use-widgets-intro';
 import { SharingMutedBanner } from '@/features/social/components/sharing-muted-banner';
 import type { LocationFix } from '@/features/social/core/types';
 import { useLocationSharing } from '@/features/social/hooks/use-location-sharing';
@@ -104,7 +104,7 @@ export default function MapScreenBody() {
   const theme = useMapTheme();
   const insets = useSafeAreaInsets();
   const router = useRouter();
-  const repeatersIntro = useRepeatersIntro();
+  const widgetsIntro = useWidgetsIntro();
   const focused = useIsFocused();
   const { profile } = useCryptidProfile();
   const params = useLocalSearchParams<{
@@ -798,21 +798,17 @@ export default function MapScreenBody() {
           </View>
         )}
       </View>
-      {/* The repeaters announcement opens by itself, once per install, on a map that is in front and
+      {/* The widgets announcement opens by itself, once per install, on a map that is in front and
           past startup. The muted banner goes first: this waits for as long as that applies. */}
-      <RepeatersIntroSheet
+      <WidgetsIntroSheet
         visible={
-          repeatersIntro.visible &&
+          widgetsIntro.visible &&
           focused &&
           !catchingUp &&
           locationStatus !== 'starting' &&
           locationStatus !== 'permission-denied'
         }
-        onDismiss={repeatersIntro.dismiss}
-        onOpenSettings={() => {
-          repeatersIntro.dismiss();
-          router.push('/settings/repeaters' as Href);
-        }}
+        onDismiss={widgetsIntro.dismiss}
       />
       {rail && !island.column ? controls : null}
       {island.column ? (
