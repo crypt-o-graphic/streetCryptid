@@ -536,6 +536,54 @@ describe('LocationSharingService — durable trail wiring', () => {
     mockHolder.mod.syncLatest = record;
   });
 
+  it('says whose positions are in, friend by friend, before the stash has answered for all', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const read: { ids: readonly string[]; heardAt: number; seq: number | undefined }[] = [];
+    svc.onFriendsRead((ids, heardAt) => {
+      void svc.friendLatest().then((latest) => read.push({ ids, heardAt, seq: latest.at(0)?.seq }));
+    });
+
+    mockHolder.mod.trailFixes.push({
+      author: friend.endpointId,
+      seq: 5,
+      fix: { lat: 10, lon: 20, accuracyM: 3, headingDeg: 0, ts: 999 },
+    });
+    const at = Date.now();
+    mockHolder.mod.emit('onReplicaChanged', { authors: [friend.endpointId] });
+    mockHolder.mod.emit('onReplicaChanged', { authors: [friend.endpointId, 'a-stranger'] });
+    await new Promise((r) => setTimeout(r, TRAIL_CHANGE_COALESCE_MS + 50));
+    await flush();
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ ids: [friend.endpointId], seq: 5 });
+    // When it was heard, not when it was read: a return in between must be able to tell.
+    expect(read[0].heardAt - at).toBeLessThan(TRAIL_CHANGE_COALESCE_MS);
+  });
+
+  it('stores only the newest of a backlog', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const stored = jest.spyOn(
+      (svc as unknown as { trail: { recordFriendLatest(point: unknown): Promise<void> } }).trail,
+      'recordFriendLatest'
+    );
+    // Out of order, as a held batch and the session store's own newest can be.
+    for (const seq of [1, 2, 4, 3]) {
+      mockHolder.mod.trailFixes.push({
+        author: friend.endpointId,
+        seq,
+        fix: { lat: seq, lon: 20, accuracyM: 3, headingDeg: 0, ts: 1_000 + seq },
+      });
+    }
+    await svc.syncTrail(0);
+    expect(stored).toHaveBeenCalledTimes(1);
+    expect((await svc.friendLatest()).map((point) => point.seq)).toEqual([4]);
+  });
+
   it('does not join a pull from before the app left', async () => {
     const svc = makeService();
     await svc.init('@me', 'mothman');

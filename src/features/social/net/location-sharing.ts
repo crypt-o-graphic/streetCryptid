@@ -721,6 +721,9 @@ export class LocationSharingService {
   private readonly localFixListeners = new Set<LocalFixListener>();
   private readonly trailChangeListeners = new Set<TrailChangeListener>();
   private readonly caughtUpListeners = new Set<(pullStartedAt: number) => void>();
+  private readonly friendsReadListeners = new Set<
+    (friendIds: readonly string[], heardAt: number) => void
+  >();
   /** Pending coalesced trail-change fan-out; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private trailChangeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -744,6 +747,8 @@ export class LocationSharingService {
   private replicaSub: Removable | null = null;
   /** Pending coalesced replica read; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private replicaRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Whose entries the next coalesced read is for, and when the first of them was announced. */
+  private replicaRefreshFor = { authors: new Set<string>(), heardAt: 0 };
   private ratchetActivity: Record<string, RatchetActivity> = {};
 
   // Bilateral pairing / nearby discovery runtime.
@@ -3124,6 +3129,17 @@ export class LocationSharingService {
     };
   }
 
+  /**
+   * Subscribe to "these friends' newest positions are in the local store", friend by friend, with
+   * when the node announced them. What a pull brings for everyone is {@link onCaughtUp}.
+   */
+  onFriendsRead(listener: (friendIds: readonly string[], heardAt: number) => void): () => void {
+    this.friendsReadListeners.add(listener);
+    return () => {
+      this.friendsReadListeners.delete(listener);
+    };
+  }
+
   private notifyCaughtUp(pullStartedAt: number): void {
     this.caughtUpListeners.forEach((listener) => listener(pullStartedAt));
   }
@@ -3195,6 +3211,10 @@ export class LocationSharingService {
 
     let recoveredFriendFixes = 0;
     const opened = new Set<string>();
+    // Only the newest of each friend's is stored. Everything the node opened while nobody read
+    // comes in one batch, and a friend has one current fix: on 2027-01-01 a Pixel 10 opened after
+    // a night wrote 176 of them one by one, 9.6 s in which the roster could not be shown.
+    const newest = new Map<string, Parameters<TrailStore['recordFriendLatest']>[0]>();
     for (const nf of events) {
       if (known.has(nf.author)) {
         opened.add(nf.author);
@@ -3222,7 +3242,10 @@ export class LocationSharingService {
       // the entry we already hold — the store is last-write-wins regardless, but skipping here is
       // what stops every replica notification re-writing and re-rendering the same slot.
       if (nf.fix.ts < sinceTs) continue;
-      const seen = this.replicaWatermarks.get(nf.author);
+      const queued = newest.get(nf.author);
+      const seen = queued
+        ? { ts: queued.fix.ts, seq: queued.seq }
+        : this.replicaWatermarks.get(nf.author);
       if (seen && (nf.fix.ts < seen.ts || (nf.fix.ts === seen.ts && nf.seq <= seen.seq))) continue;
 
       if (selfId && nf.author === selfId) {
@@ -3240,6 +3263,7 @@ export class LocationSharingService {
         // workaround: it is the same fix, after the same gate, that actually went on the wire.
         // `recordLocalFix` ignores anything older than what it holds, so replays cost nothing.
         this.recordLocalFix(fix);
+        this.replicaWatermarks.set(nf.author, { ts: nf.fix.ts, seq: nf.seq });
       } else if (known.has(nf.author)) {
         // A peer is named only for a slot that was actually DELIVERED into the replica since the
         // last read; an entry that was already there produces no attribution and stays the coarse
@@ -3270,7 +3294,7 @@ export class LocationSharingService {
             },
           })
           .end();
-        await this.trail.recordFriendLatest({
+        newest.set(nf.author, {
           author: nf.author,
           seq: nf.seq,
           fix,
@@ -3279,12 +3303,13 @@ export class LocationSharingService {
           ...(nf.viaPeer ? { viaPeer: nf.viaPeer } : {}),
         });
         recoveredFriendFixes += 1;
-      } else {
-        // An author we no longer pool with. Their slot is still replicated until the namespace is
-        // dropped; storing it would resurrect a removed friend's dot.
-        continue;
       }
-      this.replicaWatermarks.set(nf.author, { ts: nf.fix.ts, seq: nf.seq });
+      // Anyone else is an author we no longer pool with. Their slot is still replicated until the
+      // namespace is dropped; storing it would resurrect a removed friend's dot.
+    }
+    for (const point of newest.values()) {
+      await this.trail.recordFriendLatest(point);
+      this.replicaWatermarks.set(point.author, { ts: point.fix.ts, seq: point.seq });
     }
     // Not awaited: a publish can wait on the network, and this read is what paints the map.
     void this.introduceAgain(opened);
@@ -4441,11 +4466,24 @@ export class LocationSharingService {
     ) {
       return;
     }
-    if (this.replicaRefreshTimer !== null) return;
-    this.replicaRefreshTimer = setTimeout(() => {
-      this.replicaRefreshTimer = null;
-      void this.readReplicaInto('trail.refresh.replica', { 'replica.authors': authors.length });
-    }, TRAIL_CHANGE_COALESCE_MS);
+    if (this.replicaRefreshTimer === null) {
+      this.replicaRefreshFor = { authors: new Set(), heardAt: Date.now() };
+      this.replicaRefreshTimer = setTimeout(() => {
+        this.replicaRefreshTimer = null;
+        void this.readAnnounced();
+      }, TRAIL_CHANGE_COALESCE_MS);
+    }
+    for (const author of authors) this.replicaRefreshFor.authors.add(author);
+  }
+
+  private async readAnnounced(): Promise<void> {
+    const { authors, heardAt } = this.replicaRefreshFor;
+    const read = await this.readReplicaInto('trail.refresh.replica', {
+      'replica.authors': authors.size,
+    });
+    if (!read) return;
+    const friendIds = [...authors].filter((author) => this.state.friends[author]);
+    this.friendsReadListeners.forEach((listener) => listener(friendIds, heardAt));
   }
 
   /**
@@ -4465,9 +4503,9 @@ export class LocationSharingService {
 
   /**
    * Read the replica into the trail store and repaint, under one span. A replica read only, never
-   * a dial: whatever landed is already on this device.
+   * a dial: whatever landed is already on this device. False if it could not be read.
    */
-  private async readReplicaInto(name: string, attributes: Attributes): Promise<void> {
+  private async readReplicaInto(name: string, attributes: Attributes): Promise<boolean> {
     const span = getTelemetry().startSpan(name, { attributes });
     try {
       const recovered = await this.refreshTrailFromReplica(0);
@@ -4475,9 +4513,11 @@ export class LocationSharingService {
       span.setStatus('ok');
       this.notifyTrailChanged();
       this.emit();
+      return true;
     } catch (error) {
       span.recordError(error);
       span.setStatus('error', error instanceof Error ? error.message : String(error));
+      return false;
     } finally {
       span.end();
     }
