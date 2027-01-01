@@ -10,7 +10,7 @@ import {
   useWidgetsIntro,
   widgetsAvailable,
 } from '../../hooks/use-widgets-intro';
-import { addWidgetSteps, WIDGETS_INTRO_CARDS, WidgetsIntroSheet } from '../widgets-intro-sheet';
+import { WIDGETS_INTRO_CARDS, WidgetsIntroSheet } from '../widgets-intro-sheet';
 
 jest.mock('@/features/social/components/pressable-action', () => ({
   PressableAction: jest.requireActual('react-native').Pressable,
@@ -99,12 +99,6 @@ describe('widgets intro', () => {
     expect(widgetsAvailable('ios', '16.7.2')).toBe(false);
     expect(widgetsAvailable('ios', '17.0')).toBe(true);
     expect(widgetsAvailable('android', 26)).toBe(true);
-  });
-
-  it('says where each system keeps its widget picker', () => {
-    expect(addWidgetSteps('ios', '17.5')).toContain('tap +');
-    expect(addWidgetSteps('ios', '27.2')).toContain('tap Edit, then Add Widget');
-    expect(addWidgetSteps('android', 36)).toContain('tap Widgets');
   });
 
   it('shows every widget in the sheet, and every way out dismisses it', () => {

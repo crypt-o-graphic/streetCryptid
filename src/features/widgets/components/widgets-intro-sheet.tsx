@@ -1,7 +1,6 @@
 import { Image, type ImageSource } from 'expo-image';
 import {
   Modal,
-  Platform,
   Pressable,
   ScrollView,
   StyleSheet,
@@ -23,8 +22,8 @@ import {
 const WIDE = 700 / 360;
 const SMALL = 340 / 360;
 
-/** Below this the full-size sheet (about 430 pt) would run off the top. */
-const SHORT_WINDOW = 520;
+/** Below this the full-size sheet (about 370 pt) would run off the top. */
+const SHORT_WINDOW = 460;
 
 /**
  * The widgets on show, in the order they scroll past. Names and descriptions are the ones the
@@ -41,46 +40,33 @@ export const WIDGETS_INTRO_CARDS: readonly {
 }[] = [
   {
     title: 'Friends map',
-    text: 'Cycles through everywhere your friends are.',
+    text: 'Shows you your friends in the world',
     image: require('@/assets/images/widgets/friends-map.webp'),
     aspect: WIDE,
   },
   {
     title: 'Friend map',
-    text: 'One friend on the map.',
+    text: 'Pick one friend and see where they are',
     image: require('@/assets/images/widgets/friend-map.webp'),
     aspect: SMALL,
   },
   {
     title: 'Friends',
-    text: 'See where your friends are.',
+    text: 'Pick three friends! See what they’re doing',
     image: require('@/assets/images/widgets/friends.webp'),
     aspect: WIDE,
   },
   {
     title: 'Your map',
-    text: 'See how much you’ve explored.',
+    text: 'See where you’ve been!',
     image: require('@/assets/images/widgets/your-map.webp'),
     aspect: SMALL,
   },
 ];
 
-/** Neither system lets an app open its widget picker, so the sheet says where it is. */
-export function addWidgetSteps(
-  os: string = Platform.OS,
-  version: string | number = Platform.Version
-): string {
-  if (os === 'android') {
-    return 'Touch and hold an empty spot on your home screen, tap Widgets, then find streetCryptid.';
-  }
-  // iOS 18 moved the picker from a + in the corner to a menu under Edit.
-  const button = parseInt(String(version), 10) >= 18 ? 'tap Edit, then Add Widget' : 'tap +';
-  return `Touch and hold an empty spot on your Home Screen, ${button}, and search for streetCryptid.`;
-}
-
 /**
  * The one-off widgets announcement: a sheet the map opens by itself, once per install
- * (`useWidgetsIntro`). Every way out (the scrim, the back gesture, GOT IT) spends it.
+ * (`useWidgetsIntro`). Every way out (the scrim, the back gesture, THANK YOU) spends it.
  */
 export function WidgetsIntroSheet({
   visible,
@@ -115,7 +101,7 @@ export function WidgetsIntroSheet({
               Cryptids on your home screen
             </Text>
             <Text style={[styles.text, { color: chrome.steel }]}>
-              New widgets, so you can see where your friends are without opening the app.
+              We made widgets for you! Let us know what you think.
             </Text>
           </PanelRow>
           <ScrollView
@@ -138,13 +124,10 @@ export function WidgetsIntroSheet({
               </View>
             ))}
           </ScrollView>
-          <PanelRow>
-            <Text style={[styles.text, { color: chrome.ink }]}>{addWidgetSteps()}</Text>
-          </PanelRow>
           <PanelActions>
             <PanelButton
               chrome={chrome}
-              label="GOT IT"
+              label="THANK YOU"
               onPress={onDismiss}
               testID="widgets-intro-done"
             />
