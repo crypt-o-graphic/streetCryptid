@@ -81,8 +81,39 @@ class FakeSource implements GeometrySource {
   }
 }
 
+/**
+ * Every engine a test makes, released when the test ends: a region left with a tile that
+ * never arrives retries for as long as it is the newest, which outlives the test.
+ */
+const engines: MapEngine[] = [];
+class TestEngine extends MapEngine {
+  constructor(options: ConstructorParameters<typeof MapEngine>[0]) {
+    super(options);
+    engines.push(this);
+  }
+}
+afterEach(() => {
+  for (const engine of engines.splice(0)) engine.release();
+});
+
+/** No waiting between partial pictures or retries: the tests step them by hand. */
+const pacing = { coalesceMs: 0, pictureIntervalMs: 0, tileRetryMs: [0], elevationRetryMs: [0] };
+
 function makeEngine(source: GeometrySource) {
-  return new MapEngine({ source, grid, dataZooms });
+  return new TestEngine({ source, grid, dataZooms, pacing });
+}
+
+/** Long enough for a partial picture to be assembled and published. */
+const pictured = () => new Promise<void>((resolve) => setTimeout(resolve, 60));
+
+/** `geometry` as the z13 overview tile of every parent of `tiles`. */
+function overviewOf(tiles: readonly TileCoord[], geometry: PackedGeometry) {
+  const parents = new Map<string, TileCoord>();
+  for (const tile of tiles) {
+    const parent = { z: 13, x: tile.x >> 1, y: tile.y >> 1 };
+    parents.set(tileKeyOf(parent.z, parent.x, parent.y), parent);
+  }
+  return [...parents.values()].map((tile) => ({ tile, geometry }));
 }
 
 /** The tile keys a build for `c` requests. */
@@ -105,8 +136,9 @@ describe('MapEngine.buildRegion', () => {
     });
     const engine = makeEngine({
       getTile: (tile) => source.getTile(tile),
-      getPreview: async (_tiles, onStage) => {
-        await onStage({ tileZoom: 13, part: 'full' }, await coarse);
+      getPreview: async (tiles, onStage) => {
+        const geometry = await coarse;
+        await onStage({ tileZoom: 13, part: 'full' }, overviewOf(tiles, geometry));
       },
     });
     const destination = { ...baseRequest, camera: { center: [0.6, 0.4] as WorldPoint, zoom: 18 } };
@@ -145,9 +177,14 @@ describe('MapEngine.buildRegion', () => {
     const engine = makeEngine({
       // The full tiles land after both stages, as they do on the wire.
       getTile: () => stagesDone.then(() => EMPTY_GEOMETRY),
-      getPreview: async (_tiles, onStage) => {
-        await onStage({ tileZoom: 13, part: 'full' }, EMPTY_GEOMETRY);
-        await onStage({ tileZoom: 14, part: 'structure' }, structure);
+      getPreview: async (tiles, onStage) => {
+        await onStage({ tileZoom: 13, part: 'full' }, overviewOf(tiles, EMPTY_GEOMETRY));
+        await pictured();
+        await onStage(
+          { tileZoom: 14, part: 'structure' },
+          tiles.map((tile) => ({ tile, geometry: structure }))
+        );
+        await pictured();
         streamed();
       },
     });
@@ -155,12 +192,52 @@ describe('MapEngine.buildRegion', () => {
     const destination = { ...baseRequest, camera: { center: [0.6, 0.4] as WorldPoint, zoom: 18 } };
     const final = (await engine.buildRegion(destination, undefined, (r) => previews.push(r)))!;
     expect(previews.map((p) => p.spec.tileZoom)).toEqual([13, 14]);
-    expect(final.rasterGeometry).toBe(structure);
+    expect(previews.every((p) => p.partial)).toBe(true);
+    // Whole tiles now: drawn from those, and no longer marked as still loading.
+    expect(final.rasterGeometry).toBeUndefined();
+    expect(final.partial).toBeUndefined();
+    expect(final.holes).toBeUndefined();
+  });
+
+  it('draws a ground-first stream as ground, then with buildings, then whole', async () => {
+    const tagged = (name: string) => ({ ...EMPTY_GEOMETRY, places: [{ name } as never] });
+    let streamed!: () => void;
+    const stagesDone = new Promise<void>((resolve) => (streamed = resolve));
+    const engine = makeEngine({
+      getTile: () => stagesDone.then(() => tagged('whole')),
+      getPreview: async (tiles, onStage) => {
+        await onStage({ tileZoom: 13, part: 'ground' }, overviewOf(tiles, EMPTY_GEOMETRY));
+        await pictured();
+        await onStage(
+          { tileZoom: 14, part: 'ground' },
+          tiles.map((tile) => ({ tile, geometry: tagged('ground') }))
+        );
+        await pictured();
+        await onStage(
+          { tileZoom: 14, part: 'buildings' },
+          tiles.map((tile) => ({ tile, geometry: tagged('built') }))
+        );
+        await pictured();
+        streamed();
+      },
+    });
+    const previews: MapRegion[] = [];
+    const destination = { ...baseRequest, camera: { center: [0.6, 0.4] as WorldPoint, zoom: 18 } };
+    const final = (await engine.buildRegion(destination, undefined, (r) => previews.push(r)))!;
+    const names = (r: MapRegion) => [...new Set(r.places.map((p) => p.name))];
+    // The buildings are a new picture of the same tiles, not a repeat of the ground.
+    expect(previews.map((p) => [p.spec.tileZoom, ...names(p)])).toEqual([
+      [13],
+      [14, 'ground'],
+      [14, 'built'],
+    ]);
+    expect(names(final)).toEqual(['whole']);
+    expect(final.partial).toBeUndefined();
   });
 
   it('skips a zoom preview of far coarser data when the stream brings its own overview', async () => {
     const source = new FakeSource();
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source: {
         getTile: (tile) => source.getTile(tile),
         has: () => false,
@@ -190,7 +267,7 @@ describe('MapEngine.buildRegion', () => {
     });
     const cellsInRectAsync = jest.fn(grid.cellsInRectAsync);
     const source = new FakeSource();
-    const engine = new MapEngine({ source, grid: { ...grid, cellsInRectAsync }, dataZooms });
+    const engine = new TestEngine({ source, grid: { ...grid, cellsInRectAsync }, dataZooms });
     const pending = engine.buildRegion(baseRequest);
     await frameReady;
     expect(source.requests.length).toBeGreaterThan(0);
@@ -234,15 +311,16 @@ describe('MapEngine.buildRegion', () => {
     expect(shouldPrefetchRegion(full!.spec, target.camera, viewport, dataZooms)).toBe(false);
   });
 
-  it('retains the sharp preview after a failed detail fetch and retries detail later', async () => {
+  it('keeps the sharp preview when no detail tile arrives, and retries detail later', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const source = new FakeSource();
     const engine = makeEngine(source);
     await engine.buildRegion({ ...baseRequest, camera: { ...camera, zoom: 13 } });
     const target = { ...baseRequest, camera: { ...camera, zoom: 18 } };
     const spec = computeRegionSpec(target.camera, viewport, { dataZooms });
-    const tile = tilesCovering(spec.rect, spec.tileZoom)[0];
-    source.failNext(tileKeyOf(tile.z, tile.x, tile.y), new Error('detail timeout'));
+    for (const tile of tilesCovering(spec.rect, spec.tileZoom)) {
+      source.failNext(tileKeyOf(tile.z, tile.x, tile.y), new Error('detail timeout'));
+    }
     const preview = jest.fn();
     const degraded = await engine.buildRegion(target, undefined, preview);
     expect(degraded).toBe(preview.mock.calls[0][0]);
@@ -342,7 +420,7 @@ describe('MapEngine.buildRegion', () => {
   it('reports source, merge, cell-field, and total build timings', async () => {
     const source = new FakeSource();
     const timings: RegionTiming[] = [];
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source,
       grid,
       dataZooms,
@@ -377,7 +455,7 @@ describe('MapEngine.buildRegion', () => {
   it('reuses an exact cell field for the same exploration revision', async () => {
     const source = new FakeSource();
     const timings: RegionTiming[] = [];
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source,
       grid,
       dataZooms,
@@ -485,7 +563,7 @@ describe('MapEngine.buildRegion', () => {
     const source = new FakeSource();
     source.auto = false;
     const timings: RegionTiming[] = [];
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source,
       grid,
       dataZooms,
@@ -525,7 +603,7 @@ describe('MapEngine.buildRegion', () => {
     expect(built?.cellField.cells.some((cell) => cell.fraction > 0)).toBe(true);
   });
 
-  it('degrades to the last good region when a fetch fails', async () => {
+  it('degrades to the last good region when every fetch fails', async () => {
     const warn = jest.spyOn(console, 'warn').mockImplementation(() => {});
     const source = new FakeSource();
     const engine = makeEngine(source);
@@ -533,24 +611,226 @@ describe('MapEngine.buildRegion', () => {
     const good = await engine.buildRegion(baseRequest);
     expect(good).not.toBeNull();
 
-    source.failNext(source.requests[0], new Error('network down'));
-    const degraded = await engine.buildRegion({
-      ...baseRequest,
-      camera: { ...camera, zoom: 14.4 },
-    });
+    const moved = { ...camera, zoom: 14.4 };
+    for (const key of keysFor(moved)) source.failNext(key, new Error('network down'));
+    const degraded = await engine.buildRegion({ ...baseRequest, camera: moved });
     expect(degraded).toBe(good);
     expect(warn).toHaveBeenCalled();
   });
 
-  it('rethrows a fetch failure when there is no region to fall back to', async () => {
+  it('rethrows a fetch failure when nothing landed and there is no region to fall back to', async () => {
     const source = new FakeSource();
     const engine = makeEngine(source);
-    const spec = computeRegionSpec(camera, viewport, { dataZooms });
-    const tile = tilesCovering(spec.rect, spec.tileZoom)[0];
-    source.failNext(tileKeyOf(tile.z, tile.x, tile.y), new Error('boom'));
+    for (const key of keysFor(camera)) source.failNext(key, new Error('boom'));
 
     await expect(engine.buildRegion(baseRequest)).rejects.toThrow('boom');
     expect(engine.lastRegion).toBeNull();
+  });
+
+  it('draws the tiles that landed around one that failed, and fills it in when a retry lands', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const source = new FakeSource();
+    const engine = makeEngine(source);
+    const keys = keysFor(camera);
+    expect(keys.length).toBeGreaterThan(1);
+    const spec = computeRegionSpec(camera, viewport, { dataZooms });
+    const lost = tilesCovering(spec.rect, spec.tileZoom)[0];
+    source.failNext(keys[0], new Error('503'));
+
+    const published: MapRegion[] = [];
+    const built = (await engine.buildRegion(baseRequest, undefined, (r) => published.push(r)))!;
+    // One tile failing used to fail the region: every tile that had landed was thrown away.
+    expect(built.spec.tileZoom).toBe(spec.tileZoom);
+    expect(built.holes).toEqual([[lost.z, lost.x, lost.y]]);
+    expect(built.partial).toBe(true);
+
+    // The engine asks for the missing tile again on its own; the caller does nothing.
+    await pictured();
+    const filled = published.at(-1)!;
+    expect(filled.publication).toBeGreaterThan(built.publication);
+    expect(filled.holes).toBeUndefined();
+    expect(filled.partial).toBeUndefined();
+    expect(engine.lastRegion).toBe(filled);
+    expect(source.requests.filter((key) => key === keys[0])).toHaveLength(2);
+  });
+
+  it('stops retrying a missing tile once a newer region has replaced this one', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const source = new FakeSource();
+    const engine = makeEngine(source);
+    const keys = keysFor(camera);
+    // Fails on the first try and on the retry that would follow.
+    source.failNext(keys[0], new Error('503'));
+    const listener = jest.fn();
+    const built = (await engine.buildRegion(baseRequest, undefined, listener))!;
+    expect(built.partial).toBe(true);
+    await engine.buildRegion({ ...baseRequest, camera: elsewhere });
+    const asked = source.requests.filter((key) => key === keys[0]).length;
+    await pictured();
+    expect(source.requests.filter((key) => key === keys[0])).toHaveLength(asked);
+    expect(listener).not.toHaveBeenCalled();
+  });
+
+  it('says which tiles it wants when it builds a region, and again when it retries one', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const source = new FakeSource();
+    const keys = keysFor(camera);
+    const wanted: string[][] = [];
+    let asked = 0;
+    const engine = makeEngine({
+      getTile: (tile) => {
+        const key = tileKeyOf(tile.z, tile.x, tile.y);
+        // Said before anything is asked for: a download for it may be waiting for a slot.
+        if (asked++ === 0) expect(wanted).toHaveLength(1);
+        if (key === keys[0] && wanted.length === 1) return Promise.reject(new Error('503'));
+        return source.getTile(tile);
+      },
+      has: () => false,
+      want: (tiles) => wanted.push(tiles.map((t) => tileKeyOf(t.z, t.x, t.y))),
+    });
+    const built = (await engine.buildRegion(baseRequest, undefined, () => {}))!;
+    expect(built.partial).toBe(true);
+    expect(wanted).toEqual([keys]);
+    await pictured();
+    // The retry wants the whole region again, not the missing tile alone: the region's
+    // other downloads must not be the ones that make room for it.
+    expect(wanted).toEqual([keys, keys]);
+  });
+
+  it('stops retrying a missing tile once the map that owns the engine is gone', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    const source = new FakeSource();
+    const keys = keysFor(camera);
+    const getTile = source.getTile.bind(source);
+    // A tile that never arrives: every try fails.
+    source.getTile = (tile) => {
+      if (tileKeyOf(tile.z, tile.x, tile.y) !== keys[0]) return getTile(tile);
+      source.requests.push(keys[0]);
+      return Promise.reject(new Error('503'));
+    };
+    const asked = () => source.requests.filter((key) => key === keys[0]).length;
+    const engine = makeEngine(source);
+    const built = (await engine.buildRegion(baseRequest, undefined, () => {}))!;
+    expect(built.partial).toBe(true);
+    await pictured();
+    // Nothing replaced the region, so it was still trying, and would for good.
+    const before = asked();
+    expect(before).toBeGreaterThan(2);
+    engine.release();
+    await pictured();
+    expect(asked()).toBe(before);
+    // The engine is not broken by it: a build asked for afterwards runs.
+    expect(await engine.buildRegion({ ...baseRequest, camera: elsewhere })).not.toBeNull();
+  });
+
+  it('shows the tiles that have landed while the rest are still on the wire', async () => {
+    const source = new FakeSource();
+    source.auto = false;
+    const engine = makeEngine(source);
+    const keys = keysFor(camera);
+    expect(keys.length).toBeGreaterThan(1);
+    const published: MapRegion[] = [];
+    let done = false;
+    const building = engine
+      .buildRegion(baseRequest, undefined, (r) => published.push(r))
+      .then((r) => {
+        done = true;
+        return r;
+      });
+    source.resolveKeys([keys[0]]);
+    await pictured();
+    // A build used to wait for its slowest tile before drawing any of them.
+    expect(done).toBe(false);
+    expect(published).toHaveLength(1);
+    expect(published[0].partial).toBe(true);
+    expect(published[0].holes).toHaveLength(keys.length - 1);
+    source.resolveAll();
+    const final = (await building)!;
+    expect(final.holes).toBeUndefined();
+    expect(final.partial).toBeUndefined();
+    expect(final.publication).toBeGreaterThan(published[0].publication);
+  });
+
+  it('draws one bundle of a street-zoom region from its structure stage beside the overview of the rest', async () => {
+    const source = new FakeSource();
+    source.auto = false;
+    const target = { ...baseRequest, camera: { center: [0.6, 0.4] as WorldPoint, zoom: 18 } };
+    const spec = computeRegionSpec(target.camera, viewport, { dataZooms });
+    const tiles = tilesCovering(spec.rect, spec.tileZoom);
+    let release!: () => void;
+    const held = new Promise<void>((resolve) => (release = resolve));
+    const engine = makeEngine({
+      getTile: (tile) => source.getTile(tile),
+      has: () => false,
+      getPreview: async (wanted, onStage) => {
+        // The overview of every parent, then the structure part of the first tile only:
+        // the bundle the others are in has not got that far.
+        await onStage({ tileZoom: 13, part: 'full' }, overviewOf(wanted, EMPTY_GEOMETRY));
+        await pictured();
+        await onStage({ tileZoom: 14, part: 'structure' }, [
+          { tile: wanted[0], geometry: EMPTY_GEOMETRY },
+        ]);
+        await held;
+      },
+    });
+    const published: MapRegion[] = [];
+    const building = engine.buildRegion(target, undefined, (r) => published.push(r));
+    await pictured();
+    await pictured();
+    expect(published[0].spec.tileZoom).toBe(13);
+    expect(published[0].holes).toBeUndefined();
+    if (tiles.length > 1) {
+      // A parent whose children are not all in stays on its overview tile, whole.
+      expect(published.at(-1)!.holes).toBeUndefined();
+    }
+    release();
+    source.resolveAll();
+    expect((await building)!.spec.tileZoom).toBe(14);
+  });
+
+  it('draws from whole tiles once a retry has filled the last hole', async () => {
+    jest.spyOn(console, 'warn').mockImplementation(() => {});
+    /** A one-tile geometry that can be told apart by `key`, as a Rust-held decode is. */
+    const keyed = (key: number): PackedGeometry =>
+      ({
+        parts: [{ native: { key, restore: async () => {} } }],
+        places: [],
+      }) as unknown as PackedGeometry;
+    const drawnFrom = (g: PackedGeometry | null | undefined) =>
+      g?.parts.map((part) => part.native!.key) ?? null;
+    const target = { ...baseRequest, camera: { center: [0.6, 0.4] as WorldPoint, zoom: 18 } };
+    const spec = computeRegionSpec(target.camera, viewport, { dataZooms });
+    const tiles = tilesCovering(spec.rect, spec.tileZoom);
+    const indexOf = (tile: TileCoord) =>
+      tiles.findIndex((t) => t.x === tile.x && t.y === tile.y && t.z === tile.z);
+    let failing = true;
+    const engine = makeEngine({
+      // Whole tiles are keyed 100 and up, and the first is missing on the first try.
+      getTile: (tile) =>
+        indexOf(tile) === 0 && failing
+          ? Promise.reject(new Error('503'))
+          : Promise.resolve(keyed(100 + indexOf(tile))),
+      has: () => false,
+      // Every tile's ground and buildings come ahead of it, keyed 1 and up.
+      getPreview: async (wanted, onStage) => {
+        await onStage(
+          { tileZoom: 14, part: 'buildings' },
+          wanted.map((tile) => ({ tile, geometry: keyed(1 + indexOf(tile)) }))
+        );
+      },
+    });
+    const published: MapRegion[] = [];
+    const built = (await engine.buildRegion(target, undefined, (r) => published.push(r)))!;
+    expect(built.partial).toBe(true);
+    failing = false;
+    await pictured();
+    await pictured();
+    const whole = published.at(-1)!;
+    expect(whole.partial).toBeFalsy();
+    expect(drawnFrom(whole.geometry)).toEqual(tiles.map((_, index) => 100 + index));
+    // The stage decodes are let go as soon as the region is whole. A picture that still
+    // named them was drawn from keys Rust no longer held.
+    expect(whole.rasterGeometry ?? null).toBeNull();
   });
 
   it('degrades to the last good region when cell-field construction fails', async () => {
@@ -564,7 +844,7 @@ describe('MapEngine.buildRegion', () => {
           : grid.cellsInRectAsync(rect, resolution),
     };
     const source = new FakeSource();
-    const engine = new MapEngine({ source, grid: flakyGrid, dataZooms });
+    const engine = new TestEngine({ source, grid: flakyGrid, dataZooms });
     const good = await engine.buildRegion(baseRequest);
     failCells = true;
 
@@ -697,6 +977,35 @@ describe('MapEngine.prefetchPoints', () => {
     expect(source.prefetched.sort()).toEqual(expected.sort());
   });
 
+  it('holds idle warming until the region on screen has finished downloading', async () => {
+    const source = new FakeSource();
+    source.auto = false;
+    const engine = makeEngine(source);
+    const building = engine.buildRegion(baseRequest);
+    const warming = engine.prefetchAround(camera, viewport);
+    await pictured();
+    // The camera is still, and the view's own tiles are still on the wire.
+    expect(source.prefetched).toHaveLength(0);
+    source.resolveAll();
+    await building;
+    await warming;
+    expect(source.prefetched.length).toBeGreaterThan(0);
+  });
+
+  it('does not warm at all when cancelled while it waited for the build', async () => {
+    const source = new FakeSource();
+    source.auto = false;
+    const engine = makeEngine(source);
+    const building = engine.buildRegion(baseRequest);
+    const controller = new AbortController();
+    const warming = engine.prefetchAround(camera, viewport, controller.signal);
+    controller.abort();
+    await warming;
+    source.resolveAll();
+    await building;
+    expect(source.prefetched).toHaveLength(0);
+  });
+
   it('dedupes tiles shared by overlapping friend points', async () => {
     const source = new FakeSource();
     const engine = makeEngine(source);
@@ -738,7 +1047,7 @@ describe('MapEngine elevation', () => {
       const fresh = { ...old, metres: new Float32Array([2100]) };
       let land!: (raster: ElevationRaster) => void;
       let calls = 0;
-      const engine = new MapEngine({
+      const engine = new TestEngine({
         source: new FakeSource(),
         elevation: {
           elevationFor: () =>
@@ -775,10 +1084,55 @@ describe('MapEngine elevation', () => {
     }
   });
 
+  it('neither waits nor redraws for relief the raster in hand already holds', async () => {
+    jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'performance'] });
+    try {
+      // DEM z12 is the finest there is: every camera from z13 up reads the same pixels.
+      const held = {
+        width: 1,
+        height: 1,
+        metres: new Float32Array([2000]),
+        rect: UNIT_RECT,
+        zoom: 12,
+      };
+      let land!: (raster: ElevationRaster) => void;
+      let calls = 0;
+      const engine = new TestEngine({
+        source: new FakeSource(),
+        elevation: {
+          elevationFor: () =>
+            ++calls === 1 ? Promise.resolve(held) : new Promise((resolve) => (land = resolve)),
+        },
+        grid,
+        dataZooms,
+      });
+      const first = engine.buildRegion(baseRequest);
+      await jest.advanceTimersByTimeAsync(100);
+      await first;
+      const previews: MapRegion[] = [];
+      let closer: MapRegion | null = null;
+      void engine
+        .buildRegion({ ...baseRequest, camera: { ...camera, zoom: 15 } }, undefined, (region) =>
+          previews.push(region)
+        )
+        .then((region) => (closer = region));
+      // Well inside the time a region gives relief that is still on its way.
+      await jest.advanceTimersByTimeAsync(100);
+      expect(closer).toMatchObject({ elevation: held, spec: { zoom: 15 } });
+      const drawn = previews.length;
+      land({ ...held });
+      await jest.advanceTimersByTimeAsync(1000);
+      expect(previews).toHaveLength(drawn);
+      expect(engine.lastRegion).toBe(closer);
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
   it('carries the elevation for the built spec on the region', async () => {
     const raster = { width: 1, height: 1, metres: new Float32Array([420]), rect: UNIT_RECT };
     const elevationFor = jest.fn(async () => raster);
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source: new FakeSource(),
       elevation: { elevationFor },
       grid,
@@ -791,11 +1145,12 @@ describe('MapEngine elevation', () => {
 
   it('never fails a build over elevation', async () => {
     jest.spyOn(console, 'warn').mockImplementation(() => {});
-    const engine = new MapEngine({
+    const engine = new TestEngine({
       source: new FakeSource(),
       elevation: { elevationFor: () => Promise.reject(new Error('terrain down')) },
       grid,
       dataZooms,
+      pacing,
     });
     const region = (await engine.buildRegion(baseRequest))!;
     expect(region.elevation).toBeNull();
@@ -805,7 +1160,7 @@ describe('MapEngine elevation', () => {
   it('lands without elevation that is still loading past the grace period', async () => {
     jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'performance'] });
     try {
-      const engine = new MapEngine({
+      const engine = new TestEngine({
         source: new FakeSource(),
         elevation: { elevationFor: () => new Promise(() => {}) },
         grid,
@@ -823,7 +1178,7 @@ describe('MapEngine elevation', () => {
     jest.useFakeTimers({ doNotFake: ['requestAnimationFrame', 'performance'] });
     try {
       let land!: (r: ElevationRaster) => void;
-      const engine = new MapEngine({
+      const engine = new TestEngine({
         source: new FakeSource(),
         elevation: { elevationFor: () => new Promise((resolve) => (land = resolve)) },
         grid,

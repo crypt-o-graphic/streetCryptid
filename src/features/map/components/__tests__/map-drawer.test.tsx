@@ -7,20 +7,33 @@ import { MapDrawer } from '../map-drawer';
 
 type PanEvent = { translationY: number; velocityY: number };
 type TestGesture = {
-  start?: () => void;
+  touchesDown?: (event: { numberOfTouches: number }, manager: { fail: () => void }) => void;
+  start?: (event: PanEvent) => void;
   update?: (event: PanEvent) => void;
   end?: (event: PanEvent) => void;
   finalize?: () => void;
   isEnabled: boolean;
+  /** Whether the list waits for this gesture to give the drag up before it may scroll. */
+  blocksList: boolean;
+  activeOffset?: number;
+  failOffset?: number;
 };
 const mockPans: TestGesture[] = [];
-const mockScrollTo = jest.fn();
+const mockCancelWhenOutside = jest.fn();
 const mockWithSpring = jest.fn((value: number) => value);
 
 jest.mock('react-native-gesture-handler', () => ({
   GestureDetector: ({ children }: { children: React.ReactNode }) => children,
   Gesture: {
-    Native: () => ({}),
+    Native: () => {
+      const gesture = {
+        shouldCancelWhenOutside: (on: boolean) => {
+          mockCancelWhenOutside(on);
+          return gesture;
+        },
+      };
+      return gesture;
+    },
     Pan: () => {
       const gesture = {
         enabled: (on: boolean) => {
@@ -28,6 +41,22 @@ jest.mock('react-native-gesture-handler', () => ({
           return gesture;
         },
         simultaneousWithExternalGesture: () => gesture,
+        blocksExternalGesture: () => {
+          gesture.blocksList = true;
+          return gesture;
+        },
+        activeOffsetY: (offset: number) => {
+          gesture.activeOffset = offset;
+          return gesture;
+        },
+        failOffsetY: (offset: number) => {
+          gesture.failOffset = offset;
+          return gesture;
+        },
+        onTouchesDown: (fn: TestGesture['touchesDown']) => {
+          gesture.touchesDown = fn;
+          return gesture;
+        },
         onStart: (fn: TestGesture['start']) => {
           gesture.start = fn;
           return gesture;
@@ -44,11 +73,15 @@ jest.mock('react-native-gesture-handler', () => ({
           gesture.finalize = fn;
           return gesture;
         },
+        touchesDown: undefined as TestGesture['touchesDown'],
         start: undefined as TestGesture['start'],
         update: undefined as TestGesture['update'],
         end: undefined as TestGesture['end'],
         finalize: undefined as TestGesture['finalize'],
         isEnabled: true,
+        blocksList: false,
+        activeOffset: undefined as number | undefined,
+        failOffset: undefined as number | undefined,
       };
       mockPans.push(gesture);
       return gesture;
@@ -61,8 +94,6 @@ jest.mock('react-native-reanimated', () => {
   return {
     __esModule: true,
     default: { ScrollView, View },
-    scrollTo: (...args: unknown[]) => mockScrollTo(...args),
-    useAnimatedRef: () => useRef(null),
     // The handler object itself, so a test can drive the list's offset through its callbacks.
     useAnimatedScrollHandler: (handlers: object) => handlers,
     useSharedValue: (value: number) => useRef({ value }).current,
@@ -75,7 +106,40 @@ jest.mock('react-native-reanimated', () => {
   };
 });
 jest.mock('../island-tabs', () => ({ IslandTabs: () => null }));
-jest.mock('@/global.css', () => ({}));
+
+/** What the list reports while it scrolls, or while its end bounces. */
+function scrollList(renderer: ReactTestRenderer, y: number) {
+  renderer.root.findByType(ScrollView).props.onScroll.onScroll({
+    contentOffset: { y },
+    contentSize: { height: 900 },
+    layoutMeasurement: { height: 600 },
+  });
+}
+
+/**
+ * One drag on the body, run the way the recognizer runs it: the finger goes down, the gesture may
+ * give the drag up there and then, and the rest arrives only if it did not and the finger moved the
+ * way the gesture asks for. Returns who had it.
+ */
+function dragBody(moves: readonly number[], velocityY = 0): 'drawer' | 'list' {
+  const body = mockPans[mockPans.length - 1];
+  let owner: 'drawer' | 'list' = 'drawer';
+  const lose = () => {
+    owner = 'list';
+  };
+  act(() => {
+    body.touchesDown?.({ numberOfTouches: 1 }, { fail: lose });
+    const [first] = moves;
+    if (body.failOffset !== undefined && first < body.failOffset) lose();
+    if (body.activeOffset !== undefined && first < body.activeOffset) lose();
+    if (owner === 'list') return;
+    body.start?.({ translationY: 0, velocityY: 0 });
+    for (const translationY of moves) body.update?.({ translationY, velocityY });
+    body.end?.({ translationY: moves[moves.length - 1], velocityY });
+    body.finalize?.();
+  });
+  return owner;
+}
 
 /** The wrapper whose natural height `peek` is derived from — the laid-out View inside the body. */
 function measuredBody(renderer: ReactTestRenderer) {
@@ -90,7 +154,6 @@ describe('MapDrawer grip', () => {
   afterEach(() => {
     act(() => renderer?.unmount());
     mockPans.length = 0;
-    mockScrollTo.mockClear();
   });
 
   function render(detent: 'collapsed' | 'full', bodyHeight?: number) {
@@ -127,67 +190,62 @@ describe('MapDrawer grip', () => {
     const onDetentChange = render('full', 900);
     act(() => {
       const grip = mockPans[mockPans.length - 3];
-      grip.start?.();
+      grip.start?.({ translationY: 0, velocityY: 0 });
       grip.update?.({ translationY: 700, velocityY: 0 });
       grip.end?.({ translationY: 700, velocityY: 0 });
     });
     expect(onDetentChange).toHaveBeenCalledWith('collapsed');
   });
 
-  // Find My's rule: a pull down past the top of the list shrinks the sheet from where it is.
-  it('shrinks the drawer when a list at its top is pulled down', () => {
+  it('shrinks the drawer when a list resting at its top is pulled down', () => {
     const onDetentChange = render('full', 900);
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 700, velocityY: 0 });
-      body.end?.({ translationY: 700, velocityY: 0 });
-    });
+    expect(dragBody([700])).toBe('drawer');
     expect(onDetentChange).toHaveBeenCalledWith('collapsed');
   });
 
   it('leaves a downward drag to a list that is scrolled down', () => {
     const onDetentChange = render('full', 900);
-    act(() => {
-      renderer.root.findByType(ScrollView).props.onScroll.onScroll({
-        contentOffset: { y: 300 },
-        contentSize: { height: 900 },
-        layoutMeasurement: { height: 600 },
-      });
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 200, velocityY: 0 });
-      body.end?.({ translationY: 200, velocityY: 0 });
-    });
+    act(() => scrollList(renderer, 300));
+    expect(dragBody([200])).toBe('list');
     expect(onDetentChange).not.toHaveBeenCalled();
   });
 
-  // A scroll that runs into the top stops there; only a fresh drag from the top shrinks.
-  it('does not turn a scroll that reaches the top into a resize', () => {
-    const onDetentChange = render('full', 900);
-    const scroll = (y: number) =>
-      renderer.root.findByType(ScrollView).props.onScroll.onScroll({
-        contentOffset: { y },
-        contentSize: { height: 900 },
-        layoutMeasurement: { height: 600 },
+  // Going back up a roster takes several flicks. The one after the top arrived used to collapse
+  // the whole panel, which nobody scrolling a list was asking for.
+  it('does not collapse on the flick that follows a scroll back to the top', () => {
+    jest.useFakeTimers({ now: 1_000_000 });
+    try {
+      const onDetentChange = render('full', 900);
+      act(() => {
+        scrollList(renderer, 300);
+        scrollList(renderer, 0);
       });
+      jest.setSystemTime(1_000_200);
+      expect(dragBody([300], 2000)).toBe('list');
+      expect(onDetentChange).not.toHaveBeenCalled();
+      // A bounce at the top is not movement: it must not keep putting the pull off.
+      act(() => scrollList(renderer, -20));
+      jest.setSystemTime(1_000_700);
+      expect(dragBody([700])).toBe('drawer');
+      expect(onDetentChange).toHaveBeenCalledWith('collapsed');
+    } finally {
+      jest.useRealTimers();
+    }
+  });
+
+  // The reported dead taps. Switching the overscroll off while a stretch was receding left it
+  // unfinished, and Android's ScrollView takes every touch for itself while one is.
+  it('never changes how the list overscrolls', () => {
+    render('full', 900);
+    const mode = () => renderer.root.findByType(ScrollView).props.overScrollMode;
+    const resting = mode();
+    act(() => scrollList(renderer, 300));
+    expect(mode()).toBe(resting);
     act(() => {
-      scroll(100);
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 100, velocityY: 0 });
-      scroll(-20);
-      body.update?.({ translationY: 300, velocityY: 0 });
-      body.end?.({ translationY: 300, velocityY: 900 });
+      scrollList(renderer, 0);
+      renderer.root.findByType(ScrollView).props.onScroll.onEndDrag();
     });
-    expect(onDetentChange).not.toHaveBeenCalled();
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 300, velocityY: 0 });
-      body.end?.({ translationY: 300, velocityY: 900 });
-    });
-    expect(onDetentChange).toHaveBeenCalled();
+    expect(mode()).toBe(resting);
   });
 
   it('expands one stop when the grip is tapped', () => {
@@ -201,27 +259,26 @@ describe('MapDrawer grip', () => {
     expect(renderer.root.findByType(ScrollView).props.scrollEnabled).toBe(false);
   });
 
+  // Android cancels a native gesture whose finger leaves the view, which kills the fling of a swipe
+  // up on a list as short as the one at `peek`.
+  it('keeps scrolling the list when the finger leaves it', () => {
+    mockCancelWhenOutside.mockClear();
+    render('full', 900);
+    expect(mockCancelWhenOutside).toHaveBeenCalledWith(false);
+  });
+
   it('leaves an upward drag to the list', () => {
     const onDetentChange = render('full', 900);
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: -300, velocityY: 0 });
-      body.end?.({ translationY: -300, velocityY: 0 });
-    });
+    expect(dragBody([-300])).toBe('list');
     expect(onDetentChange).not.toHaveBeenCalled();
   });
 
-  // Once the drawer has a drag, an upward frame raises the drawer; the list must not scroll too.
-  it('holds the list at its top while the drawer has the drag', () => {
+  // One owner per drag: the list may not scroll, bounce or stretch under a pull the drawer has.
+  it('makes the list wait until a pull has been ruled out', () => {
     render('full', 900);
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 300, velocityY: 0 });
-      body.update?.({ translationY: 260, velocityY: 0 });
-    });
-    expect(mockScrollTo).toHaveBeenCalled();
+    expect(mockPans[mockPans.length - 1].blocksList).toBe(true);
+    render('full', 100);
+    expect(mockPans[mockPans.length - 1].blocksList).toBe(false);
   });
 
   // The roster reported at full on iPhone: the docked sheet's tab row takes the 34pt bottom inset
@@ -286,14 +343,7 @@ describe('MapDrawer body drags', () => {
     return onDetentChange;
   }
 
-  function dragBodyDown() {
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 400, velocityY: 0 });
-      body.end?.({ translationY: 400, velocityY: 0 });
-    });
-  }
+  const dragBodyDown = () => dragBody([400]);
 
   it('shrinks a scrollable body pulled down from the top of its list', () => {
     const onDetentChange = render({ detent: 'mid', maxDetent: 'mid', bodyHeight: 500 });
@@ -310,35 +360,19 @@ describe('MapDrawer body drags', () => {
   // Growing is the grip's and the header's job once the body is a list; a drag up reads it.
   it('never grows the drawer from an upward drag on a list', () => {
     const onDetentChange = render({ detent: 'peek', maxDetent: 'mid', bodyHeight: 500 });
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: -400, velocityY: -2000 });
-      body.end?.({ translationY: -400, velocityY: -2000 });
-    });
+    expect(dragBody([-400], -2000)).toBe('list');
     expect(onDetentChange).not.toHaveBeenCalled();
   });
 
   it('gives a drag back up only as far as where it started', () => {
     const onDetentChange = render({ detent: 'mid', maxDetent: 'mid', bodyHeight: 500 });
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: 60, velocityY: 0 });
-      body.update?.({ translationY: -300, velocityY: 0 });
-      body.end?.({ translationY: -300, velocityY: -2000 });
-    });
+    dragBody([60, -300], -2000);
     expect(onDetentChange).not.toHaveBeenCalled();
   });
 
   it('still grows from a body drag when the body has nothing to scroll', () => {
     const onDetentChange = render({ detent: 'peek', maxDetent: 'mid', bodyHeight: 100 });
-    act(() => {
-      const body = mockPans[mockPans.length - 1];
-      body.start?.();
-      body.update?.({ translationY: -400, velocityY: 0 });
-      body.end?.({ translationY: -400, velocityY: 0 });
-    });
+    dragBody([-400]);
     expect(onDetentChange).toHaveBeenCalledWith('mid');
   });
 
@@ -587,7 +621,7 @@ describe('MapDrawer header', () => {
     const onDetentChange = render('full');
     act(() => {
       const header = mockPans[mockPans.length - 2];
-      header.start?.();
+      header.start?.({ translationY: 0, velocityY: 0 });
       header.update?.({ translationY: 700, velocityY: 0 });
       header.end?.({ translationY: 700, velocityY: 0 });
     });

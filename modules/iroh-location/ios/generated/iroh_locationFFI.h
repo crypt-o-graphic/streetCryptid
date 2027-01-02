@@ -398,6 +398,11 @@ RustBuffer uniffi_iroh_location_fn_method_locationnode_data_mode(uint64_t ptr, R
 uint64_t uniffi_iroh_location_fn_method_locationnode_delivery_config(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_DISCARD_WAKE_KIT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_DISCARD_WAKE_KIT
+uint64_t uniffi_iroh_location_fn_method_locationnode_discard_wake_kit(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_DOC_TICKET
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_DOC_TICKET
 uint64_t uniffi_iroh_location_fn_method_locationnode_doc_ticket(uint64_t ptr
@@ -643,6 +648,11 @@ RustBuffer uniffi_iroh_location_fn_method_locationnode_recv_secret(uint64_t ptr,
 uint64_t uniffi_iroh_location_fn_method_locationnode_refresh_repeater_names(uint64_t ptr
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_REFRESH_WAKE_KIT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_REFRESH_WAKE_KIT
+uint64_t uniffi_iroh_location_fn_method_locationnode_refresh_wake_kit(uint64_t ptr
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_REMOVE_REPEATER
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_REMOVE_REPEATER
 uint64_t uniffi_iroh_location_fn_method_locationnode_remove_repeater(uint64_t ptr, RustBuffer roster_id, RustBuffer repeater_id
@@ -816,6 +826,11 @@ uint64_t uniffi_iroh_location_fn_method_locationnode_want_repeater(uint64_t ptr,
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WATCH_REPLICA
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WATCH_REPLICA
 void uniffi_iroh_location_fn_method_locationnode_watch_replica(uint64_t ptr, uint64_t listener, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_METHOD_LOCATIONNODE_WIDGET_SCENE
+uint64_t uniffi_iroh_location_fn_method_locationnode_widget_scene(uint64_t ptr, RustBuffer data_path, RustBuffer cache_dir, RustBuffer asks
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_CLONE_MESHCAPSULESTORE
@@ -1035,6 +1050,11 @@ RustBuffer uniffi_iroh_location_fn_func_mesh_open_fix(RustBuffer recv_secret, Ru
 RustBuffer uniffi_iroh_location_fn_func_mesh_seal_fix(RustBuffer identity_secret, RustBuffer recv_secret, RustBuffer author_endpoint_id, uint64_t seq, uint32_t mesh_epoch, RustBuffer fix, RustBuffer recipients, RustCallStatus *_Nonnull out_status
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_SET_WAKE_KIT_DIR
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_SET_WAKE_KIT_DIR
+void uniffi_iroh_location_fn_func_set_wake_kit_dir(RustBuffer dir, RustCallStatus *_Nonnull out_status
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_FRIEND_PULL
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_FRIEND_PULL
 void uniffi_iroh_location_fn_func_record_friend_pull(RustBuffer event, RustCallStatus *_Nonnull out_status
@@ -1055,6 +1075,37 @@ RustBuffer uniffi_iroh_location_fn_func_isolation_status(RustCallStatus *_Nonnul
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_LOCATION_RUNTIME
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_LOCATION_RUNTIME
 void uniffi_iroh_location_fn_func_record_location_runtime(RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_RENDER
+RustBuffer uniffi_iroh_location_fn_func_map_region_render(RustBuffer job, RustBuffer data, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_REGION_TAKE
+RustBuffer uniffi_iroh_location_fn_func_map_region_take(uint64_t picture, uint8_t part, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_DECODE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_DECODE
+RustBuffer uniffi_iroh_location_fn_func_map_tile_decode(RustBuffer bytes, uint32_t z, uint32_t x, uint32_t y, uint64_t key, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_STORE_REPORT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILE_STORE_REPORT
+RustBuffer uniffi_iroh_location_fn_func_map_tile_store_report(RustCallStatus *_Nonnull out_status
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILES_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_MAP_TILES_FORGET
+void uniffi_iroh_location_fn_func_map_tiles_forget(RustBuffer keys, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RENDER_MAP_REGION
+RustBuffer uniffi_iroh_location_fn_func_render_map_region(RustBuffer job, RustBuffer data, RustCallStatus *_Nonnull out_status
 );
 #endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_NETWORK_HEALTH
@@ -1098,6 +1149,36 @@ uint64_t uniffi_iroh_location_fn_func_push_telemetry_now(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_SET_TELEMETRY_SPOOL_DIR
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_SET_TELEMETRY_SPOOL_DIR
 int8_t uniffi_iroh_location_fn_func_set_telemetry_spool_dir(RustBuffer dir, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_DRAIN
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_DRAIN
+uint64_t uniffi_iroh_location_fn_func_wake_drain(RustBuffer state_root, RustBuffer identity_seed, RustBuffer fix, RustBuffer battery, uint64_t budget_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_WAKE_EXTENSION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_RECORD_WAKE_EXTENSION
+void uniffi_iroh_location_fn_func_record_wake_extension(RustBuffer event, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_PUBLISH
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WAKE_PUBLISH
+uint64_t uniffi_iroh_location_fn_func_wake_publish(RustBuffer kit_dir, RustBuffer identity_seed, RustBuffer fix, int8_t low_battery, uint64_t budget_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_DRAW_WIDGET_MAP
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_DRAW_WIDGET_MAP
+RustBuffer uniffi_iroh_location_fn_func_draw_widget_map(RustBuffer request, RustBuffer tiles, RustCallStatus *_Nonnull out_status
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_RECEIVE
+uint64_t uniffi_iroh_location_fn_func_widget_receive(RustBuffer state_root, RustBuffer identity_seed, int8_t pull, uint64_t budget_ms
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_FN_FUNC_WIDGET_SCENE
+uint64_t uniffi_iroh_location_fn_func_widget_scene(RustBuffer state_root, RustBuffer identity_seed, RustBuffer data_path, RustBuffer cache_dir, int8_t pull, uint64_t budget_ms, RustBuffer asks
 );
 #endif
 #ifndef UNIFFI_FFIDEF_FFI_IROH_LOCATION_RUSTBUFFER_ALLOC
@@ -1450,6 +1531,12 @@ uint16_t uniffi_iroh_location_checksum_func_mesh_seal_fix(void
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_WAKE_KIT_DIR
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_WAKE_KIT_DIR
+uint16_t uniffi_iroh_location_checksum_func_set_wake_kit_dir(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_FRIEND_PULL
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_FRIEND_PULL
 uint16_t uniffi_iroh_location_checksum_func_record_friend_pull(void
@@ -1471,6 +1558,42 @@ uint16_t uniffi_iroh_location_checksum_func_isolation_status(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_LOCATION_RUNTIME
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_LOCATION_RUNTIME
 uint16_t uniffi_iroh_location_checksum_func_record_location_runtime(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_RENDER
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_RENDER
+uint16_t uniffi_iroh_location_checksum_func_map_region_render(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_TAKE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_REGION_TAKE
+uint16_t uniffi_iroh_location_checksum_func_map_region_take(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_DECODE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_DECODE
+uint16_t uniffi_iroh_location_checksum_func_map_tile_decode(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_STORE_REPORT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILE_STORE_REPORT
+uint16_t uniffi_iroh_location_checksum_func_map_tile_store_report(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILES_FORGET
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_MAP_TILES_FORGET
+uint16_t uniffi_iroh_location_checksum_func_map_tiles_forget(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RENDER_MAP_REGION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RENDER_MAP_REGION
+uint16_t uniffi_iroh_location_checksum_func_render_map_region(void
     
 );
 #endif
@@ -1519,6 +1642,42 @@ uint16_t uniffi_iroh_location_checksum_func_push_telemetry_now(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_TELEMETRY_SPOOL_DIR
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_SET_TELEMETRY_SPOOL_DIR
 uint16_t uniffi_iroh_location_checksum_func_set_telemetry_spool_dir(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_DRAIN
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_DRAIN
+uint16_t uniffi_iroh_location_checksum_func_wake_drain(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_WAKE_EXTENSION
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_RECORD_WAKE_EXTENSION
+uint16_t uniffi_iroh_location_checksum_func_record_wake_extension(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WAKE_PUBLISH
+uint16_t uniffi_iroh_location_checksum_func_wake_publish(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_DRAW_WIDGET_MAP
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_DRAW_WIDGET_MAP
+uint16_t uniffi_iroh_location_checksum_func_draw_widget_map(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_RECEIVE
+uint16_t uniffi_iroh_location_checksum_func_widget_receive(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_FUNC_WIDGET_SCENE
+uint16_t uniffi_iroh_location_checksum_func_widget_scene(void
     
 );
 #endif
@@ -1609,6 +1768,12 @@ uint16_t uniffi_iroh_location_checksum_method_locationnode_data_mode(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_DELIVERY_CONFIG
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_DELIVERY_CONFIG
 uint16_t uniffi_iroh_location_checksum_method_locationnode_delivery_config(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_DISCARD_WAKE_KIT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_DISCARD_WAKE_KIT
+uint16_t uniffi_iroh_location_checksum_method_locationnode_discard_wake_kit(void
     
 );
 #endif
@@ -1906,6 +2071,12 @@ uint16_t uniffi_iroh_location_checksum_method_locationnode_refresh_repeater_name
     
 );
 #endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_REFRESH_WAKE_KIT
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_REFRESH_WAKE_KIT
+uint16_t uniffi_iroh_location_checksum_method_locationnode_refresh_wake_kit(void
+    
+);
+#endif
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_REMOVE_REPEATER
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_REMOVE_REPEATER
 uint16_t uniffi_iroh_location_checksum_method_locationnode_remove_repeater(void
@@ -2113,6 +2284,12 @@ uint16_t uniffi_iroh_location_checksum_method_locationnode_want_repeater(void
 #ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WATCH_REPLICA
 #define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WATCH_REPLICA
 uint16_t uniffi_iroh_location_checksum_method_locationnode_watch_replica(void
+    
+);
+#endif
+#ifndef UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WIDGET_SCENE
+#define UNIFFI_FFIDEF_UNIFFI_IROH_LOCATION_CHECKSUM_METHOD_LOCATIONNODE_WIDGET_SCENE
+uint16_t uniffi_iroh_location_checksum_method_locationnode_widget_scene(void
     
 );
 #endif

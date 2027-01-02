@@ -13,6 +13,8 @@ import Animated, {
 
 import type { Rgb } from '../core/types';
 import { useIsAppActive } from '@/hooks/use-is-app-active';
+import { projectToScreen } from '../core/rotation';
+import type { MapRotation } from './use-map-rotation';
 
 interface YouLocatorProps {
   readonly x: number;
@@ -20,11 +22,25 @@ interface YouLocatorProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  /** Turns where the marker is, never the marker: it stays level. */
+  readonly rotation: MapRotation;
   readonly accent: Rgb;
   readonly panelColor: string;
   readonly selected?: boolean;
   onPress(): void;
 }
+
+/** One beat of the ring around the marker. */
+const PULSE_MS = 2400;
+/**
+ * Beats before the ring rests, each time the marker appears or the app comes back on screen.
+ *
+ * It used to beat for ever. Under Fabric every frame of an animated style is a whole shadow-tree
+ * commit, however small the view: on a simulator the ring alone took 3 to 4% of a core on a map that
+ * otherwise rests at 1% (2026-12-31), for as long as the map was open. Anything on the map that
+ * repeats must end.
+ */
+export const PULSE_BEATS = 3;
 
 /** The amber YOU locator stays legible at every map zoom. */
 export function YouLocator({
@@ -33,6 +49,7 @@ export function YouLocator({
   scale,
   translateX,
   translateY,
+  rotation,
   accent,
   panelColor,
   selected = false,
@@ -45,15 +62,20 @@ export function YouLocator({
   const pulse = useSharedValue(0);
   const color = `rgb(${accent[0]}, ${accent[1]}, ${accent[2]})`;
   const rgba = (alpha: number) => `rgba(${accent[0]}, ${accent[1]}, ${accent[2]}, ${alpha})`;
-  const positionStyle = useAnimatedStyle(
-    () => ({
-      transform: [
-        { translateX: x * scale.value + translateX.value - 30 },
-        { translateY: y * scale.value + translateY.value - 30 },
-      ],
-    }),
-    [x, y]
-  );
+  const { angle, centerX, centerY } = rotation;
+  const positionStyle = useAnimatedStyle(() => {
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      angle.value,
+      centerX,
+      centerY
+    );
+    return { transform: [{ translateX: p.x - 30 }, { translateY: p.y - 30 }] };
+  }, [x, y, centerX, centerY]);
   const pulseStyle = useAnimatedStyle(() => ({
     opacity: 0.24 * (1 - pulse.value),
     transform: [{ scale: 1 + pulse.value * 0.35 }],
@@ -65,9 +87,11 @@ export function YouLocator({
       pulse.value = 0;
       return;
     }
+    pulse.value = 0;
+    // Rests at 1, where the ring is fully faded.
     pulse.value = withRepeat(
-      withTiming(1, { duration: 2400, easing: Easing.out(Easing.quad) }),
-      -1,
+      withTiming(1, { duration: PULSE_MS, easing: Easing.out(Easing.quad) }),
+      PULSE_BEATS,
       false
     );
     return () => cancelAnimation(pulse);

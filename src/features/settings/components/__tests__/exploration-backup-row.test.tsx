@@ -2,8 +2,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { ExplorationBackupRow } from '../exploration-backup-row';
 
-jest.mock('@/global.css', () => ({}));
-
 const COLORS = { accent: '#2f9e6a', warningColor: '#f2ad42' };
 
 function press(renderer: ReactTestRenderer, label: string): void {

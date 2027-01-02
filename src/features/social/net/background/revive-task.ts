@@ -23,9 +23,8 @@ import type { PersistentKV } from './persistent-kv';
  *
  * expo-location does not expose the significant-change service, so region monitoring is the only
  * mechanism available to us — and per the Expo docs it does work: on iOS "the system will restart the
- * terminated app when a new geofence event occurs." The other route, a silent push, was deliberately
- * given up when push-token upload was removed (a push token is the one identifier here that a third
- * party can resolve to a real person). Both require `Always` authorization, which the app already
+ * terminated app when a new geofence event occurs." The other route, a silent push, can be
+ * switched off and comes every couple of hours at best (`wake/`). Both require `Always` authorization, which the app already
  * requests.
  *
  * ## It earns its keep on Android too, for a completely different reason
@@ -249,7 +248,7 @@ function tryKv(): PersistentKV | null {
 
 /** True when this platform + build can actually host the revive fence. */
 export function isReviveFenceAvailable(): boolean {
-  return Platform.OS !== 'web' && tryTaskManager() !== null && tryLocation() !== null;
+  return tryTaskManager() !== null && tryLocation() !== null;
 }
 
 /**
@@ -278,7 +277,7 @@ export function isReviveFenceAvailable(): boolean {
  */
 export function defineReviveTask(run: (parent?: SpanContext) => Promise<void>): void {
   const taskManager = tryTaskManager();
-  if (!taskManager || Platform.OS === 'web') return;
+  if (!taskManager) return;
   taskManager.defineTask(REVIVE_FENCE_TASK, ({ data, error }) =>
     withEventLogLaunchContext('background', async () => {
       const telemetry = getTelemetry();
@@ -457,7 +456,6 @@ export async function armReviveFence(
 
 /** Remove the fence. Idempotent; safe when it was never armed. */
 export async function disarmReviveFence(): Promise<void> {
-  if (Platform.OS === 'web') return;
   const location = tryLocation();
   const taskManager = tryTaskManager();
   if (!location || !taskManager) return;

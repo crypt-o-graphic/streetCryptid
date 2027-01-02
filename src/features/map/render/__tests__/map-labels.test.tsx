@@ -56,6 +56,22 @@ describe('viewport label placement', () => {
     renderer = null;
   });
 
+  it('places against the turned screen, not the box around it', () => {
+    // 190 px east and 170 px south: a corner of the north-up 400x360 view.
+    const geometry = data([peak('Rainier', 0), peak('Corner', 190, 170)]);
+    const names = (rotation: number) =>
+      draw({ geometry, camera: { ...cameraAt(), rotation } }).map((label) => label.id);
+    expect(names(0)).toEqual(['peak:RAINIER', 'peak:CORNER']);
+    // Turned 45° it lands ~255 px straight below the middle, off a view that reaches 180.
+    expect(names(Math.PI / 4)).toEqual(['peak:RAINIER']);
+    // ...while a point off the side of the north-up view comes into a quarter-turned one.
+    const tall = data([peak('South', 0, 195)]);
+    expect(draw({ geometry: tall, camera: cameraAt() })).toEqual([]);
+    expect(draw({ geometry: tall, camera: { ...cameraAt(), rotation: Math.PI / 2 } })).toHaveLength(
+      1
+    );
+  });
+
   it('keeps visible labels as the sampled camera pans and displayed tiles arrive', () => {
     const initial = data([peak('Rainier', -10), peak('Western peak', -100, 80)]);
     const first = draw({ geometry: initial, camera: cameraAt() });

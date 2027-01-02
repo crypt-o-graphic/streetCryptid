@@ -227,7 +227,19 @@ impl SimRadio {
     ///
     /// If either device is not on this radio.
     pub async fn discover(&self, scanner: &str, advertiser: &str) {
+        self.discover_at(scanner, advertiser, advertiser).await;
+    }
+
+    /// `scanner` hears `advertiser` under `address`, a device id nothing on this radio answers a
+    /// connect on. An Android phone does this the moment a central connects to it: it advertises
+    /// again under a fresh random address.
+    ///
+    /// # Panics
+    ///
+    /// If either device is not on this radio.
+    pub async fn discover_at(&self, scanner: &str, advertiser: &str, address: &str) {
         let (scanner, advertiser) = (DeviceId::from(scanner), DeviceId::from(advertiser));
+        let address = DeviceId::from(address);
         let (inbox, routing, advertised) = {
             let state = self.state.lock();
             let node = state.nodes.get(&scanner).expect("scanner is on the radio");
@@ -242,7 +254,7 @@ impl SimRadio {
             )
         };
         let prefix = prefix_from_endpoint(&advertised);
-        match routing.note_scan_hint(prefix, advertiser.clone()) {
+        match routing.note_scan_hint(prefix, address.clone()) {
             ScanHintUpdate::ActivelyBound { .. } => return,
             ScanHintUpdate::Replaced { previous } => {
                 let _ = inbox
@@ -256,7 +268,7 @@ impl SimRadio {
         let _ = inbox
             .send(PeerCommand::Advertised {
                 prefix,
-                device_id: advertiser,
+                device_id: address,
                 rssi: Some(-50),
             })
             .await;

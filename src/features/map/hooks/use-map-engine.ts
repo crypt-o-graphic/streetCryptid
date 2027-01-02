@@ -10,16 +10,23 @@ import { CAMERA_INITIAL_ZOOM, createMapDataset, type MapDataset } from '../confi
 import { applyViewTransform, clampCamera, scaleFor, type ViewTransform } from '../core/camera';
 import { makeViewLimits, type ViewLimits } from '../core/gesture';
 import { createH3Grid, realH3 } from '../core/h3-grid';
-import { resForZoom } from '../core/cell-ladder';
+import { skeletonResForZoom } from '../core/cell-ladder';
 import { measureHexLattice, type HexLattice } from '../core/hex-lattice';
 import { createNativeH3Enumerator } from '../core/native-h3-enumerator';
-import { coverageInView, coverageMeasurable, nearestPlaceName } from '../core/readout';
+import {
+  coverageInView,
+  coverageMeasurable,
+  namedGrounds,
+  placeNameAt,
+  type NamedGround,
+} from '../core/readout';
 import {
   computeRegionSpec,
   coversView,
   needsNewRegion,
   shouldPrefetchRegion,
 } from '../core/region';
+import { NORTH_EPSILON_RAD, normalizeRotation } from '../core/rotation';
 import type { CameraState, LatLon, Viewport, WorldPoint, WorldRect } from '../core/types';
 import { latLonToWorld } from '../core/mercator';
 import { MapEngine, type MapRegion } from '../engine/map-engine';
@@ -29,6 +36,10 @@ import {
   createLiveExplorationSource,
 } from '../exploration/exploration-source';
 import { sharedExplorationStore } from '../exploration/exploration-store';
+import { useIsAppActive } from '@/hooks/use-is-app-active';
+import { IdleCostMeter } from '../perf/idle-cost';
+import { loadReport } from '../perf/map-load';
+import { tileStoreReport } from '../tiles/native-tile-store';
 import { registerMapMemory } from '../perf/map-memory';
 import { CachedGeometrySource } from '../tiles/tile-cache';
 import { DATA_ZOOM_FULL_DETAIL_ZOOM, type DataZoomRange } from '../tiles/tile-math';
@@ -56,6 +67,8 @@ export interface MapEngineState {
   readonly dataZooms: DataZoomRange;
   /** The latest built data region (shader textures). */
   readonly region: MapRegion | null;
+  /** What {@link placeNameAt} reads names from: `region`, and what it is still loading over. */
+  readonly named: readonly NamedGround[];
   /**
    * A build is in flight over a not-yet-covered area — drives the loading
    * skeleton. Null whenever a retained layer still covers the view (no blank to
@@ -75,8 +88,10 @@ export interface MapEngineState {
   /**
    * The exploration grid as the layer is currently drawing it — one real H3 cell's size and
    * orientation, measured at the committed camera. The loading skeleton tiles the plane with it so
-   * unloaded ground carries the same grid the tiles will land on. Null below the ladder, where the
-   * layer draws no cells and so neither should its stand-in.
+   * unloaded ground carries the same grid the tiles will land on. Below the ladder, where the
+   * layer draws no cells, it carries the ladder on down (`skeletonResForZoom`): the skeleton is
+   * also how the map says it is loading, and without one a view of a continent that had not
+   * loaded yet was a plain dark screen.
    */
   readonly hexLattice: HexLattice | null;
   /**
@@ -84,7 +99,7 @@ export interface MapEngineState {
    * camera. Called at gesture/fling end. Absolute, so repeated or reordered
    * commits are idempotent — there is no fold base to race against.
    */
-  readonly commit: (t: ViewTransform) => void;
+  readonly commit: (t: ViewTransform, rotation?: number) => void;
   /**
    * Report a live (mid-gesture/fling) transform for the readouts only: the `readouts` store is
    * re-measured at it; nothing is built, the committed camera does not move, and nothing here
@@ -92,13 +107,13 @@ export interface MapEngineState {
    * gesture's own JS hop — which also moves the labels and starts the prefetch — does not wait on
    * it. A `commit` supersedes a measurement still pending. The caller still throttles the calls.
    */
-  readonly track: (t: ViewTransform) => void;
+  readonly track: (t: ViewTransform, rotation?: number) => void;
   /**
    * Build the region for a live (mid-gesture/fling) transform and swap it in
    * without advancing the committed camera — keeps long pans loading ahead of
    * the finger. No-op while the current region still has headroom.
    */
-  readonly prefetchAt: (t: ViewTransform) => Promise<void>;
+  readonly prefetchAt: (t: ViewTransform, rotation?: number) => Promise<void>;
 }
 
 /**
@@ -132,8 +147,27 @@ export function useMapEngine(
   useEffect(() => {
     const source = dataset.source;
     if (!(source instanceof CachedGeometrySource)) return;
-    return registerMapMemory('tiles', () => source.memoryReport());
+    const unregister = registerMapMemory('tiles', () => source.memoryReport());
+    return () => {
+      unregister();
+      // The decoded tiles, in JS and in Rust's store, go with the map.
+      source.release();
+    };
   }, [dataset]);
+  const [idleCost] = useState(() => new IdleCostMeter());
+  const appActive = useIsAppActive();
+  // The drawn half of every tile lives in Rust now, out of sight of the JS-side count above
+  // (`map.store.*`), and how long regions took to appear rides the same span (`map.load.*`).
+  useEffect(() => {
+    const store = registerMapMemory('store', () => ({ ...tileStoreReport() }));
+    const load = registerMapMemory('load', loadReport);
+    const idle = registerMapMemory('idle', () => idleCost.report());
+    return () => {
+      store();
+      load();
+      idle();
+    };
+  }, [idleCost]);
   const requestedHome = useMemo(
     () => (initialCenter ? latLonToWorld(initialCenter) : null),
     [initialCenter]
@@ -201,6 +235,10 @@ export function useMapEngine(
     [dataset, grid]
   );
 
+  // An engine retries the tiles a region is missing for as long as that region is its newest.
+  // Nothing else ends that, so the map going away has to.
+  useEffect(() => () => engine.release(), [engine]);
+
   const anchor = useMemo<CameraState>(() => ({ center: home, zoom: CAMERA_INITIAL_ZOOM }), [home]);
   const constraints = useMemo(
     () => ({ bounds: dataset.bounds, minZoom: dataset.minZoom, maxZoom: dataset.maxZoom }),
@@ -232,7 +270,10 @@ export function useMapEngine(
   const readoutSettledRef = useRef(true);
   /** The coalesced live measurement `track` has scheduled, if any. */
   const pendingTrackRef = useRef<ReturnType<typeof setTimeout> | null>(null);
-  const [region, setRegion] = useState<MapRegion | null>(null);
+  const [{ region, named }, setShown] = useState<Pick<MapEngineState, 'region' | 'named'>>({
+    region: null,
+    named: [],
+  });
   /** A build in flight over an uncovered area (drives the skeleton). */
   const [pending, setPending] = useState<PendingLoad | null>(null);
   const [retryTick, setRetryTick] = useState(0);
@@ -245,7 +286,11 @@ export function useMapEngine(
     retryTimerRef.current = null;
   }, []);
   const publishRegion = useCallback((built: MapRegion) => {
-    setRegion((current) => (current && current.publication > built.publication ? current : built));
+    setShown((current) =>
+      current.region === built || (current.region && current.region.publication > built.publication)
+        ? current
+        : { region: built, named: namedGrounds(built, current.named) }
+    );
   }, []);
 
   // Read the live region imperatively so the build effect can decide to reuse it
@@ -266,9 +311,15 @@ export function useMapEngine(
     // No retained layer covers the target → this swap would flash blank, so it
     // gets the skeleton + hex reveal. Independent of cache state: a fast fling or
     // recenter into cached ground is uncovered too (the prefetch didn't lead it).
-    const uncovered = !covers;
+    // A picture of a region that is still loading carries that region's final spec, so by its
+    // spec alone it needs nothing. But the listeners that would have completed it die with
+    // this effect: without a build of its own, a nudge during a download left the map on
+    // that picture, holes and all, with the loading grid off.
+    const loading = current?.partial === true;
+    const uncovered = !covers || loading;
     const rebuild =
       !current ||
+      loading ||
       shouldPrefetchRegion(current.spec, target, viewport, dataset.dataZooms) ||
       builtVersionRef.current !== explorationVersion;
 
@@ -285,6 +336,8 @@ export function useMapEngine(
       setPending({ rect: spec.rect, loaded: 0, total: 0 });
     }
     let live = true;
+    /** The build has answered; what comes after is this region being completed. */
+    let landed = false;
     const retryEpoch = retryEpochRef.current;
     const retry = () => {
       const delay =
@@ -320,12 +373,20 @@ export function useMapEngine(
           if (!live) return;
           publishRegion(preview);
           setCamera(target);
+          // The last missing tile of a region that landed with holes has come in.
+          if (landed && !preview.partial && coversView(preview.spec, target, viewport)) {
+            setPending(null);
+          }
         }
       )
       .then((built) => {
         if (!live || !built) return; // superseded builds resolve null
         builtVersionRef.current = built.explorationVersion;
-        if (coversView(built.spec, target, viewport)) setPending(null);
+        landed = true;
+        // A region with tiles still missing keeps the loading grid moving under its holes.
+        if (built.partial) {
+          setPending({ rect: built.spec.rect, loaded: 0, total: 0 });
+        } else if (coversView(built.spec, target, viewport)) setPending(null);
         publishRegion(built);
         setCamera(target);
         if (
@@ -355,6 +416,12 @@ export function useMapEngine(
     publishRegion,
     cancelRetry,
   ]);
+
+  // At rest until the next camera, region, download or trip off screen (`map.idle.*`).
+  useEffect(() => {
+    idleCost.setResting(region !== null && !region.partial && pending === null && appActive);
+    return () => idleCost.setResting(false);
+  }, [idleCost, camera, region, pending, appActive]);
 
   // Idle prefetch: once the on-screen camera has held still for a beat, warm the
   // neighboring regions so the next pan/zoom lands on a cache hit instead of a
@@ -386,9 +453,13 @@ export function useMapEngine(
   }, [engine, camera, viewport, friendTargets]);
 
   const commit = useCallback(
-    (t: ViewTransform) => {
+    (t: ViewTransform, rotation = 0) => {
       if (!viewport) return;
-      const next = clampCamera(applyViewTransform(anchor, viewport, t), viewport, constraints);
+      const next = clampCamera(
+        applyViewTransform(anchor, viewport, t, rotation),
+        viewport,
+        constraints
+      );
       // Absolute commits are idempotent — dedupe to skip identical rebuild churn
       // (pan and pinch each finalize the same gesture).
       setTarget((prev) => (cameraAlmostEqual(prev, next, viewport) ? prev : next));
@@ -398,27 +469,35 @@ export function useMapEngine(
       }
       readoutCameraRef.current = next;
       readoutSettledRef.current = true;
+      idleCost.moved();
       measureRef.current(true);
     },
-    [viewport, anchor, constraints]
+    [viewport, anchor, constraints, idleCost]
   );
 
   const track = useCallback(
-    (t: ViewTransform) => {
+    (t: ViewTransform, rotation = 0) => {
       if (!viewport) return;
-      readoutCameraRef.current = clampCamera(
-        applyViewTransform(anchor, viewport, t),
+      const live = clampCamera(
+        applyViewTransform(anchor, viewport, t, rotation),
         viewport,
         constraints
       );
+      // The last frame of a flight or a fling commits, and then reports itself like any other. The
+      // map is at rest there: taken for a move, it left the settled name as it was at the commit,
+      // before any tile of the new place had landed, until somebody touched the map.
+      if (readoutSettledRef.current && cameraAlmostEqual(readoutCameraRef.current, live, viewport))
+        return;
+      readoutCameraRef.current = live;
       readoutSettledRef.current = false;
+      idleCost.moved();
       if (pendingTrackRef.current !== null) return;
       pendingTrackRef.current = setTimeout(() => {
         pendingTrackRef.current = null;
         measureRef.current(false);
       }, 0);
     },
-    [viewport, anchor, constraints]
+    [viewport, anchor, constraints, idleCost]
   );
   useEffect(
     () => () => {
@@ -429,12 +508,16 @@ export function useMapEngine(
   );
 
   const prefetchAt = useCallback(
-    (t: ViewTransform): Promise<void> => {
+    (t: ViewTransform, rotation = 0): Promise<void> => {
       if (!viewport) return Promise.resolve();
       // Live movement supersedes recovery for the old gesture-end camera,
       // including retries scheduled by an old build that is still in flight.
       cancelRetry();
-      const live = clampCamera(applyViewTransform(anchor, viewport, t), viewport, constraints);
+      const live = clampCamera(
+        applyViewTransform(anchor, viewport, t, rotation),
+        viewport,
+        constraints
+      );
       const current = regionRef.current;
       if (current && !shouldPrefetchRegion(current.spec, live, viewport, dataset.dataZooms)) {
         return Promise.resolve();
@@ -483,7 +566,7 @@ export function useMapEngine(
       const coverage = viewport
         ? quantizeCoverage(coverageInView(exploration.index(), grid, cam, viewport))
         : 0;
-      const placeName = region ? nearestPlaceName(region.places, cam.center, cam.zoom) : null;
+      const placeName = placeNameAt(named, cam.center, cam.zoom);
       sink.set({
         coverage,
         ...(settle ? { settledCoverage: coverage, settledPlaceName: placeName } : null),
@@ -492,13 +575,12 @@ export function useMapEngine(
         // layer draws: the ladder keeps drawing coarse rungs far below this.
         sectorsVisible: coverageMeasurable(cam.zoom),
         // Zoom-aware: a neighbourhood when the map shows one, the STATE once pulled back past a
-        // county (`headlineTiers` in `readout.ts`). The region's places, not the camera's: a
-        // prefetch keeps the region ahead of a pan, so the live center is inside it everywhere but
-        // the leading edge of a fast fling.
+        // county (`headlineTiers` in `readout.ts`). Null over ground with no tile yet: a jump to
+        // somewhere new, or the leading edge of a fling the prefetch has not kept ahead of.
         placeName,
       });
     },
-    [viewport, exploration, grid, region, sink]
+    [viewport, exploration, grid, named, sink]
   );
   useEffect(() => {
     measureRef.current = measure;
@@ -507,7 +589,7 @@ export function useMapEngine(
   // at a committed camera: the build a commit started lands after it, and the settled name has to
   // come from that region, while a prefetch landing mid-gesture must not re-render the screen.
   // New exploration or a resize changes what the settled number should say.
-  useEffect(() => measureRef.current(readoutSettledRef.current), [region]);
+  useEffect(() => measureRef.current(readoutSettledRef.current), [named]);
   useEffect(
     () => measureRef.current(true),
     // explorationVersion re-keys it: the index is identity-stable but mutable.
@@ -517,15 +599,16 @@ export function useMapEngine(
   // Keyed on the COMMITTED camera, exactly like the region it has to match: the ladder rung only
   // changes when a build does, so re-measuring mid-gesture would resize the skeleton at a moment
   // nothing else on the map moves.
-  const hexLattice = useMemo(() => {
-    const res = resForZoom(camera.zoom);
-    return res === null ? null : measureHexLattice(grid, camera.center, res);
-  }, [grid, camera]);
+  const hexLattice = useMemo(
+    () => measureHexLattice(grid, camera.center, skeletonResForZoom(camera.zoom)),
+    [grid, camera]
+  );
 
   return {
     theme,
     dataZooms: dataset.dataZooms,
     region,
+    named,
     pending,
     camera,
     anchor,
@@ -546,9 +629,11 @@ function pointInside(point: WorldPoint, bounds: MapDataset['bounds']): boolean {
   );
 }
 
-/** Same view to within half a screen pixel and a hair of zoom. */
+/** Same view to within half a screen pixel, a hair of zoom and a hair of rotation. */
 function cameraAlmostEqual(a: CameraState, b: CameraState, viewport: Viewport): boolean {
   if (Math.abs(a.zoom - b.zoom) > 1e-4) return false;
+  if (Math.abs(normalizeRotation((a.rotation ?? 0) - (b.rotation ?? 0))) > NORTH_EPSILON_RAD)
+    return false;
   const s = scaleFor(Math.max(a.zoom, b.zoom));
   return (
     Math.abs(a.center[0] - b.center[0]) * s < 0.5 && Math.abs(a.center[1] - b.center[1]) * s < 0.5

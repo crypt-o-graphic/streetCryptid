@@ -24,6 +24,11 @@ pub trait BleInterface: Send + Sync + 'static {
     async fn stop_scan(&self) -> BleResult<()>;
     async fn rebuild_server(&self) -> BleResult<()>;
     async fn restart_advertising(&self) -> BleResult<()>;
+    /// Advertise `uuids` after the key UUID from now on, adapter power cycles included, in place
+    /// of any set before. See [`crate::BleTransport::advertise_beside_key`].
+    async fn advertise_beside_key(&self, _uuids: Vec<uuid::Uuid>) -> BleResult<()> {
+        Ok(())
+    }
     async fn restart_l2cap_listener(&self) -> BleResult<Option<u16>>;
     /// Restart discovery after an adapter power cycle ended the scan. A no-op
     /// when discovery was disabled at construction.

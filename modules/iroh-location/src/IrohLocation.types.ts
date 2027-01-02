@@ -685,6 +685,14 @@ export interface IrohLocationApi {
    * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
    */
   setSharingLimits?(bits: number): Promise<void>;
+  /** iOS: friends' names for the widget, as JSON of endpoint id to `{name, sigil, color}`. */
+  setWidgetRoster?(json: string): Promise<boolean>;
+  /**
+   * Whether this iPhone asks the wake service for location pushes, and which service (`PushWake.swift`).
+   * Remembered natively, so a launch with no JS keeps the token fresh. Off also withdraws the token.
+   * OPTIONAL: iOS only, and absent on binaries before 2026-12-15.
+   */
+  configurePushWake?(enabled: boolean, url: string, psk: string): void;
   setDataMode?(mode: DataMode): Promise<void>;
   /** The data mode in force. Throws without a node. OPTIONAL, like {@link setDataMode}. */
   dataMode?(): DataMode;
@@ -871,6 +879,8 @@ export interface IrohLocationApi {
   restartNode?(config?: TransportConfig): Promise<void>;
   /** The node host's view of who holds the node, for `device.health`. OPTIONAL. */
   nodeHostSnapshot?(): NodeHostSnapshot | null;
+  /** CPU milliseconds this process has used. OPTIONAL: absent on binaries before 2026-12-31. */
+  processCpuMs?(): number;
   /** Whether this phone reaches nobody, for `device.health` and the heal. OPTIONAL. */
   isolationStatus?(): IsolationStatus | null;
   startNativeBackground?(): void;

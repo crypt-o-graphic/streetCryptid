@@ -1,11 +1,10 @@
-import { DOT_MATERIAL_SKSL } from '../../render/dot-field-sksl';
-import { ROAD_WIDTHS } from '../masks';
 import {
   CLASS_MIN_ZOOM,
   HIGHWAY_CLASS,
   ROAD_DILATE_MIN,
   ROAD_MASK_FLOOR,
   ROAD_VALUES,
+  ROAD_WIDTHS,
   roadClassVisible,
   roadWidthFor,
   roadWidthScale,
@@ -111,7 +110,7 @@ describe('the road brightness ladder', () => {
   });
 
   it('straddles the background-noise band with class 0 under and class 1 over', () => {
-    // `dot-field-sksl.ts`: unbuilt ground is val = 0.24 + 0.13 * hash.
+    // The renderer's field (`map-render/src/field.rs`): unbuilt ground is val = 0.24 + 0.13 * hash.
     const NOISE_LO = 0.24;
     const NOISE_HI = 0.37;
     expect(ROAD_VALUES[0] / 255).toBeLessThan(NOISE_LO);
@@ -128,12 +127,5 @@ describe('the road brightness ladder', () => {
     // and it renders at its nominal width. Above, it erodes; below, it fringes.
     expect(ROAD_MASK_FLOOR * 2).toBeLessThanOrEqual(ROAD_VALUES[0]);
     expect(ROAD_MASK_FLOOR * 2).toBeGreaterThanOrEqual(ROAD_VALUES[0] * 0.8);
-  });
-
-  it('is the same ladder the shader was compiled against', () => {
-    // SkSL cannot import, so the constants are interpolated into the source.
-    // This is the drift guard.
-    expect(DOT_MATERIAL_SKSL).toContain(`>= ${ROAD_DILATE_MIN}.0`);
-    expect(DOT_MATERIAL_SKSL).toContain(`sv > ${ROAD_MASK_FLOOR}.0`);
   });
 });

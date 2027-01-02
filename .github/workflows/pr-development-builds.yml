@@ -1,4 +1,9 @@
-name: PR standalone Release builds
+name: Standalone Release builds
+
+# Installable iOS and Android Releases of every same-repo pull request and of every push to main
+# that changes the app, uploaded to the internal distribution server. A pull request's links go to
+# its Discord thread and its own page on the storefront; main has one lane there and posts nowhere
+# else (docs/release-engineering.md). Neither is a store build: release.yml makes those.
 
 on:
   pull_request:
@@ -6,12 +11,16 @@ on:
       - opened
       - reopened
       - synchronize
+  push:
+    branches:
+      - main
 
 permissions:
   contents: read
 
 concurrency:
-  group: pr-development-builds-${{ github.event.pull_request.number }}
+  # On main only the newest commit is worth installing, so a push replaces the build before it.
+  group: pr-development-builds-${{ github.event.pull_request.number || github.ref }}
   cancel-in-progress: true
 
 env:
@@ -29,6 +38,10 @@ jobs:
     name: Changes
     runs-on: ubuntu-24.04
     timeout-minutes: 5
+    permissions:
+      contents: read
+      # scripts/ci-last-green.sh lists this workflow's runs on main.
+      actions: read
     outputs:
       app: ${{ steps.lanes.outputs.app }}
     steps:
@@ -38,13 +51,20 @@ jobs:
           fetch-depth: 0
           persist-credentials: false
 
+      # Main diffs against the last commit this workflow finished on, not the previous push: a push
+      # cancels the build before it, and that build's app changes must still get built.
       - name: Select lanes
         id: lanes
         env:
-          BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          PR_BASE_SHA: ${{ github.event.pull_request.base.sha }}
+          GH_TOKEN: ${{ github.token }}
         run: |
           set -euo pipefail
-          bash scripts/ci-changes.sh "$BASE_SHA" HEAD | tee -a "$GITHUB_OUTPUT"
+          base="$PR_BASE_SHA"
+          if [[ -z "$base" ]]; then
+            base="$(bash scripts/ci-last-green.sh "$GITHUB_REPOSITORY" pr-development-builds.yml)"
+          fi
+          bash scripts/ci-changes.sh "$base" HEAD | tee -a "$GITHUB_OUTPUT"
 
   build_ios:
     name: Build and upload iOS Release
@@ -52,7 +72,8 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.app == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        (github.event_name == 'push' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
       }}
     runs-on: xcode-27
     timeout-minutes: 90
@@ -66,7 +87,7 @@ jobs:
       install_path: ${{ steps.upload.outputs.install_path }}
       build_seconds: ${{ steps.build.outputs.build_seconds }}
     env:
-      EAS_BUILD_GIT_COMMIT_HASH: ${{ github.event.pull_request.head.sha }}
+      EAS_BUILD_GIT_COMMIT_HASH: ${{ github.event.pull_request.head.sha || github.sha }}
       EAS_LOCAL_BUILD_SKIP_CLEANUP: '0'
       EXPO_NO_KEYCHAIN: '1'
       # EAS runs `fastlane gym`, which is the only reachable point in the iOS toolchain: there is no
@@ -90,10 +111,10 @@ jobs:
 
       - name: Configure isolated build paths
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUILD_LABEL: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.pull_request.number) }}
         run: |
           {
-            echo "BUILD_ARTIFACT=$RUNNER_TEMP/streetcryptid-pr-$PR_NUMBER.ipa"
+            echo "BUILD_ARTIFACT=$RUNNER_TEMP/streetcryptid-$BUILD_LABEL.ipa"
             echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/eas-artifacts-ios"
             echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-local-build-ios"
             # Read for its timing summary, then deleted with the rest of the build state.
@@ -101,10 +122,10 @@ jobs:
             echo "SC_XCODE_BUILDLOG_DIR=$RUNNER_TEMP/xcode-buildlog"
           } >> "$GITHUB_ENV"
 
-      - name: Check out PR revision
+      - name: Check out the revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # Restore-only for the Bun and Cargo entries: cache-warm.yml populates those on main, where
@@ -128,7 +149,13 @@ jobs:
       # printed; inside EAS they are withheld with the rest of its output, and a macOS-only compile
       # error read as nothing but "EAS local ios build failed" (PR #227, 2026-11-22). The EAS step
       # then finds the target directory built.
+      #
+      # Only when the finished artifacts were not restored. With them the EAS step compiles no Rust
+      # and replaces the bindings generated here with the cached ones, so this was five minutes of
+      # every iOS build spent on output nothing read; and artifacts cached for these exact sources
+      # are proof that they compile.
       - name: Compile the Rust core for macOS
+        if: steps.setup.outputs.artifact-cache-hit != 'true'
         run: bash scripts/generate-uniffi-bindings.sh ios
 
       - name: Build the standalone Release locally
@@ -316,7 +343,8 @@ jobs:
     if: >-
       ${{
         needs.changes.outputs.app == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        (github.event_name == 'push' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
       }}
     runs-on: ubuntu-24.04
     timeout-minutes: 90
@@ -330,7 +358,7 @@ jobs:
       install_path: ${{ steps.upload.outputs.install_path }}
       build_seconds: ${{ steps.build.outputs.build_seconds }}
     env:
-      EAS_BUILD_GIT_COMMIT_HASH: ${{ github.event.pull_request.head.sha }}
+      EAS_BUILD_GIT_COMMIT_HASH: ${{ github.event.pull_request.head.sha || github.sha }}
       EAS_LOCAL_BUILD_SKIP_CLEANUP: '0'
       # A pull-request build only has to install on a test phone, and every phone this gets
       # installed on is arm64. armeabi-v7a is dead hardware and x86_64 is emulator-only, so the
@@ -356,18 +384,18 @@ jobs:
 
       - name: Configure isolated build paths
         env:
-          PR_NUMBER: ${{ github.event.pull_request.number }}
+          BUILD_LABEL: ${{ github.event_name == 'push' && 'main' || format('pr-{0}', github.event.pull_request.number) }}
         run: |
           {
-            echo "BUILD_ARTIFACT=$RUNNER_TEMP/streetcryptid-pr-$PR_NUMBER.apk"
+            echo "BUILD_ARTIFACT=$RUNNER_TEMP/streetcryptid-$BUILD_LABEL.apk"
             echo "EAS_LOCAL_BUILD_ARTIFACTS_DIR=$RUNNER_TEMP/eas-artifacts-android"
             echo "EAS_LOCAL_BUILD_WORKINGDIR=$RUNNER_TEMP/eas-local-build-android"
           } >> "$GITHUB_ENV"
 
-      - name: Check out PR revision
+      - name: Check out the revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # Restore-only for the Bun and Cargo entries: cache-warm.yml populates those on main, where
@@ -620,22 +648,24 @@ jobs:
     needs: [build_ios, build_android]
     if: >-
       !cancelled() &&
-      github.event.pull_request.head.repo.full_name == github.repository &&
+      (github.event_name == 'push' ||
+        github.event.pull_request.head.repo.full_name == github.repository) &&
       (needs.build_ios.result == 'success' || needs.build_android.result == 'success')
     runs-on: ubuntu-latest
     timeout-minutes: 5
     permissions:
       actions: write
     steps:
-      # No checkout, and no credentials other than the cache API token. Never touch main's caches.
+      # No checkout, and no credentials other than the cache API token. Only this run's own scope: a
+      # pull request never touches main's caches. Main's are pruned by main's builds, whose restores
+      # take the newest entry of a family whether this workflow or a release saved it.
       - name: Keep two cache generations per platform and family
         env:
           GH_TOKEN: ${{ github.token }}
-          PR_NUMBER: ${{ github.event.pull_request.number }}
         run: |
           set -euo pipefail
-          [[ "$PR_NUMBER" =~ ^[0-9]+$ ]]
-          ref="refs/pull/$PR_NUMBER/merge"
+          ref="$GITHUB_REF"
+          [[ "$ref" == refs/heads/main || "$ref" =~ ^refs/pull/[0-9]+/merge$ ]]
           for prefix in eas-local-ccache-ios- eas-local-ccache-android- eas-local-gradle-build-cache-; do
             ids="$(gh api --paginate --slurp --method GET "repos/$GITHUB_REPOSITORY/actions/caches" \
               -f ref="$ref" -f key="$prefix" -f sort=created_at -f direction=desc -F per_page=100 \
@@ -643,7 +673,7 @@ jobs:
             for id in $ids; do
               [[ "$id" =~ ^[0-9]+$ ]]
               gh api --method DELETE "repos/$GITHUB_REPOSITORY/actions/caches/$id" >/dev/null ||
-                echo "::warning::Could not prune preview cache $id"
+                echo "::warning::Could not prune cache $id"
             done
           done
 
@@ -657,7 +687,8 @@ jobs:
       ${{
         always() &&
         needs.changes.outputs.app == 'true' &&
-        github.event.pull_request.head.repo.full_name == github.repository
+        (github.event_name == 'push' ||
+          github.event.pull_request.head.repo.full_name == github.repository)
       }}
     needs:
       - changes
@@ -680,17 +711,17 @@ jobs:
       PR_NUMBER: ${{ github.event.pull_request.number }}
       PR_TITLE: ${{ github.event.pull_request.title }}
       PR_URL: ${{ github.event.pull_request.html_url }}
-      COMMIT_SHA: ${{ github.event.pull_request.head.sha }}
+      COMMIT_SHA: ${{ github.event.pull_request.head.sha || github.sha }}
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
       DISCORD_WEBHOOK_URL: ${{ secrets.DISCORD_WEBHOOK_URL }}
       DISTRIBUTOR_BASE_URL: ${{ secrets.DISTRIBUTOR_BASE_URL }}
     steps:
       # The notify script (scripts/notify-discord-thread.sh) lives in the repo,
       # so this job needs the sources checked out just like the build jobs.
-      - name: Check out PR revision
+      - name: Check out the revision
         uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
-          ref: ${{ github.event.pull_request.head.sha }}
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
           persist-credentials: false
 
       # Posts one combined build reply into the PR's Discord forum thread
@@ -698,6 +729,7 @@ jobs:
       # PR comment carries no link or host — just build status and the hidden
       # thread-id marker used to reuse the same thread on later commits.
       - name: Notify the PR build thread
+        if: github.event_name == 'pull_request'
         run: |
           set -euo pipefail
 
@@ -796,20 +828,24 @@ jobs:
           hostname: ci-ephemeral
 
       # The server the builds were uploaded to is also the storefront that lists them.
-      # An upload alone belongs to no PR, so this says which PR, commit and platform
-      # each one is (and reports a failed build, which has no upload). The server's
+      # An upload alone belongs to nothing, so this says which PR (or main), commit and
+      # platform each one is (and reports a failed build, which has no upload). The server's
       # URL and token never reach the log (scripts/register-storefront-build.sh).
-      # Never fails the job: the Discord thread already carries the links.
+      # Never fails a PR's job: its Discord thread already carries the links. A main build
+      # is findable nowhere else, so there a listing that fails is a failure.
       - name: List the builds on the storefront
         if: ${{ !cancelled() }}
-        continue-on-error: true
+        continue-on-error: ${{ github.event_name == 'pull_request' }}
         env:
           DISTRIBUTOR_TOKEN: ${{ secrets.DISTRIBUTOR_TOKEN }}
           APP_SLUG: streetcryptid
           APP_NAME: streetCryptid
           APP_REPO: ${{ github.repository }}
+          BRANCH: ${{ github.event_name == 'push' && github.ref_name || '' }}
+          BRANCH_URL: ${{ github.server_url }}/${{ github.repository }}/commits/${{ github.ref_name }}
         run: |
           set -euo pipefail
+          failed=0
           register() {
             local platform="$1" result="$2" path="$3"
             case "$result" in
@@ -818,8 +854,11 @@ jobs:
               # Skipped or cancelled: nothing to list.
               *) return 0 ;;
             esac
-            bash scripts/register-storefront-build.sh "$platform" "$result" "$path" >/dev/null 2>&1 ||
+            bash scripts/register-storefront-build.sh "$platform" "$result" "$path" >/dev/null 2>&1 || {
               echo "Could not list the $platform build on the storefront." >&2
+              failed=1
+            }
           }
           register ios "$IOS_RESULT" "$IOS_PATH"
           register android "$ANDROID_RESULT" "$ANDROID_PATH"
+          exit "$failed"

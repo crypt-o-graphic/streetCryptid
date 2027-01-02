@@ -1,4 +1,5 @@
 import type { TileCoord } from './tile-math';
+import { statusError, withRetry } from './fetch-retry';
 import { withRequestDeadline } from './request-deadline';
 import { addMapPerfMetric, captureMapPerfMetricScope, perfNow } from '../perf/map-perf';
 
@@ -11,8 +12,8 @@ export const TILE_BUNDLE_MAX_BYTES = 64 * 1024 * 1024;
 export const TILE_BUNDLE_FLAG_GZIP_ENTRIES = 0x01;
 
 const TILE_BUNDLE_MAGIC = [0x53, 0x43, 0x42, 0x31] as const; // SCB1
-const TILE_BUNDLE_HEADER_BYTES = 20;
-const EMPTY_TILE_LENGTH = 0xffffffff;
+export const TILE_BUNDLE_HEADER_BYTES = 20;
+export const EMPTY_TILE_LENGTH = 0xffffffff;
 /** A gzip header plus trailer around an empty deflate body. */
 const MIN_GZIP_MEMBER_BYTES = 18;
 const TILE_BUNDLE_TIMEOUT_MS = 60_000;
@@ -34,7 +35,12 @@ export interface TileBundleEntry {
  * `structure` (every layer but `housenumber` and `poi`) and `labels` (only those
  * two); every other stage, and every v1/v2 stage, is `full`.
  */
-export type StagePart = 'full' | 'structure' | 'labels';
+/**
+ * Which layers of a tile a stage's entries carry. SCB3 sends a z14 tile as `structure`
+ * (everything drawn) then `labels` (house numbers and POIs). SCB4 sends its `ground`
+ * (everything but buildings and those labels), then its `buildings`, then its `labels`.
+ */
+export type StagePart = 'full' | 'structure' | 'labels' | 'ground' | 'buildings';
 
 export interface StreamStage {
   readonly tileZoom: number;
@@ -51,22 +57,47 @@ export type StageListener = (
   stage: StreamStage
 ) => Promise<void>;
 
+/**
+ * One entry of the stage being received, as soon as its last byte is in and before the
+ * stage's checksum has been checked. What it gives is what the wire gave: a tile drawn from
+ * it is replaced by nothing if the checksum then fails, and nothing is persisted from it.
+ */
+export interface EarlyEntry {
+  readonly tile: TileCoord;
+  /**
+   * The entry's bytes (`null` for an empty tile). Each call copies them out of the
+   * download's buffers, so a tile nobody is waiting for costs nothing. Valid until the
+   * stage ends; after that the stage's own entries are the ones to read.
+   */
+  read(): Uint8Array | null;
+}
+
+/** Called as entries of a stage arrive, in stream order; `request` is the stage's own. */
+export type EntryListener = (
+  request: TileBundleRequest,
+  stage: StreamStage,
+  entries: readonly EarlyEntry[]
+) => void;
+
 export interface TileBundleSource {
   /**
    * Resolves with the entries of the LAST stage: the requested zoom in full, or
    * its `labels` part when the stream split it (the `structure` part reaches
-   * `onStage` first).
+   * `onStage` first). `onEntries`, where the source streams, hears of each tile
+   * as it arrives inside a stage.
    */
   getBundle(
     request: TileBundleRequest,
-    onStage?: StageListener
+    onStage?: StageListener,
+    onEntries?: EntryListener
   ): Promise<readonly TileBundleEntry[]>;
   /**
-   * Someone else needs a request already handed to `getBundle`: if it is still
-   * waiting for a slot, move it to the front. Optional — a source with no queue
-   * has nothing to reorder.
+   * The map wants this bundle now: said for every bundle of a region when it is built, and
+   * again when it retries a missing tile, before or after `getBundle`. A source with a
+   * queue serves what was wanted last first, and stops a download nobody has wanted for a
+   * while to make room for it. Optional: a source with no queue has nothing to reorder.
    */
-  promote?(request: TileBundleRequest): void;
+  want?(request: TileBundleRequest): void;
 }
 
 export function bundleRequestFor(tile: TileCoord, anchorZoom: number): TileBundleRequest {
@@ -211,14 +242,47 @@ export function decodeTileBundle(
  */
 export class MartinTileBundleSource implements TileBundleSource {
   private readonly sourceUrl: string;
+  private active = 0;
+  private readonly waiting: (() => void)[] = [];
 
-  constructor(sourceUrl: string) {
+  /**
+   * `atOnce` bounds the requests on the wire. The terrain route answers 503 when a view's
+   * worth of bundles is asked for together (measured 2026-12-29), so they go two at a time,
+   * newest first.
+   */
+  constructor(
+    sourceUrl: string,
+    private readonly atOnce = 2
+  ) {
     this.sourceUrl = sourceUrl.replace(/\/+$/, '');
   }
 
+  private async slot(): Promise<() => void> {
+    if (this.active >= this.atOnce) {
+      await new Promise<void>((admit) => this.waiting.push(admit));
+    } else this.active++;
+    return () => {
+      const next = this.waiting.pop();
+      if (next) next();
+      else this.active--;
+    };
+  }
+
   async getBundle(request: TileBundleRequest): Promise<readonly TileBundleEntry[]> {
-    const metrics = captureMapPerfMetricScope();
     validateRequest(request);
+    // A slot per try, so a bundle that is waiting out a 503 does not hold one.
+    return withRetry(async () => {
+      const release = await this.slot();
+      try {
+        return await this.fetchBundle(request);
+      } finally {
+        release();
+      }
+    });
+  }
+
+  private fetchBundle(request: TileBundleRequest): Promise<readonly TileBundleEntry[]> {
+    const metrics = captureMapPerfMetricScope();
     const url =
       `${this.sourceUrl}/bundle/v1/${request.anchorX}/${request.anchorY}/` + request.tileZoom;
     return withRequestDeadline(async (signal) => {
@@ -227,9 +291,7 @@ export class MartinTileBundleSource implements TileBundleSource {
         headers: { Accept: TILE_BUNDLE_MEDIA_TYPE },
         signal,
       });
-      if (!response.ok) {
-        throw new Error(`Tile bundle request failed: ${response.status} ${url}`);
-      }
+      if (!response.ok) throw statusError(`Tile bundle request failed (${url})`, response);
       const contentType = response.headers.get('content-type');
       if (!contentType?.toLowerCase().startsWith(TILE_BUNDLE_MEDIA_TYPE)) {
         throw new Error(

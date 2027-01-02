@@ -1,6 +1,7 @@
 import type { CameraState, ScreenPoint, Viewport, WorldPoint, WorldRect } from './types';
 
 import { clamp } from './color';
+import { unrotateVector } from './rotation';
 
 /** Standard web-map convention: the world is TILE_SIZE·2^zoom logical px wide. */
 export const TILE_SIZE = 256;
@@ -41,11 +42,30 @@ export function screenToWorld(
   ];
 }
 
-/** The world rectangle currently visible through the viewport. */
+/**
+ * The north-up box, in logical px, that the (possibly rotated) viewport fits in: the viewport
+ * itself while the map is north-up.
+ */
+export function viewExtent(
+  { rotation }: Pick<CameraState, 'rotation'>,
+  viewport: Viewport
+): Viewport {
+  'worklet';
+  if (!rotation) return viewport;
+  const cos = Math.abs(Math.cos(rotation));
+  const sin = Math.abs(Math.sin(rotation));
+  return {
+    width: viewport.width * cos + viewport.height * sin,
+    height: viewport.width * sin + viewport.height * cos,
+  };
+}
+
+/** The world rectangle currently visible through the viewport (its bounds, when rotated). */
 export function visibleWorldRect(camera: CameraState, viewport: Viewport): WorldRect {
   const s = scaleFor(camera.zoom);
-  const halfW = viewport.width / 2 / s;
-  const halfH = viewport.height / 2 / s;
+  const extent = viewExtent(camera, viewport);
+  const halfW = extent.width / 2 / s;
+  const halfH = extent.height / 2 / s;
   return {
     minX: camera.center[0] - halfW,
     minY: camera.center[1] - halfH,
@@ -68,11 +88,12 @@ export interface ViewTransform {
 
 export const IDENTITY_TRANSFORM: ViewTransform = { k: 1, tx: 0, ty: 0 };
 
-/** The camera that renders identically to `base` seen through transform `t`. */
+/** The camera that renders identically to `base` seen through transform `t`, turned `rotation`. */
 export function applyViewTransform(
   base: CameraState,
   viewport: Viewport,
-  t: ViewTransform
+  t: ViewTransform,
+  rotation = 0
 ): CameraState {
   const s0 = scaleFor(base.zoom);
   const s = s0 * t.k;
@@ -82,6 +103,7 @@ export function applyViewTransform(
       base.center[1] + (((1 - t.k) * viewport.height) / 2 - t.ty) / s,
     ],
     zoom: base.zoom + Math.log2(t.k),
+    ...(rotation ? { rotation } : null),
   };
 }
 
@@ -93,7 +115,12 @@ export function applyViewTransform(
 export function centerBeside(camera: CameraState, obscuredLeft: number): CameraState {
   if (obscuredLeft === 0) return camera;
   const s = scaleFor(camera.zoom);
-  return { ...camera, center: [camera.center[0] - obscuredLeft / 2 / s, camera.center[1]] };
+  // "Left" is the screen's, so on a turned map the shift is a turned one.
+  const shift = unrotateVector(-obscuredLeft / 2, 0, camera.rotation ?? 0);
+  return {
+    ...camera,
+    center: [camera.center[0] + shift.x / s, camera.center[1] + shift.y / s],
+  };
 }
 
 /**
@@ -148,7 +175,10 @@ export function drawAnchorFor(anchor: CameraState, origin: DrawOrigin): CameraSt
   };
 }
 
-/** Inverse of {@link applyViewTransform}: the transform that shows `camera` over `base`. */
+/**
+ * Inverse of {@link applyViewTransform}: the transform that shows `camera` over `base`. The
+ * camera's rotation is not part of it; the view holds that separately.
+ */
 export function viewTransformFor(
   base: CameraState,
   viewport: Viewport,
@@ -174,8 +204,9 @@ export function clampCamera(
 ): CameraState {
   const zoom = clamp(camera.zoom, constraints.minZoom, constraints.maxZoom);
   const s = scaleFor(zoom);
-  const halfW = viewport.width / 2 / s;
-  const halfH = viewport.height / 2 / s;
+  const extent = viewExtent(camera, viewport);
+  const halfW = extent.width / 2 / s;
+  const halfH = extent.height / 2 / s;
   const b = constraints.bounds;
 
   const cx =
@@ -187,5 +218,5 @@ export function clampCamera(
       ? (b.minY + b.maxY) / 2
       : clamp(camera.center[1], b.minY + halfH, b.maxY - halfH);
 
-  return { center: [cx, cy], zoom };
+  return { ...camera, center: [cx, cy], zoom };
 }

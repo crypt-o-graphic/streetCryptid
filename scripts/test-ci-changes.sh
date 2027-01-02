@@ -37,6 +37,7 @@ expect "vendored BLE" "$(lanes true false false false false false true true)" \
 expect "docs still format-checked" "$(lanes true false false)" "$(paths docs/MONOREPO.md)"
 expect "linked server source" "$(lanes false true false false false true)" "$(paths repeater/server/src/lib.rs repeater/server/charts/trail-stash/values.yaml)"
 expect "the image's ignore file" "$(lanes false true false)" "$(paths .dockerignore)"
+expect "the wake service" "$(lanes false true false)" "$(paths wake/src/lib.rs wake/README.md)"
 expect "the Windows icon's source" "$(lanes true false true false)" "$(paths assets/images/mothman-logo.svg)"
 expect "windows only" "$(lanes false false true false false false)" "$(paths repeater/windows/app/App.xaml.cs)"
 expect "server and windows" "$(lanes false true true false false false)" "$(paths repeater/server/Dockerfile repeater/windows/justfile)"

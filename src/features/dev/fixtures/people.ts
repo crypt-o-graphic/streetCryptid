@@ -17,10 +17,6 @@ import type { FixTransport, PairingMethod } from '@/features/social/core/types';
 
 /**
  * Where the demo is staged when the device has no position of its own.
- *
- * `store-shots.ts` imports this for its geolocation override, so the browser's
- * reported position and the invented neighbourhood around it are the same place
- * by construction rather than by two constants that happen to agree.
  */
 export const FIXTURE_ANCHOR = { lat: 47.6205, lon: -122.3212 } as const;
 

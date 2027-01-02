@@ -38,9 +38,20 @@ interface NativeIntentOptions {
  * waits for setup. It opens Bluetooth setup (Settings → Repeaters → Add → New board), which starts
  * looking for that board at once.
  *
+ * `streetcryptid://widget?friends=<endpoint id>,…` is a tap on a home or lock screen widget, and it
+ * names who the widget was showing, never where: one friend opens that friend's view, several
+ * (a stop on the friends map) put all of them on screen, and none (the ground) comes home to us.
+ * The map reads their positions from what it holds, so a link carries no coordinate into a log
+ * or a widget's saved timeline.
+ *
  * Pure by contract: this is a sync path mapper, so it decides the route and
  * nothing else. Running the command is the map screen's job.
  */
+/** An endpoint id as a widget link carries it: hex, and nothing that could be read as a path. */
+const ENDPOINT_ID = /^[0-9a-f]{16,128}$/i;
+/** More friends than any widget draws at one stop. */
+const WIDGET_LINK_MAX_FRIENDS = 24;
+
 export function redirectSystemPath({ path }: NativeIntentOptions): string {
   const trimmed = path.trim();
   if (isWebSetupLink(trimmed)) {
@@ -87,6 +98,15 @@ export function redirectSystemPath({ path }: NativeIntentOptions): string {
       return claim.ok
         ? `/settings/repeaters/claim?claim=${encodeURIComponent(claim.link)}`
         : '/settings/repeaters/claim';
+    }
+
+    if (route === 'widget') {
+      const friends = (url.searchParams.get('friends') ?? '')
+        .split(',')
+        .filter((id) => ENDPOINT_ID.test(id))
+        .slice(0, WIDGET_LINK_MAX_FRIENDS);
+      if (friends.length === 0) return '/?me=1';
+      return friends.length === 1 ? `/?friend=${friends[0]}` : `/?friends=${friends.join(',')}`;
     }
 
     if (route !== 'social' && route !== 'pair') return path;

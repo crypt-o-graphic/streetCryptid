@@ -404,6 +404,9 @@ pub struct GateStore {
     dir: std::path::PathBuf,
     path: std::path::PathBuf,
     current: std::sync::Mutex<GateState>,
+    lock: std::sync::Arc<crate::durable::StateLock>,
+    /// The last write failed, so memory is ahead of the file and is what [`Self::get`] returns.
+    unsaved: std::sync::atomic::AtomicBool,
 }
 
 impl GateStore {
@@ -415,7 +418,19 @@ impl GateStore {
         let dir = state_dir.join("gate");
         std::fs::create_dir_all(&dir)?;
         let path = dir.join("state");
-        let current = match std::fs::read(&path) {
+        let current = Self::read(&path)?.unwrap_or_default();
+        Ok(Self {
+            dir,
+            path,
+            current: std::sync::Mutex::new(current),
+            lock: crate::durable::state_lock(state_dir),
+            unsaved: std::sync::atomic::AtomicBool::new(false),
+        })
+    }
+
+    /// The state on disk, `None` when there is none yet.
+    fn read(path: &std::path::Path) -> std::io::Result<Option<GateState>> {
+        match std::fs::read(path) {
             // Zero-extended before decoding, so state written by a build that predates a trailing
             // `Option` field still reads. postcard spells `None` as a single `0x00` and ignores
             // trailing bytes, so a short record gains `None`s and a current one is unaffected.
@@ -427,23 +442,27 @@ impl GateStore {
             Ok(raw) => {
                 let mut buf = raw;
                 buf.extend_from_slice(&[0u8; GATE_STATE_ZERO_EXTEND]);
-                postcard::from_bytes::<GateState>(&buf).unwrap_or_default()
+                Ok(Some(
+                    postcard::from_bytes::<GateState>(&buf).unwrap_or_default(),
+                ))
             }
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => GateState::default(),
-            Err(e) => return Err(e),
-        };
-        Ok(Self {
-            dir,
-            path,
-            current: std::sync::Mutex::new(current),
-        })
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(None),
+            Err(e) => Err(e),
+        }
     }
 
+    /// The state as the file has it now: another process may have published since this one last
+    /// looked (`durable::StateLock`). The copy in memory is what is returned when the file cannot
+    /// be read, and what [`Self::set`] keeps when it cannot be written.
     pub fn get(&self) -> GateState {
-        self.current
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        let _state = self.lock.hold();
+        let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        if !self.unsaved.load(std::sync::atomic::Ordering::Relaxed) {
+            if let Ok(Some(on_disk)) = Self::read(&self.path) {
+                *current = on_disk;
+            }
+        }
+        current.clone()
     }
 
     /// Replace the state and persist it. Best-effort on the write: the in-memory copy is updated
@@ -458,13 +477,16 @@ impl GateStore {
     /// reads back as `last_known_fix`.
     pub fn set(&self, next: GateState) {
         let bytes = postcard::to_allocvec(&next).ok();
+        let _state = self.lock.hold();
         let mut current = self.current.lock().unwrap_or_else(|e| e.into_inner());
         *current = next;
-        if let Some(bytes) = bytes {
-            if let Err(err) = crate::durable::write_atomic(&self.dir, &self.path, &bytes) {
-                tracing::warn!(error = %err, "gate: could not persist state");
-            }
-        }
+        let saved = bytes.is_some_and(|bytes| {
+            crate::durable::write_atomic(&self.dir, &self.path, &bytes)
+                .map_err(|err| tracing::warn!(error = %err, "gate: could not persist state"))
+                .is_ok()
+        });
+        self.unsaved
+            .store(!saved, std::sync::atomic::Ordering::Relaxed);
     }
 }
 

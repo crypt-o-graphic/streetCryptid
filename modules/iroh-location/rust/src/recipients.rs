@@ -322,11 +322,19 @@ impl RecipientStore {
     }
 
     /// The latest [`SealReport`], or `None` if this install has never sealed a fix envelope.
+    ///
+    /// Read from the file first: another process sharing the state directory seals too
+    /// (`wake_drain.rs`), and its report is the newer one.
     pub fn last_seal(&self) -> Option<SealReport> {
-        self.last_seal
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        std::fs::read_to_string(&self.seal_path)
+            .ok()
+            .and_then(|raw| SealReport::decode(&raw))
+            .or_else(|| {
+                self.last_seal
+                    .read()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .clone()
+            })
     }
 }
 

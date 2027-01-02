@@ -6,7 +6,6 @@ import { pairingFigure } from '../../core/pairing-figures';
 import type { PairingVerification } from '../../net/location-sharing';
 import { usePairingVerification } from '../use-pairing-verification';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('react-native-reanimated', () => {
   const { View, Text: RNText } = jest.requireActual('react-native');
   const { useRef } = jest.requireActual('react');

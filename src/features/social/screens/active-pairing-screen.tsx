@@ -527,7 +527,7 @@ export default function ActivePairingScreen() {
         return {
           mode: 'READY TO SHAKE',
           status: 'STILL LISTENING',
-          detail: 'Keep streetCryptid open on both phones.',
+          detail: 'Open pairing on the other phone, then shake it.',
           caption: '',
           readout: '',
           fieldMode: 'pulse',

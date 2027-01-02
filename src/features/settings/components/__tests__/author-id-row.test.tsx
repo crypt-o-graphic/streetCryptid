@@ -4,7 +4,6 @@ import { Text } from 'react-native';
 
 import { AuthorIdRow } from '../author-id-row';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-clipboard', () => ({
   setStringAsync: jest.fn(() => Promise.resolve()),
 }));

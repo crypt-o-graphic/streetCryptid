@@ -1,10 +1,10 @@
 # VENDORED THIRD-PARTY CRATE — AGPL-3.0-or-later. See ./LICENSE and ./NOTICE.
-# Upstream: https://github.com/mcginty/iroh-ble-transport tag iroh-ble-transport-v0.5.1-beta.7
-# (first vendored at v0.3.1, rebased onto 0.5.1-beta.7 on 2026-11-02). Modified by the
+# Upstream: https://github.com/mcginty/iroh-ble-transport tag iroh-ble-transport-v0.6.0
+# (first vendored at v0.3.1, last rebased on 2026-12-25). Modified by the
 # streetCryptid project and standalone-ized (no workspace inheritance). See ./NOTICE.
 [package]
 name = "iroh-ble-transport"
-version = "0.5.1-beta.7"
+version = "0.6.0"
 edition = "2024"
 rust-version = "1.95"
 authors = ["Jake McGinty <me@jakebot.org>"]

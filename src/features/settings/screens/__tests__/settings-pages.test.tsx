@@ -10,7 +10,6 @@ import AppDataScreen from '../app-data-screen';
 import DebugScreen from '../debug-screen';
 import TransportsScreen from '../transports-screen';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-symbols', () => ({ SymbolView: () => null }));
 jest.mock('expo-router', () => ({
   useRouter: () => ({ push: jest.fn(), back: jest.fn() }),

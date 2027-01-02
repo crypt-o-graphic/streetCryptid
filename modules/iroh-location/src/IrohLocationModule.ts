@@ -77,6 +77,14 @@ export declare class IrohLocationNativeModule
    * say why it went quiet. OPTIONAL: absent on binaries before 2026-11-29.
    */
   setSharingLimits?(bits: number): Promise<void>;
+  /** iOS: friends' names for the widget, as JSON of endpoint id to `{name, sigil, color}`. */
+  setWidgetRoster?(json: string): Promise<boolean>;
+  /**
+   * Whether this iPhone asks the wake service for location pushes, and which service (`PushWake.swift`).
+   * Remembered natively, so a launch with no JS keeps the token fresh. Off also withdraws the token.
+   * OPTIONAL: iOS only, and absent on binaries before 2026-12-15.
+   */
+  configurePushWake?(enabled: boolean, url: string, psk: string): void;
   setDataMode?(mode: DataMode): Promise<void>;
   /** The data mode in force. Throws without a node. OPTIONAL, like {@link setDataMode}. */
   dataMode?(): DataMode;
@@ -229,6 +237,8 @@ export declare class IrohLocationNativeModule
   nativeNodeOwner?(): string;
   restartNode?(config?: TransportConfig): Promise<void>;
   nodeHostSnapshot?(): NodeHostSnapshot | null;
+  /** CPU milliseconds this process has used. OPTIONAL: absent on binaries before 2026-12-31. */
+  processCpuMs?(): number;
   isolationStatus?(): IsolationStatus | null;
   startNativeBackground?(): void;
   stopNativeBackground?(): void;
@@ -530,6 +540,42 @@ export declare class IrohLocationNativeModule
   decodeMvtBundle?(bundle: Uint8Array): Promise<Uint8Array>;
   decodeMvtTile?(bytes: Uint8Array, z: number, x: number, y: number): Promise<Uint8Array>;
   h3CellsForPolygon?(coordinates: number[], resolution: number): Promise<string[]>;
+
+  /**
+   * Draw a map region with the Rust renderer (`modules/iroh-location/map-render`), off the JS
+   * thread on a phone. `job` is the region's description as JSON and `data` its tiles,
+   * elevation and cells end to end; the answer is a 16-byte header and the two pictures
+   * (`render_packed` in the renderer's `job.rs`), or empty when nothing could be drawn.
+   */
+  renderMapRegion?(job: string, data: Uint8Array): Promise<Uint8Array>;
+
+  /**
+   * Decode one tile and keep what the renderer draws in Rust, under `key` (a whole number
+   * the caller chose). Answers with SCG1 holding only what labels read: the named streets
+   * and parks and the named points (`map_tile_decode` in `rust/src/map_region.rs`).
+   */
+  mapTileDecode?(
+    bytes: Uint8Array,
+    z: number,
+    x: number,
+    y: number,
+    key: number
+  ): Promise<Uint8Array>;
+  /** Drop kept tiles. Unknown keys are ignored. */
+  mapTilesForget?(keys: number[]): Promise<void>;
+  /** The Rust tile store as JSON: `{ tiles, bytes, budget, evicted, pictures }`. */
+  mapTileStoreReport?(): Promise<string>;
+  /**
+   * Draw a region whose tiles are named by key (`tileKeys` in the job). Answers with JSON:
+   * `{ picture, width, height, cellWidth, cellHeight }`, `{ missing: number[] }` when the
+   * store no longer holds a tile, or `{ error }`.
+   */
+  mapRegionRender?(job: string, data: Uint8Array): Promise<string>;
+  /**
+   * One buffer of a drawn region, exactly its own size: part 0 is the bitmap, 1 the
+   * cell-state texture. iOS hands back an ArrayBuffer over Rust's own bytes.
+   */
+  mapRegionTake?(picture: number, part: number): Promise<Uint8Array | ArrayBuffer>;
 
   publishProfile(
     handle: string,

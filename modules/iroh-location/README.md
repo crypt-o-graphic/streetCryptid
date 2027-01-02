@@ -24,15 +24,13 @@ rust/                 cargo crate `iroh-location` (crypto is unit-tested; iroh g
   src/bin/uniffi-bindgen.rs
 ios/                  IrohLocationModule.swift + IrohLocation.podspec (+ generated/ + xcframework)
 android/              build.gradle + IrohLocationModule.kt (+ src/main/jniLibs/ + generated Kotlin)
-src/                  TS API (types + native/web accessors)
-rust-wasm/            browser WASM crate (relay-only replica node; neither reads nor publishes)
-web/                  wasm-pack output imported by `IrohLocationModule.web.ts`
+src/                  TS API (types + the native accessor)
+map-render/           the map renderer (`sc-map-render`), linked by the core
 index.ts             public JS entry (imported as `iroh-location`)
 ```
 
-The app talks to this module through `getIrohLocation()` / `tryGetIrohLocation()`;
-native resolves `requireNativeModule('IrohLocation')`, while web resolves
-`IrohLocationModule.web.ts`. The TS type contract lives in `src/IrohLocation.types.ts`
+The app talks to this module through `getIrohLocation()` / `tryGetIrohLocation()`, which
+resolve `requireNativeModule('IrohLocation')`. There is no web build. The TS type contract lives in `src/IrohLocation.types.ts`
 and is mirrored by the app's service.
 
 ## What runs where
@@ -131,9 +129,10 @@ modifying the worktree. `just check-all` includes this check.
 
 The BLE transport also needs the vendored `blew` Android runtime under
 `android/src/main/java/org/jakebot/blew/`. The Expo module loads
-`libiroh_location.so` during `OnCreate`, which runs the Rust `JNI_OnLoad`
-bootstrap, then initializes `BleCentralManager` and `BlePeripheralManager` with
-the application context. Its manifest contributes the modern
+`libiroh_location.so` during `OnCreate`, then calls `IrohAndroidBootstrap`'s
+`initializeNative` with the application context, which hands it to iroh's DNS
+resolver and to blew (`init_jvm`), then initializes `BleCentralManager` and
+`BlePeripheralManager`. Its manifest contributes the modern
 scan/connect/advertise permissions and pre-Android-12 fallbacks.
 
 On iOS, the pod links both `Network.framework` (iroh QUIC) and
@@ -150,20 +149,7 @@ just run-android                    # or: bunx expo run:ios (on macOS)
 
 Expo Go is **not** supported because it cannot load this local native module.
 
-### 5. Web (WASM, relay-only)
-
-The web path builds a sibling Rust crate so the native UniFFI crate stays untouched:
-
-```bash
-rustup target add wasm32-unknown-unknown
-cargo install wasm-pack --locked
-just build-wasm
-```
-
-`src/IrohLocationModule.web.ts` registers a web Expo module with the same
-`IrohLocationApi` and event surface as native. It imports `web/iroh_location_wasm.js`
-and requires `web/iroh_location_wasm_bg.wasm` as a Metro asset; `metro.config.js` adds
-`wasm` to `assetExts` so `bunx expo export -p web` copies the binary.
+### 5. Relay configuration
 
 Configure the authenticated relay endpoints and limited-scope client credential in the
 ignored root `.env.local`:
@@ -173,23 +159,8 @@ EXPO_PUBLIC_IROH_RELAY_URLS=https://relay.example.com
 EXPO_PUBLIC_IROH_RELAY_TOKEN=<limited-scope client token>
 ```
 
-Browsers cannot use UDP hole punching, so iroh runs relay-only there; native clients
-retain direct IP and BLE paths alongside the same relay map. The token stays out of Git, but it is
-necessarily embedded in client builds because each client presents it to the relay.
-
-**The web node is a replica, not a peer.** It reuses `rust/src/docs.rs` verbatim by `#[path]`
-(`iroh-docs` `0.101` / `iroh-blobs` `0.103` compile to `wasm32-unknown-unknown` with
-`default-features = false`), so it can hold namespaces, import doc tickets, reconcile them
-(`syncLatest`), report `trailReplicaStatus`, `pruneTrail` and hand out its `docTicket`. It
-**neither opens nor seals a fix**: every envelope is v3, wrapped under a per-friend Double Ratchet
-(`FORWARD-SECRECY.md`), and a ratchet needs sequential state that survives a reload. A browser has
-no filesystem — both the blob store (`MemStore`) and the replica (`Docs::memory()`) are in-memory
-and vanish with the tab — so ratchet state kept there would rewind into key reuse; and sessions
-are installed by pairing, which the web build cannot do. So `readLatest` resolves `[]`, and
-`ingestFix` / `heartbeatFix` / `publishIntroduction` resolve a non-publishing outcome
-(`rejection: 'web-no-publish'`) rather than throwing, because the mounted heartbeat timer calls
-them on every platform. Making web a real peer means a persistent store (IndexedDB) with the
-rollback problem solved.
+The token stays out of Git, but it is necessarily embedded in client builds because each client
+presents it to the relay.
 
 **Who delivered a fix.** Native `readLatest` rows carry `viaPeer` when a reconciliation brought
 that author's newest slot in: the hex EndpointId of the peer that served it (captured from

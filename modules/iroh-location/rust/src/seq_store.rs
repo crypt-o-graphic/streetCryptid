@@ -30,7 +30,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
-use crate::durable::{claim_dir, write_atomic, WriterClaim};
+use crate::durable::{claim_dir, state_lock, write_atomic, StateGuard, StateLock, WriterClaim};
 
 /// Subdirectory under the node's state dir. A directory rather than a bare file so the claim is
 /// taken on something this store alone owns, exactly as `sessions/` is.
@@ -67,6 +67,7 @@ pub struct SeqStore {
     /// Guards read-modify-write. Native callers reach this from the OS location callback and from
     /// a mounted foreground engine, which are different threads on both platforms.
     current: Mutex<u64>,
+    lock: std::sync::Arc<StateLock>,
     _claim: WriterClaim,
 }
 
@@ -92,13 +93,31 @@ impl SeqStore {
             dir,
             path,
             current: Mutex::new(current),
+            lock: state_lock(state_dir),
             _claim: claim,
         })
     }
 
     /// The last value handed out, without advancing.
     pub fn current(&self) -> u64 {
-        *self.current.lock().unwrap_or_else(|e| e.into_inner())
+        *self.fresh().1
+    }
+
+    /// The state lock, and the counter as the file has it now.
+    ///
+    /// Another process may have advanced the file since this one last looked (an extension that
+    /// published while the app was suspended), so every use reads it again under the lock. The
+    /// value in memory is a floor, never the answer: it is kept only when the file cannot be
+    /// read, and the counter never moves backwards on a read.
+    fn fresh(&self) -> (StateGuard<'_>, std::sync::MutexGuard<'_, u64>) {
+        let state = self.lock.hold();
+        let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        match std::fs::read_to_string(&self.path).map(|raw| raw.trim().parse::<u64>()) {
+            Ok(Ok(on_disk)) => *guard = (*guard).max(on_disk),
+            Ok(Err(_)) => tracing::warn!("seq: counter file unreadable; keeping the value held"),
+            Err(_) => {}
+        }
+        (state, guard)
     }
 
     /// Advance and return the next value, durable before it returns.
@@ -108,11 +127,27 @@ impl SeqStore {
     /// Skipping would be harmless; the ordering matters because the reverse — advancing in memory
     /// and failing to persist — is what re-issues a value after a restart.
     pub fn next(&self) -> Result<u64, SeqError> {
-        let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut guard) = self.fresh();
         let candidate = guard.saturating_add(1);
         self.persist(candidate)?;
         *guard = candidate;
         Ok(candidate)
+    }
+
+    /// Advance by `count` in one write and return the first value of the run.
+    ///
+    /// The values `first..first + count` are the caller's, in order, exactly as if [`Self::next`]
+    /// had been called `count` times. The wake kit reserves its tickets' values this way.
+    pub fn reserve(&self, count: u64) -> Result<u64, SeqError> {
+        let (_state, mut guard) = self.fresh();
+        if count == 0 {
+            return Ok(guard.saturating_add(1));
+        }
+        let last = guard.saturating_add(count);
+        self.persist(last)?;
+        let first = guard.saturating_add(1);
+        *guard = last;
+        Ok(first)
     }
 
     /// Raise the counter to at least `floor`, and report whether it moved.
@@ -122,7 +157,7 @@ impl SeqStore {
     /// floor that is already below us is a no-op, and one that is above us can only ever skip
     /// values, never re-issue them.
     pub fn seed(&self, floor: u64) -> Result<bool, SeqError> {
-        let mut guard = self.current.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut guard) = self.fresh();
         if floor <= *guard {
             return Ok(false);
         }

@@ -1,0 +1,25 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <dimen name="sc_widget_radius">28dp</dimen>
+    <color name="sc_widget_surface">#F6F0FF</color>
+    <color name="sc_widget_on_surface">#1D1533</color>
+    <string name="sc_widget_ground_label">Your map</string>
+    <string name="sc_widget_ground_description">See where you’ve been!</string>
+    <string name="sc_widget_friends_label">Friends</string>
+    <string name="sc_widget_friends_description">Pick three friends! See what they’re doing</string>
+    <string name="sc_widget_friend_map_label">Friend map</string>
+    <string name="sc_widget_friend_map_description">Pick one friend and see where they are</string>
+    <string name="sc_widget_friends_map_label">Friends map</string>
+    <string name="sc_widget_friends_map_description">Shows you your friends in the world</string>
+    <string name="sc_widget_friends_clear_label">Friends (clear)</string>
+    <string name="sc_widget_friends_clear_description">Pick three friends! See what they’re doing</string>
+    <string name="sc_widget_friend_clear_label">Friend (clear)</string>
+    <string name="sc_widget_friend_clear_description">Pick one friend and see where they are</string>
+    <string name="sc_widget_choose_friend">Which friend?</string>
+    <string name="sc_widget_most_recent">Most recently seen</string>
+    <string name="sc_widget_choose_friends">Which friends?</string>
+    <string name="sc_widget_latest_hint">Nobody chosen: shows the latest three.</string>
+    <string name="sc_widget_chosen_hint">%1$d of %2$d chosen.</string>
+    <string name="sc_widget_show_latest">Show latest</string>
+    <string name="sc_widget_done">Done</string>
+</resources>

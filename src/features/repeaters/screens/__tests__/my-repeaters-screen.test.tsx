@@ -4,7 +4,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import type { RosterView } from '../../core/repeaters';
 import MyRepeatersScreen from '../my-repeaters-screen';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('@/features/social/components/pressable-action', () => ({
   PressableAction: jest.requireActual('react-native').Pressable,
 }));

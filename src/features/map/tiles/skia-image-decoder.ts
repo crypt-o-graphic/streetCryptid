@@ -2,12 +2,10 @@ import type { DecodedImage, ImageDecoder } from './elevation-source';
 
 /**
  * Decode a WebP/PNG tile to unpremultiplied RGBA with Skia — the decoder the
- * elevation source uses on device and on web.
+ * elevation source uses on device.
  *
- * Skia is required lazily, at the first decode, never at import: on web the
- * Skia module captures CanvasKit when it is first evaluated, and this file is
- * reachable from `config.ts`, which loads before `WithSkiaWeb` has fetched the
- * wasm (see `map-screen.web.tsx`).
+ * Skia is required lazily, at the first decode, never at import: this file is
+ * reachable from `config.ts`, which tests and host scripts load without Skia.
  */
 export const skiaImageDecoder: ImageDecoder = (bytes) => {
   // eslint-disable-next-line @typescript-eslint/no-require-imports

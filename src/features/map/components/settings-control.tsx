@@ -10,9 +10,9 @@ interface SettingsControlProps {
 }
 
 /**
- * The app's only piece of top chrome. There is no tab bar and no header — Settings
- * is a sheet you pull over the map, so its entry point is a single island FAB
- * opposite the attribution line.
+ * There is no tab bar and no header — Settings is a sheet you pull over the map, so
+ * its entry point is an island FAB opposite the attribution line, beside the layers
+ * button on a phone.
  *
  * Steel, never an accent: green belongs to friends and amber to YOU and the
  * frontier rim. Settings is not a signal — which is also why it passes no tint to

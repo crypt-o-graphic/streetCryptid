@@ -40,10 +40,9 @@ import { randomPersona, type RandomPersona } from '../core/random-persona';
 import { CryptidAvatar } from './cryptid-avatar';
 import { CryptidGeneratorDialog } from './cryptid-generator-dialog';
 
-// Defer Skia at boot; the web loader also gates first-run use on CanvasKit,
-// because onboarding can open this picker before the map initializes it.
+// Defer Skia at boot.
 const SignalColorPicker = lazy(() =>
-  import('./signal-color-picker-loader').then((m) => ({ default: m.SignalColorPicker }))
+  import('./signal-color-picker').then((m) => ({ default: m.SignalColorPicker }))
 );
 
 const PROFILE_MAX_WIDTH = 640;

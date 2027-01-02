@@ -230,12 +230,14 @@ class FakeNativeModule {
 const mockHolder: {
   mod: FakeNativeModule;
   stashConfig: { baseUrl: string; ticket: string; psk: null } | null;
-} = { mod: new FakeNativeModule(), stashConfig: null };
+  wakeConfig: { baseUrl: string; psk: string } | null;
+} = { mod: new FakeNativeModule(), stashConfig: null, wakeConfig: null };
 
 jest.mock('iroh-location', () => ({
   getIrohLocation: () => mockHolder.mod,
   tryGetIrohLocation: () => mockHolder.mod,
   getStashConfig: () => mockHolder.stashConfig,
+  getWakeConfig: () => mockHolder.wakeConfig,
 }));
 
 // Keep persistence + key storage side-effect-free in the test (fall back to in-memory).
@@ -266,6 +268,7 @@ import {
   TRAIL_CHANGE_COALESCE_MS,
   type SharingSnapshot,
 } from '../location-sharing';
+import { loadPushWake, savePushWake } from '../push-wake';
 
 /**
  * A service started here owns a 4s pairing poll (and, once sharing is on, a live-request poll).
@@ -531,6 +534,54 @@ describe('LocationSharingService — durable trail wiring', () => {
     await flush();
     expect(atAnnouncement).toEqual([5, 5]);
     mockHolder.mod.syncLatest = record;
+  });
+
+  it('says whose positions are in, friend by friend, before the stash has answered for all', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const read: { ids: readonly string[]; heardAt: number; seq: number | undefined }[] = [];
+    svc.onFriendsRead((ids, heardAt) => {
+      void svc.friendLatest().then((latest) => read.push({ ids, heardAt, seq: latest.at(0)?.seq }));
+    });
+
+    mockHolder.mod.trailFixes.push({
+      author: friend.endpointId,
+      seq: 5,
+      fix: { lat: 10, lon: 20, accuracyM: 3, headingDeg: 0, ts: 999 },
+    });
+    const at = Date.now();
+    mockHolder.mod.emit('onReplicaChanged', { authors: [friend.endpointId] });
+    mockHolder.mod.emit('onReplicaChanged', { authors: [friend.endpointId, 'a-stranger'] });
+    await new Promise((r) => setTimeout(r, TRAIL_CHANGE_COALESCE_MS + 50));
+    await flush();
+    expect(read).toHaveLength(1);
+    expect(read[0]).toMatchObject({ ids: [friend.endpointId], seq: 5 });
+    // When it was heard, not when it was read: a return in between must be able to tell.
+    expect(read[0].heardAt - at).toBeLessThan(TRAIL_CHANGE_COALESCE_MS);
+  });
+
+  it('stores only the newest of a backlog', async () => {
+    const svc = makeService();
+    await svc.init('@me', 'mothman');
+    await svc.addFriend(friend);
+    await flush();
+    const stored = jest.spyOn(
+      (svc as unknown as { trail: { recordFriendLatest(point: unknown): Promise<void> } }).trail,
+      'recordFriendLatest'
+    );
+    // Out of order, as a held batch and the session store's own newest can be.
+    for (const seq of [1, 2, 4, 3]) {
+      mockHolder.mod.trailFixes.push({
+        author: friend.endpointId,
+        seq,
+        fix: { lat: seq, lon: 20, accuracyM: 3, headingDeg: 0, ts: 1_000 + seq },
+      });
+    }
+    await svc.syncTrail(0);
+    expect(stored).toHaveBeenCalledTimes(1);
+    expect((await svc.friendLatest()).map((point) => point.seq)).toEqual([4]);
   });
 
   it('does not join a pull from before the app left', async () => {
@@ -886,6 +937,84 @@ describe('LocationSharingService — native delivery targets', () => {
     expect(latest?.peerTickets[0]).toBe('ticket-stash');
   });
 
+  describe('silent wake pushes', () => {
+    const WAKE = { baseUrl: 'https://wake.example.com', psk: 'key' };
+    const configurePushWake = jest.fn();
+    const start = async () => {
+      mockHolder.stashConfig = {
+        baseUrl: 'https://stash.example.com',
+        ticket: 'ticket-stash',
+        psk: null,
+      };
+      const svc = makeService({ stash: { configured: true, registerNamespace: async () => {} } });
+      await svc.init('@me', 'mothman');
+      return svc;
+    };
+    beforeEach(() => {
+      configurePushWake.mockClear();
+      mockHolder.wakeConfig = WAKE;
+      Object.assign(mockHolder.mod, { configurePushWake });
+    });
+    afterEach(() => {
+      mockHolder.wakeConfig = null;
+    });
+
+    it('are asked for by default, from the service this build names, until turned off', async () => {
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('carry');
+      expect(svc.pushWakeState()).toEqual({ available: true, on: true });
+      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+
+      await svc.setPushWake(false);
+      expect(svc.pushWakeState()).toEqual({ available: true, on: false });
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+
+      // Nothing else turns them back on.
+      await svc.setOfficialRepeaterUse('read');
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+    });
+
+    it('ask for nothing before a stored opt-out could have been read', async () => {
+      const svc = makeService();
+      await svc.setOfficialRepeaterUse('carry');
+      expect(configurePushWake).not.toHaveBeenCalled();
+    });
+
+    it('remember an opt-out across launches', async () => {
+      const kv = new Map<string, string>();
+      const store = {
+        get: async (key: string) => kv.get(key) ?? null,
+        set: async (key: string, value: string) => void kv.set(key, value),
+        remove: async (key: string) => void kv.delete(key),
+      };
+      expect(await loadPushWake(store)).toBe(true);
+      await savePushWake(store, false);
+      expect(await loadPushWake(store)).toBe(false);
+    });
+
+    it('stop when the official repeater is switched off, and come back with it', async () => {
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('read');
+      await svc.setPushWake(true);
+
+      await svc.setOfficialRepeaterUse('off');
+      expect(svc.pushWakeState()).toEqual({ available: false, on: true });
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, WAKE.baseUrl, WAKE.psk);
+
+      await svc.setOfficialRepeaterUse('carry');
+      expect(configurePushWake).toHaveBeenLastCalledWith(true, WAKE.baseUrl, WAKE.psk);
+    });
+
+    it('are withdrawn by a build that names no service', async () => {
+      mockHolder.wakeConfig = null;
+      const svc = await start();
+      await svc.setOfficialRepeaterUse('carry');
+      await svc.setPushWake(true);
+      expect(svc.pushWakeState().available).toBe(false);
+      expect(configurePushWake).toHaveBeenLastCalledWith(false, '', '');
+    });
+  });
+
   /**
    * The stash forgets every namespace when it restarts, and JS re-registered them only on a
    * foreground launch, so a phone the native runtime drove stayed unregistered. A binary with the
@@ -935,8 +1064,8 @@ describe('LocationSharingService — native delivery targets', () => {
     await svc.setOfficialRepeaterUse('carry');
     await svc.addFriend(friend);
 
-    expect(registered).toContain('doc-self');
-    expect(registered).toContain('doc-b');
+    // Ours and nobody else's: whether the stash carries a friend is that friend's choice.
+    expect(new Set(registered)).toEqual(new Set(['doc-self']));
   });
 
   it('stops naming the official repeater when the user turns it off', async () => {
@@ -1021,9 +1150,8 @@ describe('LocationSharingService — native delivery targets', () => {
     await svc.syncTrail(0);
     expect(mockHolder.mod.calls.syncLatest.at(-1)?.peerTickets).toContain('ticket-stash');
 
-    // The HTTP fallback grants friends' namespaces and never ours.
-    expect(registered).toContain('doc-b');
-    expect(registered).not.toContain('doc-self');
+    // Reading registers nothing: not us, and not the friend we read.
+    expect(registered).toEqual([]);
   });
 
   it('carrying on the official repeater is not receive-only', async () => {

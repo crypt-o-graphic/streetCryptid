@@ -21,8 +21,7 @@
 //! to carry arbitrary bytes is a covert channel out of a device, and it costs one comparison to
 //! close it.
 //!
-//! Deliberately payload-agnostic — it pads bytes, not fixes — so the mobile crate and the wasm
-//! crate can share it (`#[path]`, like `crypto.rs`) despite having different fix types.
+//! Deliberately payload-agnostic: it pads bytes, not fixes.
 
 /// Every sealed fix payload is exactly this long, before encryption.
 pub const PADDED_LEN: usize = 64;

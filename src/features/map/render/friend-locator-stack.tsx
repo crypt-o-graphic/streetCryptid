@@ -3,6 +3,8 @@ import Animated, { useAnimatedStyle, type SharedValue } from 'react-native-reani
 
 import { signalColorInk } from '@/constants/signal-colors';
 import { normalizeAsciiArt } from '@/features/account/core/profile';
+import { projectToScreen } from '../core/rotation';
+import type { MapRotation } from './use-map-rotation';
 
 import { sigilMetrics } from './friend-locator';
 
@@ -24,6 +26,8 @@ interface FriendLocatorStackProps {
   readonly scale: SharedValue<number>;
   readonly translateX: SharedValue<number>;
   readonly translateY: SharedValue<number>;
+  /** Turns where the marker is, never the marker: it stays level. */
+  readonly rotation: MapRotation;
   readonly friends: readonly FriendLocatorStackItem[];
   readonly panelColor: string;
   onPress(friendId: string): void;
@@ -41,6 +45,7 @@ export function FriendLocatorStack({
   scale,
   translateX,
   translateY,
+  rotation,
   friends,
   panelColor,
   onPress,
@@ -77,15 +82,20 @@ export function FriendLocatorStack({
   const markerWidth = Math.max(artWidth, 36 + handleWidth);
   const markerHeight = anchorY + ordered.length * LABEL_ROW_HEIGHT + 2;
   const pinColor = ordered.find((friend) => friend.selected)?.color ?? ordered[0].color;
-  const positionStyle = useAnimatedStyle(
-    () => ({
-      transform: [
-        { translateX: x * scale.value + translateX.value - anchorX },
-        { translateY: y * scale.value + translateY.value - anchorY },
-      ],
-    }),
-    [anchorX, anchorY, x, y]
-  );
+  const { angle, centerX, centerY } = rotation;
+  const positionStyle = useAnimatedStyle(() => {
+    const p = projectToScreen(
+      x,
+      y,
+      scale.value,
+      translateX.value,
+      translateY.value,
+      angle.value,
+      centerX,
+      centerY
+    );
+    return { transform: [{ translateX: p.x - anchorX }, { translateY: p.y - anchorY }] };
+  }, [anchorX, anchorY, x, y, centerX, centerY]);
 
   return (
     <Animated.View

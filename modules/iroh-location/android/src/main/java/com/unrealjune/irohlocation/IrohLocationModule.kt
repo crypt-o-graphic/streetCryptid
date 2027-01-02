@@ -18,6 +18,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
+import kotlinx.coroutines.withContext
 
 // UniFFI-generated bindings for the `iroh-location` crate (in src/main/java/uniffi/…),
 // backed by libiroh_location.so under src/main/jniLibs. Regenerate with `just bindgen-android`
@@ -55,6 +56,12 @@ import uniffi.iroh_location.encodePairInvite
 import uniffi.iroh_location.endpointIdFromTicket
 import uniffi.iroh_location.flushTelemetry
 import uniffi.iroh_location.pushTelemetryNow
+import uniffi.iroh_location.mapRegionRender
+import uniffi.iroh_location.mapRegionTake
+import uniffi.iroh_location.mapTileDecode
+import uniffi.iroh_location.mapTileStoreReport
+import uniffi.iroh_location.mapTilesForget
+import uniffi.iroh_location.renderMapRegion
 import uniffi.iroh_location.h3CellsForPolygon
 
 private fun ByteArray.toHex(): String = joinToString("") { "%02x".format(it) }
@@ -509,6 +516,10 @@ class IrohLocationModule : Module() {
       // Off screen the app has nothing to draw, and each event woke the JS thread to decrypt and
       // re-render a map nobody was looking at. Coming back to the foreground re-reads the whole
       // replica (`syncTrail`), so a dropped notification costs nothing.
+      // The home screen widgets draw from the sessions, not from JS, so they hear it either way.
+      appContext.reactContext?.applicationContext?.let {
+        com.unrealjune.irohlocation.widget.WidgetRefresher.refresh(it, "replica")
+      }
       if (!NativeBackgroundRuntime.appInForeground()) return
       sendEvent("onReplicaChanged", mapOf("authors" to authors.map { it.toHex() }))
     }
@@ -676,6 +687,9 @@ class IrohLocationModule : Module() {
       )
     }
 
+    /// CPU milliseconds this process has used, over every thread (`map.idle.*`, `cpu.process_ms`).
+    Function("processCpuMs") { android.os.Process.getElapsedCpuTime().toDouble() }
+
     /**
      * Whether this phone currently reaches nobody, and what has been done about it (`isolation.rs`).
      * `rebuildDue` is the mounted app's cue to heal through `rebindNode`; with no app holding the
@@ -732,6 +746,34 @@ class IrohLocationModule : Module() {
      * What this phone knows is wrong with its sharing, as `LIMIT_*` bits (foreground-only,
      * approximate). Stamped onto every envelope from now on and remembered for every later start.
      */
+    /**
+     * What the home screen widgets need besides the sessions (`widget_scene.rs`): the tile
+     * server, friends' names, sigils and colours, and the hexes we have walked. Holds nothing
+     * about where a friend is. Needs no node. Draws the widgets again when it changed.
+     */
+    AsyncFunction("setWidgetRoster") { json: String ->
+      val context =
+        appContext.reactContext?.applicationContext
+          ?: appContext.currentActivity?.applicationContext
+          ?: return@AsyncFunction false
+      val file = com.unrealjune.irohlocation.widget.WidgetRefresher.dataFile(context)
+      val same = runCatching { file.exists() && file.readText() == json }.getOrDefault(false)
+      if (same) return@AsyncFunction true
+      val written =
+        runCatching {
+            // Whole or not at all: the widget may read it at any moment.
+            val temp = java.io.File(file.parentFile, file.name + ".tmp")
+            temp.writeText(json)
+            if (!temp.renameTo(file)) {
+              temp.delete()
+              error("rename failed")
+            }
+          }
+          .isSuccess
+      if (written) com.unrealjune.irohlocation.widget.WidgetRefresher.refresh(context, "roster")
+      written
+    }
+
     AsyncFunction("setSharingLimits") Coroutine { bits: Int ->
       requireNode().setSharingLimits(bits.coerceIn(0, 255).toUByte())
       Unit
@@ -996,16 +1038,49 @@ class IrohLocationModule : Module() {
 
     AsyncFunction("ticket") Coroutine { -> node?.ticket() ?: "" }
 
-    // Map tile decode (see rust/src/mvt.rs). AsyncFunction bodies run off the JS
-    // thread, so decoding a bundle never blocks Hermes. Bytes cross as Uint8Array.
-    AsyncFunction("decodeMvtBundle") { bundle: ByteArray -> decodeMvtBundle(bundle) }
-
-    AsyncFunction("decodeMvtTile") { bytes: ByteArray, z: Int, x: Int, y: Int ->
-      decodeMvtTile(bytes, z.toUInt(), x.toUInt(), y.toUInt())
+    // The map: tile decode, H3 enumeration and region rendering (rust/src/mvt.rs,
+    // rust/src/map_region.rs). None of these run on Expo's default function queue, which is
+    // ONE handler thread for every module in the app: a region render there (hundreds of
+    // milliseconds) held up every tile decode behind it, and a burst of decodes held up the
+    // render of the ground already on screen. They run on the default dispatcher's pool;
+    // JavaScript bounds how many decodes it starts and renders one region at a time.
+    AsyncFunction("decodeMvtBundle") Coroutine { bundle: ByteArray ->
+      withContext(Dispatchers.Default) { decodeMvtBundle(bundle) }
     }
 
-    AsyncFunction("h3CellsForPolygon") { coordinates: List<Double>, resolution: Int ->
-      h3CellsForPolygon(coordinates, resolution.toUByte())
+    AsyncFunction("decodeMvtTile") Coroutine { bytes: ByteArray, z: Int, x: Int, y: Int ->
+      withContext(Dispatchers.Default) { decodeMvtTile(bytes, z.toUInt(), x.toUInt(), y.toUInt()) }
+    }
+
+    AsyncFunction("h3CellsForPolygon") Coroutine { coordinates: List<Double>, resolution: Int ->
+      withContext(Dispatchers.Default) { h3CellsForPolygon(coordinates, resolution.toUByte()) }
+    }
+
+    // A tile decoded once and kept in Rust under `key`; what comes back is only what the
+    // labels read. Keys are whole numbers below 2^53, so they cross as doubles.
+    AsyncFunction("mapTileDecode") Coroutine { bytes: ByteArray, z: Int, x: Int, y: Int, key: Double ->
+      withContext(Dispatchers.Default) {
+        mapTileDecode(bytes, z.toUInt(), x.toUInt(), y.toUInt(), key.toLong().toULong())
+      }
+    }
+
+    AsyncFunction("mapTilesForget") Coroutine { keys: List<Double> ->
+      withContext(Dispatchers.Default) { mapTilesForget(keys.map { it.toLong().toULong() }) }
+    }
+
+    AsyncFunction("mapTileStoreReport") Coroutine { -> withContext(Dispatchers.Default) { mapTileStoreReport() } }
+
+    AsyncFunction("mapRegionRender") Coroutine { job: String, data: ByteArray ->
+      withContext(Dispatchers.Default) { mapRegionRender(job, data) }
+    }
+
+    AsyncFunction("mapRegionTake") Coroutine { picture: Double, part: Int ->
+      withContext(Dispatchers.Default) { mapRegionTake(picture.toLong().toULong(), part.toUByte()) }
+    }
+
+    // The form older bundles call: every tile crosses with every render.
+    AsyncFunction("renderMapRegion") Coroutine { job: String, data: ByteArray ->
+      withContext(Dispatchers.Default) { renderMapRegion(job, data) }
     }
 
     // ── ratchet sessions + §4.6 recovery ────────────────────────────────────────────────

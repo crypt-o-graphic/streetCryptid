@@ -43,7 +43,7 @@ use std::sync::Mutex;
 
 use serde::{Deserialize, Serialize};
 
-use crate::durable::{claim_dir, write_atomic, WriterClaim};
+use crate::durable::{claim_dir, state_lock, write_atomic, StateGuard, StateLock, WriterClaim};
 use crate::{LocationFix, StoredFix};
 
 const OWN_LOG_DIR: &str = "own-log";
@@ -119,6 +119,7 @@ pub struct OwnLog {
     visited_path: PathBuf,
     items: Mutex<Vec<Entry>>,
     visited: Mutex<Visited>,
+    lock: std::sync::Arc<StateLock>,
     _claim: WriterClaim,
 }
 
@@ -161,8 +162,36 @@ impl OwnLog {
                 items: visits,
                 recent,
             }),
+            lock: state_lock(state_dir),
             _claim: claim,
         })
+    }
+
+    /// The state lock, and the published log as the file has it now. Another process sharing
+    /// this state directory may have recorded or taken since this one last looked
+    /// (`durable::StateLock`); the copy in memory is kept only when the file cannot be read.
+    fn fresh_items(&self) -> (StateGuard<'_>, std::sync::MutexGuard<'_, Vec<Entry>>) {
+        let state = self.lock.hold();
+        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(raw) = std::fs::read(&self.path) {
+            if let Ok(on_disk) = postcard::from_bytes::<Vec<Entry>>(&raw) {
+                *items = on_disk;
+            }
+        }
+        (state, items)
+    }
+
+    /// As [`Self::fresh_items`], for the visited cells. The recent-cell memory is this process's
+    /// own and is left alone: it only decides whether a cell is worth recording again.
+    fn fresh_visited(&self) -> (StateGuard<'_>, std::sync::MutexGuard<'_, Visited>) {
+        let state = self.lock.hold();
+        let mut visited = self.visited.lock().unwrap_or_else(|e| e.into_inner());
+        if let Ok(raw) = std::fs::read(&self.visited_path) {
+            if let Ok(on_disk) = postcard::from_bytes::<Vec<Visit>>(&raw) {
+                visited.items = on_disk;
+            }
+        }
+        (state, visited)
     }
 
     fn load<T: serde::de::DeserializeOwned>(
@@ -185,7 +214,7 @@ impl OwnLog {
         let Some(cell) = visited_cell(fix) else {
             return false;
         };
-        let mut visited = self.visited.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut visited) = self.fresh_visited();
         if visited.recent.contains(&cell) {
             return false;
         }
@@ -211,7 +240,7 @@ impl OwnLog {
     /// as [`Self::take`]; a repeat is harmless, the exploration store is keyed on the cell. The
     /// recent-cell memory is kept, so standing in the same cell does not record it again.
     pub fn take_visited(&self) -> Result<Vec<LocationFix>, OwnLogError> {
-        let mut visited = self.visited.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut visited) = self.fresh_visited();
         if visited.items.is_empty() {
             return Ok(Vec::new());
         }
@@ -224,17 +253,13 @@ impl OwnLog {
 
     /// How many visited-cell fixes are waiting to be taken.
     pub fn visited_pending(&self) -> u32 {
-        self.visited
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .items
-            .len() as u32
+        self.fresh_visited().1.items.len() as u32
     }
 
     /// Record one published position. Best-effort by contract: the envelope is already on the
     /// wire, and failing to remember it locally must never fail the publish.
     pub fn record(&self, seq: u64, fix: &LocationFix) {
-        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut items) = self.fresh_items();
         items.push(Entry {
             seq,
             fix: StoredFix::from(fix),
@@ -253,7 +278,7 @@ impl OwnLog {
     /// Cleared only once the empty log is durable, so a crash between the two leaves the entries
     /// to be taken again — a repeat is harmless, the trail store is keyed on `seq`.
     pub fn take(&self) -> Result<Vec<OwnPublished>, OwnLogError> {
-        let mut items = self.items.lock().unwrap_or_else(|e| e.into_inner());
+        let (_state, mut items) = self.fresh_items();
         if items.is_empty() {
             return Ok(Vec::new());
         }
@@ -269,7 +294,7 @@ impl OwnLog {
 
     /// How many positions are waiting to be taken.
     pub fn pending(&self) -> u32 {
-        self.items.lock().unwrap_or_else(|e| e.into_inner()).len() as u32
+        self.fresh_items().1.len() as u32
     }
 
     fn persist<T: Serialize>(dir: &Path, path: &Path, items: &[T]) -> Result<(), OwnLogError> {

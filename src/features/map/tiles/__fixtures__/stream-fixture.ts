@@ -49,20 +49,18 @@ export function streamFixture(request = streamRequest, payload?: Uint8Array) {
   return { header, frames, all };
 }
 
-const PART_CODE = { full: 0, structure: 1, labels: 2 } as const;
+const PART_CODE = { full: 0, structure: 1, labels: 2, ground: 3, buildings: 4 } as const;
 
-/** An SCB3 stream: per-tile gzip entries (`payload` gzipped once, reused), no outer gzip. */
-export function stream3Fixture(request = streamRequest, payload?: Uint8Array) {
-  const stages =
-    request.tileZoom === 14
-      ? ([
-          [13, 'full'],
-          [14, 'structure'],
-          [14, 'labels'],
-        ] as const)
-      : ([[request.tileZoom, 'full']] as const);
+type Part = keyof typeof PART_CODE;
+
+function framed(
+  format: 3 | 4,
+  request: TileBundleRequest,
+  stages: readonly (readonly [number, Part])[],
+  payload?: Uint8Array
+) {
   const header = new Uint8Array(20);
-  header.set([83, 67, 66, 51, 3, 10, request.tileZoom, 0]);
+  header.set([83, 67, 66, 48 + format, format, 10, request.tileZoom, 0]);
   const view = new DataView(header.buffer);
   view.setUint32(8, request.anchorX);
   view.setUint32(12, request.anchorY);
@@ -84,4 +82,28 @@ export function stream3Fixture(request = streamRequest, payload?: Uint8Array) {
   let offset = 20;
   for (const frame of frames) { all.set(frame, offset); offset += frame.length; }
   return { header, frames, all };
+}
+
+/** An SCB3 stream: per-tile gzip entries (`payload` gzipped once, reused), no outer gzip. */
+export function stream3Fixture(request = streamRequest, payload?: Uint8Array) {
+  return framed(
+    3,
+    request,
+    request.tileZoom === 14
+      ? [[13, 'full'], [14, 'structure'], [14, 'labels']]
+      : [[request.tileZoom, 'full']],
+    payload
+  );
+}
+
+/** An SCB4 stream: SCB3's framing, with the ground of both zooms ahead of the buildings. */
+export function stream4Fixture(request = streamRequest, payload?: Uint8Array) {
+  return framed(
+    4,
+    request,
+    request.tileZoom === 14
+      ? [[13, 'ground'], [14, 'ground'], [14, 'buildings'], [14, 'labels']]
+      : [[request.tileZoom, 'full']],
+    payload
+  );
 }

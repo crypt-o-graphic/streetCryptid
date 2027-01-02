@@ -1,8 +1,7 @@
 //! Live in-memory replica + HTTP control API. **Behind the `live` feature.**
 //!
 //! This is the only module that talks to a real iroh node. It boots a **fully in-memory**
-//! iroh-docs replica (`Docs::memory()` + `MemStore`, exactly as the web/WASM node does — see
-//! `modules/iroh-location/rust-wasm/src/lib.rs`), imports opted-in trail namespaces from their
+//! iroh-docs replica (`Docs::memory()` + `MemStore`), imports opted-in trail namespaces from their
 //! read-tickets, watches each for new remote entries, and nudges subscribers via the [`Waker`].
 //! Nothing is written to disk; a restart clears the replica and devices re-register.
 //!
@@ -51,7 +50,7 @@ use axum::{
     http::StatusCode,
     middleware::{self, Next},
     response::{IntoResponse, Response},
-    routing::{delete, get, post},
+    routing::{get, post},
     Json, Router as AxumRouter,
 };
 use bytes::Bytes;
@@ -66,7 +65,7 @@ use n0_future::StreamExt;
 use tokio::sync::Mutex;
 
 #[cfg(feature = "live")]
-use crate::api::{parse_namespace_hex, parse_platform, validate_register, RegisterRequest};
+use crate::api::{parse_namespace_hex, validate_register, RegisterRequest};
 #[cfg(feature = "live")]
 use crate::auth::{authorize, bearer_token};
 use crate::book::NamespaceBook;
@@ -1317,11 +1316,6 @@ impl StashNode {
         Ok(ns_bytes)
     }
 
-    /// Drop a device's wake subscription for a namespace (`DELETE …/subscription`). Idempotent.
-    pub fn unsubscribe(&self, ns: &NsBytes, sub: &PushSubscription) -> bool {
-        self.registry.unsubscribe(ns, sub)
-    }
-
     /// Kick off range reconciliation for a namespace against explicit peers (mirrors
     /// `docs.rs::sync`'s `doc.start_sync`). In production the phones dial the stash and drive sync;
     /// this lets the stash also proactively reconcile against a known peer (and is what the
@@ -2085,10 +2079,6 @@ impl StashNode {
         let app = AxumRouter::new()
             .route("/v1/namespaces", post(register_handler))
             .route(
-                "/v1/namespaces/:id/subscription",
-                delete(unsubscribe_handler),
-            )
-            .route(
                 "/v1/namespaces/:id/content/:hash",
                 get(content_handler).put(put_content_handler),
             )
@@ -2162,7 +2152,7 @@ async fn register_handler(
         Ok(v) => v,
         Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
     };
-    match node.register(&valid.read_ticket, valid.subscription).await {
+    match node.register(&valid.read_ticket, None).await {
         Ok(_) => StatusCode::CREATED.into_response(),
         // A malformed ticket that slipped past the light guard is the client's fault (400); a
         // transient import/network failure is not (502).
@@ -2250,36 +2240,6 @@ async fn batch_handler(State(node): State<Arc<StashNode>>, body: Bytes) -> impl 
         encode_response(&response),
     )
         .into_response()
-}
-
-#[cfg(feature = "live")]
-#[derive(serde::Deserialize)]
-#[serde(deny_unknown_fields)]
-struct UnsubscribeRequest {
-    push_token: String,
-    platform: String,
-}
-
-#[cfg(feature = "live")]
-async fn unsubscribe_handler(
-    State(node): State<Arc<StashNode>>,
-    Path(id): Path<String>,
-    Json(req): Json<UnsubscribeRequest>,
-) -> impl IntoResponse {
-    let ns = match parse_namespace_hex(&id) {
-        Ok(ns) => ns,
-        Err(e) => return (StatusCode::BAD_REQUEST, e.to_string()).into_response(),
-    };
-    let Some(platform) = parse_platform(&req.platform) else {
-        return (StatusCode::BAD_REQUEST, "platform must be 'apns' or 'fcm'").into_response();
-    };
-    let sub = PushSubscription {
-        platform,
-        token: req.push_token,
-    };
-    // Idempotent + does not leak presence: 204 whether or not it existed.
-    let _ = node.unsubscribe(&ns, &sub);
-    StatusCode::NO_CONTENT.into_response()
 }
 
 // ── helpers ──────────────────────────────────────────────────────────────────────────────

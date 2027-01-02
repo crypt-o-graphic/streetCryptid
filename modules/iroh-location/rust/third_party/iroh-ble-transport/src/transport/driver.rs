@@ -534,12 +534,13 @@ impl<I: BleInterface> Driver<I> {
                 ..
             } => {
                 // streetCryptid: closing is a central disconnect, and only a central has a client
-                // connection to drop. When the peer dialled us there is none of ours, and on
-                // Android a remote phone has one address whichever side dialled, so the
-                // disconnect lands on whatever client connection that address has: on 2026-10-31
-                // a Pixel draining a dead pipe an iPhone had opened tore down the iPhone's fresh
-                // connection 0.8 s later. The peer closes its own side when its pipe stops
-                // hearing from us.
+                // connection to drop. When the peer dialled us this lifecycle has none, and
+                // `disconnect` is addressed by device, so it would land on whatever client
+                // connection that phone has: on 2026-10-31 a Pixel draining a dead pipe an iPhone
+                // had opened tore down the iPhone's fresh connection 0.8 s later. Upstream's
+                // lifecycles now cover connections this driver made; the app's own identity probe
+                // connects outside them, and this is what protects it. The peer closes its own
+                // side when its pipe stops hearing from us.
                 if role == crate::transport::peer::ConnectRole::Peripheral {
                     tracing::debug!(
                         device = %device_id,
@@ -881,7 +882,10 @@ pub struct BlewDriver {
     /// re-register the same service table and advertise with the same config
     /// after an adapter-off/on cycle wipes platform state.
     services: Vec<GattService>,
-    advertising_config: AdvertisingConfig,
+    /// What we advertise: the key UUID first, then whatever
+    /// `advertise_beside_key` was last given. The lock is held from the stop to
+    /// the start of every restart, so two of them cannot interleave.
+    advertising_config: tokio::sync::Mutex<AdvertisingConfig>,
     /// The filter `construct` started scanning with, for `restart_scan` to
     /// reuse after an adapter cycle. `None` when the backend refused to scan,
     /// so a restart keeps discovery disabled rather than asking again.
@@ -909,11 +913,19 @@ impl BlewDriver {
             next_channel_id: AtomicU64::new(1),
             channels_by_device: Mutex::new(HashMap::new()),
             services,
-            advertising_config,
+            advertising_config: tokio::sync::Mutex::new(advertising_config),
             scan_filter,
             psm,
             inbox,
         }
+    }
+
+    async fn advertise(&self, config: &AdvertisingConfig) -> crate::error::BleResult<()> {
+        if let Err(e) = self.peripheral.stop_advertising().await {
+            tracing::debug!(?e, "restart_advertising: stop_advertising ignored");
+        }
+        self.peripheral.start_advertising(config).await?;
+        Ok(())
     }
 }
 
@@ -1077,13 +1089,30 @@ impl BleInterface for BlewDriver {
     }
 
     async fn restart_advertising(&self) -> crate::error::BleResult<()> {
-        if let Err(e) = self.peripheral.stop_advertising().await {
-            tracing::debug!(?e, "restart_advertising: stop_advertising ignored");
+        let config = self.advertising_config.lock().await;
+        self.advertise(&config).await
+    }
+
+    async fn advertise_beside_key(&self, uuids: Vec<Uuid>) -> crate::error::BleResult<()> {
+        let mut config = self.advertising_config.lock().await;
+        if config.service_uuids[1..] == uuids[..] {
+            return Ok(());
         }
-        self.peripheral
-            .start_advertising(&self.advertising_config)
-            .await?;
-        Ok(())
+        // Kept even if the start below fails: with the adapter off, `restart_advertising` puts
+        // it on the air when the adapter comes back.
+        config.service_uuids.truncate(1);
+        config.service_uuids.extend(uuids);
+        let Err(error) = self.advertise(&config).await else {
+            return Ok(());
+        };
+        // The key UUID is what makes this phone reachable over BLE at all, so an extra the stack
+        // will not take must not cost it.
+        let key_only = AdvertisingConfig {
+            service_uuids: config.service_uuids[..1].to_vec(),
+            ..config.clone()
+        };
+        self.advertise(&key_only).await?;
+        Err(error)
     }
 
     async fn restart_l2cap_listener(&self) -> crate::error::BleResult<Option<u16>> {
@@ -2260,6 +2289,32 @@ mod tests {
             tokio::time::sleep(std::time::Duration::from_millis(10)).await;
         }
         panic!("the live channel's close never reached the interface");
+    }
+
+    /// The registry closes a pipe the PEER dialled too, and there is no central connection of ours
+    /// behind that one. `disconnect` is addressed by device, so it would land on whatever client
+    /// connection the app itself has to that phone: the Bump identity probe's.
+    #[tokio::test]
+    async fn closing_a_pipe_the_peer_dialled_disconnects_nothing() {
+        let iface = Arc::new(MockBleInterface::new());
+        let device_id = blew::DeviceId::from("peer-dialled-dev");
+        let (driver, mut rx) = test_driver(Arc::clone(&iface));
+        announce_channel(&driver, &device_id, 1, &mut rx).await;
+
+        driver
+            .execute(PeerAction::CloseChannel {
+                role: crate::transport::peer::ConnectRole::Peripheral,
+                lifecycle_id: 1,
+                device_id: device_id.clone(),
+                channel: ChannelHandle {
+                    id: 1,
+                    path: ConnectPath::Gatt,
+                },
+                reason: crate::transport::peer::DisconnectReason::LinkDead,
+            })
+            .await;
+        tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+        assert_eq!(disconnects(&iface), 0, "got {:?}", iface.calls());
     }
 
     /// A close we are going to skip must not retire the live channel's work

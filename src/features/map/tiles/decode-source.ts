@@ -1,7 +1,7 @@
 import { gunzipSync } from 'fflate';
 
 import type { GeometrySource, PreviewListener } from './geometry-source';
-import { EMPTY_GEOMETRY, mergeGeometry } from './geometry-source';
+import { EMPTY_GEOMETRY } from './geometry-source';
 import { decodeMvtTile } from './mvt-mapping';
 import { packGeometry, withTileRect, type PackedGeometry } from './packed-geometry';
 import type { TileByteSource, TilePayload } from './tile-bytes';
@@ -15,10 +15,15 @@ import { addMapPerfMetric, captureMapPerfMetricScope, perfNow } from '../perf/ma
  * two tiles' layers yields one valid tile). The native Rust decoder (off the JS
  * thread) is injected by `config`; the default is the JS decoder packed into the
  * same typed-array form (web + iOS-until-bindgen).
+ *
+ * `reload` reads the tile's bytes again from wherever they came from. A decoder that keeps
+ * the decoded tile somewhere bounded (the Rust store) uses it to bring one back; without
+ * it, such a decoder has to hold on to `parts`.
  */
 export type TileDecoder = (
   parts: readonly Uint8Array[],
-  tile: TileCoord
+  tile: TileCoord,
+  reload?: () => Promise<readonly Uint8Array[]>
 ) => Promise<PackedGeometry> | PackedGeometry;
 
 /** Bound on one inflated part, matching the server's `mvt.MaxTileBytes`. */
@@ -85,26 +90,45 @@ export class DecodingGeometrySource implements GeometrySource {
     const parts = payload === null ? [] : partsOf(payload);
     if (!parts.length) return EMPTY_GEOMETRY;
     const decodeStarted = metrics ? perfNow() : 0;
-    const geometry = await this.decodeTile(parts, tile);
+    // The bytes are in the tile database by now, so reading them again is a local read.
+    const reload = async () => {
+      const again = await this.bytes.getTileBytes(tile);
+      const fresh = again === null ? [] : partsOf(again);
+      if (!fresh.length) throw new Error('Tile bytes are gone');
+      return fresh;
+    };
+    const geometry = await this.decodeTile(parts, tile, reload);
     addMapPerfMetric('tileDecodeCalls', 1, metrics);
     if (metrics) addMapPerfMetric('tileDecodeMs', perfNow() - decodeStarted, metrics);
     return geometry;
   }
 
-  private async decodeTile(parts: readonly Uint8Array[], tile: TileCoord): Promise<PackedGeometry> {
-    return withTileRect(await this.decode(parts, tile), tileWorldRect(tile));
+  private async decodeTile(
+    parts: readonly Uint8Array[],
+    tile: TileCoord,
+    reload?: () => Promise<readonly Uint8Array[]>
+  ): Promise<PackedGeometry> {
+    return withTileRect(await this.decode(parts, tile, reload), tileWorldRect(tile));
+  }
+
+  want(tiles: readonly TileCoord[]): void {
+    this.bytes.wantTiles?.(tiles);
   }
 
   async getPreview(tiles: readonly TileCoord[], onStage: PreviewListener): Promise<void> {
     await this.bytes.getPreviewTiles?.(tiles, async (stage, entries) => {
-      const geometry = mergeGeometry(
+      await onStage(
+        stage,
         await Promise.all(
-          entries.map(({ tile, bytes }) =>
-            bytes && bytes.byteLength ? this.decodeTile([bytes], tile) : EMPTY_GEOMETRY
-          )
+          entries.map(async ({ tile, parts }) => {
+            const list = parts instanceof Uint8Array ? [parts] : (parts ?? []);
+            return {
+              tile,
+              geometry: list.length ? await this.decodeTile(list, tile) : EMPTY_GEOMETRY,
+            };
+          })
         )
       );
-      await onStage(stage, geometry);
     });
   }
 }

@@ -315,6 +315,7 @@ export function wrapScg1(input: Uint8Array, metrics?: MapPerfMetricScope | null)
   return {
     originX,
     originY,
+    scg1: buf,
     streets,
     labelStreets,
     transit,

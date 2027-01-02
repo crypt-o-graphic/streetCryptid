@@ -1,3 +1,4 @@
+import WidgetKit
 import ExpoModulesCore
 import CoreBluetooth
 
@@ -105,23 +106,31 @@ private func dataToHex(_ data: Data) -> String {
 ///   friends, and something the OS is welcome to reclaim. This is byte-for-byte the path the
 ///   Rust `default_data_dir` used before the roots were split (`temp_dir()/streetcryptid/<id>`),
 ///   deliberately — moving it would abandon every existing install's replica for no benefit.
-/// - `state` → Application Support. Ratchet session state, which is **not** recoverable — losing
-///   it desyncs every friend at once, so it cannot live anywhere iOS purges. Application Support
-///   *is* backed up by default, and restoring an old copy would rewind send counters into key
+/// - `state` → the App Group (Application Support before the move, and still when the build has
+///   no group; see `nodeStateRoot`). Ratchet session state, which is **not** recoverable — losing
+///   it desyncs every friend at once, so it cannot live anywhere iOS purges. Both places
+///   *are* backed up by default, and restoring an old copy would rewind send counters into key
 ///   reuse, so `excludeFromBackup` below is not optional decoration; it is the other half of
 ///   putting the state here at all.
 /// Internal rather than file-private: `BackgroundLocationRuntime` builds a node from the same
 /// two roots, and duplicating the rule is how the two halves of it drift apart.
 func nodeStorageRoots() -> (data: URL, state: URL) {
-  let fm = FileManager.default
+  // Every node is built from these roots, by the app or by the background runtime, so this is
+  // the one place that runs before either: the wake kit goes where the extension can read it.
+  if let kit = WakeShared.kitDirectory { setWakeKitDir(dir: kit.path) }
   let tmp = URL(fileURLWithPath: NSTemporaryDirectory(), isDirectory: true)
-  // Application Support is not guaranteed to exist; createDirectory below makes it.
-  let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-  return (
-    tmp.appendingPathComponent("streetcryptid", isDirectory: true),
-    support.appendingPathComponent("streetcryptid", isDirectory: true)
-  )
+  return (tmp.appendingPathComponent("streetcryptid", isDirectory: true), nodeStateRoot)
 }
+
+/// The state root, decided once per process and before any node is built: the App Group, where
+/// the app's extensions run the same send and receive against it, or Application Support where
+/// the state has always been if it cannot be moved (`WakeShared.resolveStateRoot`).
+private let nodeStateRoot: URL = {
+  // Application Support is not guaranteed to exist; `excludeFromBackup` makes it when it is used.
+  let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+  return WakeShared.resolveStateRoot(
+    legacy: support.appendingPathComponent("streetcryptid", isDirectory: true))
+}()
 
 /// Create `dir` and stamp `NSURLIsExcludedFromBackupKey` on it.
 ///
@@ -360,6 +369,13 @@ private final class ReplicaBridge: ReplicaListener, @unchecked Sendable {
 }
 
 public final class IrohLocationModule: Module {
+  /// Tile decodes and H3 enumeration: side by side, off Expo's shared function queue.
+  private static let mapWorkQueue = DispatchQueue(
+    label: "com.unrealjune.streetcryptid.map.work", qos: .userInitiated, attributes: .concurrent)
+  /// Region renders: one at a time.
+  private static let mapRenderQueue = DispatchQueue(
+    label: "com.unrealjune.streetcryptid.map.render", qos: .userInitiated)
+
   /// Set while JS wants replica notifications. Re-attached to every node generation, because a
   /// restart or replacement builds a new `LocationNode` that knows no listener.
   private var replicaBridge: ReplicaBridge?
@@ -546,6 +562,11 @@ public final class IrohLocationModule: Module {
       ]
     }
 
+    /// CPU milliseconds this process has used, over every thread (`map.idle.*`, `cpu.process_ms`).
+    Function("processCpuMs") { () -> Double in
+      BackgroundWakeLedger.cpuMs()
+    }
+
     /// Whether this phone currently reaches nobody, and what has been done about it (`isolation.rs`).
     /// `rebuildDue` is the mounted app's cue to heal through `rebindNode`; with no app holding the
     /// node the Rust core heals it itself.
@@ -622,6 +643,18 @@ public final class IrohLocationModule: Module {
     AsyncFunction("setSharingLimits") { (bits: Int) async throws in
       guard let node = self.node else { throw Exception(name: "NoNode", description: "call createNode first") }
       try await node.setSharingLimits(bits: UInt8(clamping: bits))
+    }
+
+    /// Friends' names for the widget (`WidgetRoster`): an object of endpoint id to
+    /// `{name, sigil, color}`. Needs no node. Asks WidgetKit to draw again when it changed.
+    AsyncFunction("setWidgetRoster") { (json: String) -> Bool in
+      // A build without the widget keeps nothing for it.
+      guard KeychainDeviceSecrets.hasWidgetExtension else { return false }
+      // The widget opens the shared sessions with the identity, wakes on or off.
+      KeychainDeviceSecrets.shared.shareWithExtension(true)
+      let written = WidgetRoster.save(json: json)
+      if written { WidgetCenter.shared.reloadAllTimelines() }
+      return written
     }
 
     Function("dataMode") { () throws -> String in
@@ -886,20 +919,53 @@ public final class IrohLocationModule: Module {
       return try await node.ticket()
     }
 
-    // Map tile decode (see rust/src/mvt.rs). AsyncFunction runs off the JS thread.
-    // Bytes cross as Uint8Array <-> Data. Requires `just bindgen-ios` (macOS) so the
-    // UniFFI Swift bindings include these free functions.
+    // The map: tile decode, H3 enumeration and region rendering (rust/src/mvt.rs,
+    // rust/src/map_region.rs). None of these run on Expo's default function queue, which is
+    // ONE serial queue for every module in the app: a region render there (hundreds of
+    // milliseconds) held up every tile decode behind it, and a burst of decodes held up the
+    // render of the ground already on screen. Decodes and H3 run side by side on
+    // `mapWorkQueue` (JavaScript bounds how many it starts); renders run one at a time on
+    // `mapRenderQueue`, because one render already uses the cores a phone can spare.
     AsyncFunction("decodeMvtBundle") { (bundle: Data) throws -> Data in
       try decodeMvtBundle(bundle: bundle)
-    }
+    }.runOnQueue(Self.mapWorkQueue)
 
     AsyncFunction("decodeMvtTile") { (bytes: Data, z: Int, x: Int, y: Int) -> Data in
       decodeMvtTile(bytes: bytes, z: UInt32(z), x: UInt32(x), y: UInt32(y))
-    }
+    }.runOnQueue(Self.mapWorkQueue)
 
     AsyncFunction("h3CellsForPolygon") { (coordinates: [Double], resolution: Int) throws -> [String] in
       try h3CellsForPolygon(coordinates: coordinates, resolution: UInt8(resolution))
-    }
+    }.runOnQueue(Self.mapWorkQueue)
+
+    // A tile decoded once and kept in Rust under `key`; what comes back is only what the
+    // labels read. Keys are whole numbers below 2^53, so they cross as doubles.
+    AsyncFunction("mapTileDecode") { (bytes: Data, z: Int, x: Int, y: Int, key: Double) -> Data in
+      mapTileDecode(bytes: bytes, z: UInt32(z), x: UInt32(x), y: UInt32(y), key: UInt64(key))
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapTilesForget") { (keys: [Double]) in
+      mapTilesForget(keys: keys.map { UInt64($0) })
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapTileStoreReport") { () -> String in
+      mapTileStoreReport()
+    }.runOnQueue(Self.mapWorkQueue)
+
+    AsyncFunction("mapRegionRender") { (job: String, data: Data) -> String in
+      mapRegionRender(job: job, data: data)
+    }.runOnQueue(Self.mapRenderQueue)
+
+    // The picture leaves Rust as one `Data` and reaches JavaScript as an ArrayBuffer over
+    // those same bytes: no copy on the way out.
+    AsyncFunction("mapRegionTake") { (picture: Double, part: Int) -> ArrayBuffer in
+      ArrayBuffer.wrap(dataWithoutCopy: mapRegionTake(picture: UInt64(picture), part: UInt8(part)))
+    }.runOnQueue(Self.mapRenderQueue)
+
+    // The form older bundles call: every tile crosses with every render.
+    AsyncFunction("renderMapRegion") { (job: String, data: Data) -> Data in
+      renderMapRegion(job: job, data: data)
+    }.runOnQueue(Self.mapRenderQueue)
 
     // Ratchet sessions + 4.6 recovery.
     //
@@ -1129,6 +1195,11 @@ public final class IrohLocationModule: Module {
 
     Function("configureTelemetry") { (endpoint: String, instanceId: String) -> Bool in
       TelemetryConfigurator.apply(endpoint: endpoint, instanceId: instanceId, remember: true)
+    }
+
+    /// Location-push wakes (`PushWake`): whether this phone asks for them, and from which service.
+    Function("configurePushWake") { (enabled: Bool, url: String, psk: String) in
+      PushWake.configure(enabled: enabled, url: url, psk: psk)
     }
 
     AsyncFunction("flushTelemetry") { () async in

@@ -3,7 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { IdentityRow } from '../identity-row';
 
-jest.mock('@/global.css', () => ({}));
 const mockPush = jest.fn();
 jest.mock('expo-router', () => ({ useRouter: () => ({ push: mockPush }) }));
 jest.mock('@/features/account/hooks/use-cryptid-profile', () => ({

@@ -87,16 +87,6 @@ spec:
                   optional: true
             {{- end }}
             {{- end }}
-            {{- if .Values.config.push.apnsBundleId }}
-            - name: APNS_BUNDLE_ID
-              value: {{ .Values.config.push.apnsBundleId | quote }}
-            - name: APNS_HOST
-              value: {{ .Values.config.push.apnsHost | quote }}
-            {{- end }}
-            {{- if .Values.config.push.fcmProjectId }}
-            - name: FCM_PROJECT_ID
-              value: {{ .Values.config.push.fcmProjectId | quote }}
-            {{- end }}
             {{- if .Values.config.otel.endpoint }}
             # Developer telemetry — omitted entirely when no endpoint is configured.
             - name: OTEL_EXPORTER_OTLP_ENDPOINT
@@ -127,22 +117,6 @@ spec:
                 secretKeyRef:
                   name: {{ include "trail-stash.secretName" . }}
                   key: {{ .Values.secret.keys.secretKey }}
-                  optional: true
-            {{- end }}
-            {{- if .Values.config.push.apnsBundleId }}
-            - name: APNS_BEARER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trail-stash.secretName" . }}
-                  key: {{ .Values.secret.keys.apnsBearer }}
-                  optional: true
-            {{- end }}
-            {{- if .Values.config.push.fcmProjectId }}
-            - name: FCM_BEARER
-              valueFrom:
-                secretKeyRef:
-                  name: {{ include "trail-stash.secretName" . }}
-                  key: {{ .Values.secret.keys.fcmBearer }}
                   optional: true
             {{- end }}
             {{- with .Values.extraEnv }}

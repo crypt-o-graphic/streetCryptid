@@ -64,7 +64,7 @@ use crate::ratchet::{
     SESSION_ID_LEN,
 };
 use crate::session_store::{
-    Prekey, RestartRequest, SessionEntry, SessionRecord, SessionStore, StoreError,
+    LatestPosition, Prekey, RestartRequest, SessionEntry, SessionRecord, SessionStore, StoreError,
 };
 
 pub use crate::session_store::MAX_PREVIOUS_SESSIONS;
@@ -189,6 +189,9 @@ pub enum Health {
     NoSession,
     Healthy,
     Broken(Broken),
+    /// Could not be read just now, for want of a file handle. No evidence either way, so nobody
+    /// acts on it: on 2026-12-27 an iPhone out of handles judged every session it had damaged.
+    Unavailable,
 }
 
 /// Everything recovery needs to know about one peer, from one load.
@@ -281,6 +284,24 @@ pub struct WrapSet {
     pub dropped: Vec<(Vec<u8>, DropReason)>,
 }
 
+/// One recipient's key in a wrap set minted ahead of time ([`SessionManager::mint_wraps`]).
+#[derive(Debug)]
+pub struct MintedWrap {
+    pub wrap: SealWrap,
+    /// When this recipient lapses if they contribute nothing more (§4.5). A wrap spent at or
+    /// after this is one `next_wraps` would have refused, so whoever spends it must drop it.
+    pub lapses_at_ms: u64,
+}
+
+/// What [`SessionManager::mint_wraps`] produced.
+#[derive(Debug)]
+pub struct MintedSets {
+    /// One wrap set per future envelope, in the order they must be spent.
+    pub sets: Vec<Vec<MintedWrap>>,
+    /// `(peer endpoint id, reason)` for every recipient in none of them.
+    pub dropped: Vec<(Vec<u8>, DropReason)>,
+}
+
 impl std::fmt::Debug for WrapSet {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("WrapSet")
@@ -288,6 +309,13 @@ impl std::fmt::Debug for WrapSet {
             .field("dropped", &self.dropped.len())
             .finish()
     }
+}
+
+/// What [`SessionManager::lock`] holds. Fields drop in declaration order: the in-process guard
+/// goes first, then the cross-process one.
+struct Critical<'a> {
+    _critical: std::sync::MutexGuard<'a, ()>,
+    _state: crate::durable::StateGuard<'a>,
 }
 
 /// Every friend's ratchet sessions, and the critical section around them.
@@ -437,8 +465,16 @@ impl SessionManager {
         Role::for_pair(&self.self_id, peer)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, ()>, SessionError> {
-        self.critical.lock().map_err(|_| SessionError::Poisoned)
+    /// The whole load → derive → persist sequence, against other threads (`critical`) and
+    /// other processes (the state directory's lock, `durable::StateLock`). The state lock is
+    /// taken first, always, so the two cannot be acquired in opposite orders.
+    fn lock(&self) -> Result<Critical<'_>, SessionError> {
+        let state = self.store.state_lock().hold();
+        let critical = self.critical.lock().map_err(|_| SessionError::Poisoned)?;
+        Ok(Critical {
+            _critical: critical,
+            _state: state,
+        })
     }
 
     pub fn has_session(&self, peer: &[u8]) -> bool {
@@ -669,6 +705,94 @@ impl SessionManager {
         Ok(WrapSet { wraps, dropped })
     }
 
+    /// Derive `count` consecutive wraps per recipient for envelopes that will be sealed LATER,
+    /// persisting each advanced session once, before returning.
+    ///
+    /// This is [`Self::next_wraps`] called `count` times with one save per recipient, for the wake
+    /// kit (`wake_kit.rs`): a process that cannot open this store spends the sets one per wake.
+    /// The contract is the same, and it is what makes handing keys out early safe: every position
+    /// returned here is already behind the state on disk, so nothing this manager does afterwards
+    /// can produce it again. A set that is never sent burns its positions, which the next publish
+    /// steps past.
+    ///
+    /// A recipient is in every set or in none. One that fails part-way is dropped whole, and its
+    /// session is left as it was on disk.
+    pub fn mint_wraps(
+        &self,
+        peers: &[Vec<u8>],
+        count: usize,
+        now_ms: u64,
+    ) -> Result<MintedSets, SessionError> {
+        let _guard = self.lock()?;
+        let mut sets: Vec<Vec<MintedWrap>> = (0..count).map(|_| Vec::new()).collect();
+        let mut dropped = Vec::new();
+        if count == 0 {
+            return Ok(MintedSets { sets, dropped });
+        }
+
+        'peers: for peer in peers {
+            let mut record = match self.store.load_record(peer) {
+                Ok(Some(record)) => record,
+                Ok(None) => {
+                    dropped.push((peer.clone(), DropReason::NoSession));
+                    continue;
+                }
+                Err(err) => {
+                    tracing::warn!(error = %err, sc.drop_reason = "state_unavailable",
+                        "ratchet state could not be loaded; recipient left out of the wake kit");
+                    dropped.push((peer.clone(), DropReason::StateUnavailable));
+                    continue;
+                }
+            };
+            let Some(entry) = record.current.as_mut() else {
+                dropped.push((peer.clone(), DropReason::StateUnavailable));
+                continue;
+            };
+            if entry.state.is_lapsed(now_ms, self.t_lapse_ms()) {
+                dropped.push((peer.clone(), DropReason::Lapsed));
+                continue;
+            }
+            let lapses_at_ms = entry
+                .state
+                .peer_advanced_ms()
+                .saturating_add(self.t_lapse_ms());
+            let boot = entry.pending_boot;
+            let session_id = entry.state.session_id();
+
+            let mut minted = Vec::with_capacity(count);
+            for _ in 0..count {
+                match entry.state.next_send() {
+                    Ok(slot) => minted.push(SealWrap {
+                        kid: slot.kid,
+                        header: slot.header,
+                        session_id,
+                        key: slot.key,
+                        boot,
+                    }),
+                    Err(err) => {
+                        tracing::debug!(error = %err, sc.drop_reason = "no_sending_chain",
+                            "no sending chain for this recipient; left out of the wake kit");
+                        dropped.push((peer.clone(), DropReason::NoSendingChain));
+                        continue 'peers;
+                    }
+                }
+            }
+            // As in `next_wraps`: keys derived from state that could not be written down are
+            // discarded, never handed out.
+            if let Err(err) = self.store.save_record(peer, &record) {
+                tracing::warn!(error = %err, sc.drop_reason = "state_unavailable",
+                    "ratchet state could not be persisted; recipient left out of the wake kit");
+                dropped.push((peer.clone(), DropReason::StateUnavailable));
+                continue;
+            }
+            for (set, wrap) in sets.iter_mut().zip(minted) {
+                set.push(MintedWrap { wrap, lapses_at_ms });
+            }
+        }
+
+        Ok(MintedSets { sets, dropped })
+    }
+
     /// Open a verified envelope from `author`.
     ///
     /// The envelope must already have had its signature checked ([`crypto::verify_v3`]) — this
@@ -687,9 +811,72 @@ impl SessionManager {
         now_ms: u64,
     ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
         let _guard = self.lock()?;
+        self.open_locked(author, verified, now_ms)
+    }
+
+    /// [`Self::open`], and if what opened is a position, keep it as the one held for `author`
+    /// before the lock is let go.
+    ///
+    /// Opening spends the key, so the result has to outlive the caller: with the state directory
+    /// shared, the process that opens an envelope is often not the one that draws it. A null
+    /// envelope (the watch-only lane) carries no position and replaces nothing. An older `seq`
+    /// than the one held replaces nothing either: the two lanes are opened in `seq` order, and a
+    /// late arrival on an archived session must not put a friend back where they were.
+    ///
+    /// A position that cannot be written is still returned. The caller has it; the next one
+    /// opened replaces it.
+    pub fn open_keeping(
+        &self,
+        author: &[u8],
+        verified: &VerifiedEnvelope,
+        now_ms: u64,
+        via_peer: Option<[u8; 32]>,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
+        let _guard = self.lock()?;
+        let payload = self.open_locked(author, verified, now_ms)?;
+        let is_position = crate::pad::unpad(&payload).is_ok_and(|inner| !inner.is_empty());
+        let newer = self
+            .store
+            .load_latest(author)
+            .is_none_or(|held| verified.seq > held.seq);
+        if is_position && newer {
+            let latest = LatestPosition {
+                seq: verified.seq,
+                ts: verified.ts,
+                received_ms: now_ms,
+                via_peer,
+                payload: payload.to_vec(),
+            };
+            if let Err(error) = self.store.save_latest(author, &latest) {
+                tracing::warn!(
+                    sc.peer = %crate::telemetry::short_hex(author),
+                    %error,
+                    "could not keep a friend's newest position"
+                );
+            }
+        }
+        Ok(payload)
+    }
+
+    /// The position held for every friend: at most one each, the newest opened.
+    pub fn latest_positions(&self) -> Vec<([u8; 32], LatestPosition)> {
+        let Ok(_guard) = self.lock() else {
+            return Vec::new();
+        };
+        self.store.all_latest()
+    }
+
+    fn open_locked(
+        &self,
+        author: &[u8],
+        verified: &VerifiedEnvelope,
+        now_ms: u64,
+    ) -> Result<zeroize::Zeroizing<Vec<u8>>, SessionError> {
         let (mut record, load_error) = match self.store.load_record(author) {
             Ok(Some(record)) => (record, None),
             Ok(None) => return Err(SessionError::NoSession),
+            // The record is fine. Going on without it could adopt a restart over the top of it.
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => (SessionRecord::default(), Some(err)),
         };
         let locators = verified.locators();
@@ -825,6 +1012,7 @@ impl SessionManager {
         let (mut record, damaged) = match self.store.load_record(author) {
             Ok(Some(record)) => (record, false),
             Ok(None) => return Ok(false),
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(_) => (SessionRecord::default(), true),
         };
         let origin = origin_of(&record);
@@ -975,6 +1163,7 @@ impl SessionManager {
         };
         let control = match self.store.load_control() {
             Ok(control) => control,
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => {
                 tracing::warn!(error = %err, "restart prekeys could not be read");
                 return Ok(None);
@@ -1052,6 +1241,7 @@ impl SessionManager {
         let mut record = match self.store.load_record(peer) {
             Ok(Some(record)) => record,
             Ok(None) => return Err(SessionError::NoSession),
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             // Damaged: nothing worth keeping, and a restart is exactly what replaces it.
             Err(_) => SessionRecord::default(),
         };
@@ -1135,6 +1325,12 @@ impl SessionManager {
         let record = match self.store.load_record(peer) {
             Ok(Some(record)) => record,
             Ok(None) => return out,
+            Err(err @ StoreError::OutOfHandles(_)) => {
+                tracing::warn!(error = %err, "ratchet session state could not be read this time; \
+                    leaving the session as it is");
+                out.health = Health::Unavailable;
+                return out;
+            }
             Err(err) => {
                 tracing::warn!(error = %err, "ratchet session state is unreadable; treating the \
                     session as broken so §4.6 recovery can run");
@@ -1197,6 +1393,7 @@ impl SessionManager {
         let _guard = self.lock()?;
         let mut control = match self.store.load_control() {
             Ok(control) => control,
+            Err(err @ StoreError::OutOfHandles(_)) => return Err(err.into()),
             Err(err) => {
                 // Starting over is safe here in a way it is not for a session: new prekeys are
                 // simply published, and a restart against a lost one asks again.

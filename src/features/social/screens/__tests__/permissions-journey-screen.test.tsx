@@ -6,7 +6,6 @@ import { PERMISSION_STEP_COPY as COPY, PERMISSIONS_PAGE_COPY } from '@/copy/perm
 import type { PermissionJourneyRow } from '../../core/permission-steps';
 import { PermissionJourneyScreen } from '../permissions-journey-screen';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-symbols', () => ({ SymbolView: () => null }));
 jest.mock('expo-router', () => ({ useRouter: () => ({ back: jest.fn() }) }));
 jest.mock('react-native-safe-area-context', () => ({

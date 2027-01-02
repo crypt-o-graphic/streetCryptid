@@ -838,33 +838,9 @@
           "queryType": "traceql",
           "refId": "A",
           "tableType": "spans"
-        },
-        {
-          "datasource": {
-            "type": "tempo",
-            "uid": "${tempo}"
-          },
-          "filters": [],
-          "limit": 100,
-          "query": "{ name=\"stash.entry.received\" && span.wake_targets != \"0\" } | rate()",
-          "queryType": "traceql",
-          "refId": "B",
-          "tableType": "spans"
-        },
-        {
-          "datasource": {
-            "type": "tempo",
-            "uid": "${tempo}"
-          },
-          "filters": [],
-          "limit": 100,
-          "query": "{ name=\"stash.wake.push\" } | rate()",
-          "queryType": "traceql",
-          "refId": "C",
-          "tableType": "spans"
         }
       ],
-      "title": "Stash — rebroadcast: in vs has-target vs pushes",
+      "title": "Stash — entries received",
       "type": "timeseries"
     },
     {

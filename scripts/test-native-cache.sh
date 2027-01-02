@@ -117,6 +117,7 @@ make_tree() {
     "$root/modules/iroh-location/rust/third_party/vendored" \
     "$root/third_party/noq" \
     "$root/repeater/protocol/src" \
+    "$root/modules/iroh-location/map-render/src" \
     "$root/repeater/server/src" \
     "$root/modules/iroh-location/android/src/main/java" \
     "$root/modules/iroh-location/ios"
@@ -126,6 +127,7 @@ make_tree() {
   printf '[package]\nname = "iroh-location"\n' > "$root/modules/iroh-location/rust/Cargo.toml"
   # The root workspace: one manifest, one lockfile, the shared patch, and the protocol crate the
   # phone links by path. A server source sits beside them to prove it is NOT a digest input.
+  printf 'pub fn render() {}\n' > "$root/modules/iroh-location/map-render/src/lib.rs"
   printf '[workspace]\n' > "$root/Cargo.toml"
   printf '# lockfile\n' > "$root/Cargo.lock"
   printf '[toolchain]\nchannel = "1.97.0"\n' > "$root/rust-toolchain.toml"

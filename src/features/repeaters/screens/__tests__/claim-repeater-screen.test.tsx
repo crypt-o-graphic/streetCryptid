@@ -3,7 +3,6 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 import { NO_ANSWER } from '../../core/repeaters';
 import ClaimRepeaterScreen from '../claim-repeater-screen';
 
-jest.mock('@/global.css', () => ({}));
 jest.mock('expo-clipboard', () => ({
   getStringAsync: jest.fn(async () => `  streetcryptid-repeater:endpointabc#${'ab'.repeat(32)}\n`),
 }));

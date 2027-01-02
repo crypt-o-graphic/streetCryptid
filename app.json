@@ -3,7 +3,7 @@
     "name": "streetCryptid",
     "slug": "streetCryptid",
     "owner": "streetcryptid",
-    "version": "4.19.1",
+    "version": "4.23.2",
     "orientation": "portrait",
     "icon": "./assets/images/icon.png",
     "scheme": "streetcryptid",
@@ -24,11 +24,12 @@
         "NSBluetoothAlwaysUsageDescription": "streetCryptid uses Bluetooth to find a friend's phone when you pair in person.",
         "NSLocalNetworkUsageDescription": "streetCryptid finds friends' phones on the same Wi-Fi so it can share your location directly, without routing through a relay.",
         "NSBonjourServices": ["_irohv1._udp", "_streetcryptid._tcp"],
-        "UIBackgroundModes": ["location", "processing"],
+        "UIBackgroundModes": ["location", "processing", "remote-notification"],
         "BGTaskSchedulerPermittedIdentifiers": ["com.unrealjune.streetcryptid.native-refresh"]
       },
       "entitlements": {
-        "com.apple.developer.networking.multicast": true
+        "com.apple.developer.networking.multicast": true,
+        "aps-environment": "development"
       }
     },
     "android": {
@@ -98,10 +99,6 @@
         "com.google.android.gms.permission.ACTIVITY_RECOGNITION"
       ]
     },
-    "web": {
-      "output": "single",
-      "favicon": "./assets/images/favicon.png"
-    },
     "plugins": [
       "expo-router",
       [
@@ -146,7 +143,9 @@
       "./plugins/withSharedSigning",
       "./plugins/withBackupExclusion",
       "./plugins/withDeferredReactNativeStart",
-      "./plugins/withProfileable"
+      "./plugins/withProfileable",
+      "./plugins/withLocationPushExtension",
+      "./plugins/withFriendsWidgetExtension"
     ],
     "experiments": {
       "typedRoutes": true,

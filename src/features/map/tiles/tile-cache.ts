@@ -1,4 +1,5 @@
 import type { GeometrySource, PreviewListener } from './geometry-source';
+import { forgetTiles } from './native-tile-store';
 import type { PackedGeometry } from './packed-geometry';
 import { tileKeyOf, type TileCoord, type TileKey } from './tile-math';
 import { typedArrayBytes } from '../perf/map-memory';
@@ -40,8 +41,28 @@ export class CachedGeometrySource implements GeometrySource {
     return this.cache.has(tileKeyOf(tile.z, tile.x, tile.y));
   }
 
+  want(tiles: readonly TileCoord[]): void {
+    const missing = tiles.filter((tile) => !this.has(tile));
+    if (missing.length) this.upstream.want?.(missing);
+  }
+
   getPreview(tiles: readonly TileCoord[], onStage: PreviewListener): Promise<void> {
     return this.upstream.getPreview?.(tiles, onStage) ?? Promise.resolve();
+  }
+
+  /** Advances on `release`: a tile belongs to the epoch it was asked for in. */
+  private epoch = 0;
+
+  /**
+   * The map this cache serves has gone: let go of every tile, here and in Rust. The Rust
+   * store belongs to the process, and tiles are only ever forgotten one eviction at a time,
+   * so an unmounted map left up to its whole budget (48 MiB) behind for the life of the
+   * process: the memory the off-screen release exists to give back.
+   */
+  release(): void {
+    this.epoch += 1;
+    for (const geometry of this.cache.values()) forgetTiles(geometry);
+    this.cache.clear();
   }
 
   /** The warm whose download is still on the wire, aborted or not. */
@@ -100,13 +121,25 @@ export class CachedGeometrySource implements GeometrySource {
 
     // Deliberately not passing `signal` upstream: several viewports may await the
     // same tile, and a decoded tile is worth caching even if its requester left.
+    const epoch = this.epoch;
     const request = this.upstream
       .getTile(tile)
       .then((geometry) => {
+        if (epoch !== this.epoch) {
+          // Asked for before `release`: whoever is waiting still gets it, and nothing keeps it.
+          forgetTiles(geometry);
+          return geometry;
+        }
         this.cache.set(key, geometry);
         if (this.cache.size > this.capacity) {
           const oldest = this.cache.keys().next().value;
-          if (oldest !== undefined) this.cache.delete(oldest);
+          if (oldest !== undefined) {
+            const dropped = this.cache.get(oldest);
+            this.cache.delete(oldest);
+            // What Rust kept for it goes too. A region still showing the tile can bring it
+            // back (`NativeTileRef.restore`); nothing else will ask for it.
+            if (dropped) forgetTiles(dropped);
+          }
         }
         return geometry;
       })

@@ -2,12 +2,12 @@ import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
 import { CryptidThemes } from '@/constants/cryptid-theme';
 
-import { MapLayersControl, type MapLayerId } from '../map-layers-control';
+import type { MapLayerId } from '../../core/map-layers';
+import { MapLayersControl } from '../map-layers-control';
 
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 
 const layers = {
   exploration: true,
@@ -32,6 +32,7 @@ describe('MapLayersControl', () => {
           layers={layers}
           onChange={onChange}
           onExpandedChange={jest.fn()}
+          opens="down"
           theme={CryptidThemes.daybreak}
         />
       );
@@ -47,6 +48,7 @@ describe('MapLayersControl', () => {
           layers={layers}
           onChange={jest.fn()}
           onExpandedChange={onExpandedChange}
+          opens="down"
           theme={CryptidThemes.daybreak}
         />
       );
@@ -69,6 +71,7 @@ describe('MapLayersControl', () => {
           layers={layers}
           onChange={jest.fn()}
           onExpandedChange={onExpandedChange}
+          opens="down"
           theme={CryptidThemes.daybreak}
         />
       );
@@ -76,6 +79,30 @@ describe('MapLayersControl', () => {
 
     act(() => renderer.root.findByProps({ accessibilityLabel: 'Map layers' }).props.onPress());
     expect(onExpandedChange).toHaveBeenCalledWith(false);
+  });
+
+  it.each([
+    ['down', 'Map layers'],
+    ['up', 'Peaks layer'],
+  ] as const)('opens %s from its button', (opens, first) => {
+    act(() => {
+      renderer = create(
+        <MapLayersControl
+          expanded
+          layers={layers}
+          onChange={jest.fn()}
+          onExpandedChange={jest.fn()}
+          opens={opens}
+          theme={CryptidThemes.daybreak}
+        />
+      );
+    });
+    const labels = renderer.root
+      .findAll((node) => typeof node.props.accessibilityLabel === 'string')
+      .map((node) => node.props.accessibilityLabel as string);
+    const button = labels.indexOf('Map layers');
+    const peaks = labels.indexOf('Peaks layer');
+    expect(button < peaks ? 'Map layers' : 'Peaks layer').toBe(first);
   });
 
   it('toggles the highways layer off', () => {

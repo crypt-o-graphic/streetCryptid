@@ -71,6 +71,23 @@ final class KeychainDeviceSecrets: DeviceSecrets {
     }
   }
 
+  /// Whether this build carries the widget extension, which reads with the identity whether or
+  /// not wakes are on (`FriendsWidget.swift`).
+  static let hasWidgetExtension: Bool = {
+    guard let plugIns = Bundle.main.builtInPlugInsURL else { return false }
+    return FileManager.default.fileExists(
+      atPath: plugIns.appendingPathComponent("FriendsWidget.appex").path)
+  }()
+
+  /// Give the app's extensions their copy of the identity (`WakeShared`), or take it away.
+  /// Only while something will use it (wakes are on, or the build has a widget): a secret
+  /// nobody will use is not left in a shared group.
+  func shareWithExtension(_ share: Bool) {
+    guard share || Self.hasWidgetExtension else { return WakeShared.removeIdentity() }
+    guard let identity = identitySecret() else { return }
+    BackgroundWakeLedger.noteIdentityShare(WakeShared.saveIdentity(identity))
+  }
+
   /// Whether this device has already been seeded. Lets JS skip the write on every launch.
   func isProvisioned() -> Bool {
     identitySecret() != nil && recvSecret() != nil

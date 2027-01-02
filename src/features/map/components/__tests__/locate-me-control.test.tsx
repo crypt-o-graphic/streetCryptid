@@ -7,7 +7,6 @@ import { LocateMeControl } from '../locate-me-control';
 jest.mock('expo-symbols', () => ({
   SymbolView: () => null,
 }));
-jest.mock('@/global.css', () => ({}));
 
 describe('LocateMeControl', () => {
   let renderer: ReactTestRenderer;

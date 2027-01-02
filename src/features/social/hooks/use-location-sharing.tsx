@@ -14,7 +14,7 @@ import { AppState, Platform } from 'react-native';
 import { getTelemetry } from '@/features/dev/telemetry';
 import { useCryptidProfile } from '@/features/account/hooks/use-cryptid-profile';
 import { runDevCommand as runDevCommandImpl } from '@/features/dev/commands/dev-commands';
-import { CatchUpGate } from '@/features/social/core/catch-up';
+import { CatchUpGate, type CatchUpState } from '@/features/social/core/catch-up';
 import type { OfficialRepeaterUse } from '@/features/social/core/official-repeater';
 import { withFixtureFriends, withFixtureTrail } from '@/features/dev/fixtures';
 import {
@@ -82,8 +82,8 @@ interface LocationSharingContextValue {
   hasLiveSelfFix: boolean;
   friends: FriendPresence[];
   locationStatus: LocationRuntimeStatus;
-  /** The newest positions are still on their way after an open; the roster shimmers until they are in. */
-  catchingUp: boolean;
+  /** Whose newest positions are still on their way after an open; the roster shimmers for those. */
+  catchUp: CatchUpState;
   error: string | null;
   /** The in-app background-location disclosure (the location step of `PermissionsGate`). */
   disclosureStatus: LocationDisclosureStatus;
@@ -121,6 +121,8 @@ interface LocationSharingContextValue {
   retryLocation(): Promise<void>;
   /** Choose how the official repeater is used: carry our trail, only read friends, or neither. */
   setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void>;
+  /** Ask for, or stop, silent wake pushes. iPhone only. */
+  setPushWake(on: boolean): Promise<void>;
   /** Enable or disable one native endpoint transport. */
   setTransportEnabled(transport: keyof TransportPreferences, enabled: boolean): Promise<void>;
   /**
@@ -182,7 +184,7 @@ function profileSignature(
 }
 
 /** Process-wide like the service below it: a remount must not start a second catch-up. */
-const catchUp = new CatchUpGate(({ trigger, outcome, waitMs, friendsIn, selfIn }) => {
+const catchUp = new CatchUpGate(({ trigger, outcome, waitMs, friendsIn, selfIn, friendsEarly }) => {
   getTelemetry()
     .startSpan('app.catch_up', {
       attributes: {
@@ -191,6 +193,7 @@ const catchUp = new CatchUpGate(({ trigger, outcome, waitMs, friendsIn, selfIn }
         wait_ms: waitMs,
         friends_in: friendsIn,
         self_in: selfIn,
+        friends_early: friendsEarly,
       },
     })
     .end();
@@ -249,7 +252,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
   const [disclosureStatus, setDisclosureStatus] = useState<LocationDisclosureStatus>('loading');
   const [serviceReady, setServiceReady] = useState(false);
   const lifecycle = useSyncExternalStore(supervisor.subscribe, supervisor.getLifecycle);
-  const catchingUp = useSyncExternalStore(catchUp.subscribe, catchUp.isHolding);
+  const catchUpState = useSyncExternalStore(catchUp.subscribe, catchUp.getState);
   const friendCount = useRef(0);
   // Bumped by the foreground self-heal to re-run the init effect against a rebuilt service.
   const [initAttempt, setInitAttempt] = useState(0);
@@ -364,6 +367,10 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       if (!active) return;
       void refreshTrail(service).finally(() => catchUp.friendsCurrent(pullStartedAt));
     });
+    const offFriendsRead = service.onFriendsRead((friendIds, heardAt) => {
+      if (!active) return;
+      void refreshTrail(service).finally(() => catchUp.friendsArrived(friendIds, heardAt));
+    });
     const offLocalFix = service.onLocalFix((fix) => {
       if (!active) return;
       setLiveSelfFix((current) => (!current || fix.ts >= current.ts ? fix : current));
@@ -477,6 +484,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       offLocalFix();
       offTrail();
       offCaughtUp();
+      offFriendsRead();
       offError();
     };
   }, [initialProfile, refreshTrail, startLocation, initAttempt]);
@@ -709,6 +717,11 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       throw error;
     }
   }, []);
+  const setPushWake = useCallback(async (on: boolean) => {
+    const service = serviceRef.current;
+    if (!service) throw new Error('Repeater settings are not ready. Try again.');
+    await service.setPushWake(on);
+  }, []);
   const setTransportEnabled = useCallback(
     (transport: keyof TransportPreferences, enabled: boolean) => {
       setServiceError(null);
@@ -769,8 +782,16 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       const startedAt = Date.now();
       void locateNow({ prompt: false }).finally(() => catchUp.selfSettled(startedAt));
     };
-    catchUp.start(AppState.currentState !== 'background');
+    const pullAfterAway = (leftAt: number): void => {
+      // Before `ready` there is no node to ask, and init pulls by itself when it gets there.
+      const service = serviceRef.current;
+      if (service && isServiceReady(supervisor.lifecycle)) void service.syncAfterAway(leftAt);
+    };
+    const mountedAfter = catchUp.start(AppState.currentState !== 'background');
     locate();
+    // No `no-friends` here: a fresh mount has not read its friends yet, and the init effect says so
+    // once it has.
+    if (mountedAfter !== null) pullAfterAway(mountedAfter);
     const subscription = AppState.addEventListener('change', (next) => {
       if (next === 'background') {
         catchUp.left();
@@ -780,9 +801,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       if (leftAt === null) return;
       locate();
       if (friendCount.current === 0) catchUp.release('no-friends');
-      // Before `ready` there is no node to ask, and init pulls by itself when it gets there.
-      const service = serviceRef.current;
-      if (service && isServiceReady(supervisor.lifecycle)) void service.syncAfterAway(leftAt);
+      pullAfterAway(leftAt);
     });
     return () => subscription.remove();
   }, [locateNow]);
@@ -1064,7 +1083,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       hasLiveSelfFix,
       friends,
       locationStatus: effectiveLocationStatus,
-      catchingUp,
+      catchUp: catchUpState,
       error,
       disclosureStatus,
       acknowledgeLocationDisclosure,
@@ -1086,6 +1105,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       removeFriend,
       retryLocation,
       setOfficialRepeaterUse,
+      setPushWake,
       setTransportEnabled,
       locateNow,
       forceLocationPush,
@@ -1103,7 +1123,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       hasLiveSelfFix,
       friends,
       effectiveLocationStatus,
-      catchingUp,
+      catchUpState,
       disclosureStatus,
       acknowledgeLocationDisclosure,
       error,
@@ -1125,6 +1145,7 @@ export function LocationSharingProvider({ children }: PropsWithChildren) {
       removeFriend,
       retryLocation,
       setOfficialRepeaterUse,
+      setPushWake,
       setTransportEnabled,
       locateNow,
       forceLocationPush,

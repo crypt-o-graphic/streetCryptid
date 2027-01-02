@@ -4,8 +4,6 @@ import type { OfficialRepeaterUse } from '@/features/social/core/official-repeat
 import SettingsScreen from '../settings-screen';
 import { SettingsMenuRow } from '../../components/settings-menu-row';
 
-jest.mock('@/global.css', () => ({}));
-
 // The menu is the unit under test; identity is its own component with its own test,
 // and it drags the profile store and the avatar renderer in behind it.
 jest.mock('../../components/identity-row', () => ({ IdentityRow: () => null }));

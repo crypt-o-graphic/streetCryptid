@@ -10,12 +10,11 @@
  * three times: through the map's own `sigilMetrics`, at the roster row's 9px, and
  * at the profile tile's 15px.
  *
- * Deliberately NOT a browser capture the way `island-preview.ts` is. `CryptidAvatar`
+ * Deliberately NOT a capture of the running app. `CryptidAvatar`
  * is monospace text in a colour and nothing else, so HTML is faithful, and this
  * regenerates in well under a second — which is the only reason authoring four
  * dozen drawings is bearable. The trade is that it cannot show anything that
- * depends on layout around the sigil; when that matters, `just island-shots` is
- * still the tool.
+ * depends on layout around the sigil; when that matters, look at a simulator.
  */
 
 import { mkdir, writeFile } from 'node:fs/promises';

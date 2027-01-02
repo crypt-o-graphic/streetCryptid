@@ -1,5 +1,3 @@
-import { Platform } from 'react-native';
-
 import type { BatteryState } from './types';
 
 /**
@@ -95,7 +93,6 @@ function createExpoBatterySource(mod: BatteryModule): BatterySource {
 
 /** The real device-power source when `expo-battery` is present (native), else the null source. */
 export function createBatterySource(): BatterySource {
-  if (Platform.OS === 'web') return createNullBatterySource();
   const mod = tryBattery();
   return mod ? createExpoBatterySource(mod) : createNullBatterySource();
 }

@@ -26,8 +26,7 @@ The open `location` row IS the background-location disclosure Google Play requir
 prompt, and the store declaration's video records it (docs/play-store/record-location-disclosure-video.md).
 Play wants the word "location", every feature that uses it in the background, and that it happens
 "when the app is closed or not in use". Changing the lede or the action means re-recording that
-video and re-checking the declaration. The web drivers (store-shots, map-bench, island-preview) also find the button by the
-text "Turn on location".
+video and re-checking the declaration.
 -->
 
 ## page

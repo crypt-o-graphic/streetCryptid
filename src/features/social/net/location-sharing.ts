@@ -26,6 +26,7 @@ import {
   type SasRole,
   type TrailReplicaAuthor,
   type TransportDiagnostics,
+  getWakeConfig,
 } from 'iroh-location';
 
 import {
@@ -62,6 +63,11 @@ import { isPairingFigureIndex } from '../core/pairing-figures';
 import { BUMP_SEARCH_DURATION_MS } from '../core/pairing-countdown';
 import { hasVerifiedProfile } from '../core/persona-reveal';
 import * as pool from '../core/pool';
+import { buildWidgetData } from './widget-data';
+import {
+  selectedMapColorScheme,
+  subscribeToMapColorScheme,
+} from '@/features/map/theme/map-color-scheme-store';
 import { mergeProfileIntoFriend } from '../core/profile';
 import type {
   ContactCard,
@@ -121,6 +127,7 @@ import {
   clearInitWatermark,
   type InitPhase,
 } from './persistence';
+import { loadPushWake, savePushWake, type PushWakeSnapshot } from './push-wake';
 import { createAppLifecycleController } from './background/lifecycle';
 import {
   awaitNativeRuntimeIdle,
@@ -360,6 +367,8 @@ export interface SharingSnapshot {
   stash: { available: boolean; optedIn: boolean; endpointId?: string | null };
   /** Which route sealed envelopes take, what was asked for, and what this build can offer. */
   officialRepeater: OfficialRepeaterSnapshot;
+  /** Waking this iPhone with location pushes from the official service. */
+  pushWake: PushWakeSnapshot;
   /** Live iroh endpoint addresses and known peer path usage for the diagnostics screen. */
   transportDiagnostics: {
     snapshot: TransportDiagnostics | null;
@@ -647,6 +656,11 @@ async function readBatteryForNative(): Promise<BatteryState> {
  * - The background service (started via {@link startBackground}) samples GPS foreground and
  *   background and feeds fixes through a {@link LocationEngine} into the same native drain.
  */
+const NO_EXPLORATION = {
+  exportCells: async () => [],
+  firstSeenSince: async () => [],
+};
+
 export class LocationSharingService {
   private mod: IrohLocationNativeModule | null = null;
   private keys: NodeKeys | null = null;
@@ -669,6 +683,7 @@ export class LocationSharingService {
    * rather than remembered.
    */
   private poolRestored = false;
+  private widgetThemeUnsub: (() => void) | null = null;
   private status = 'idle';
   /**
    * Friends the last native seal could not reach, and the human-actionable reason (§4.5).
@@ -706,6 +721,9 @@ export class LocationSharingService {
   private readonly localFixListeners = new Set<LocalFixListener>();
   private readonly trailChangeListeners = new Set<TrailChangeListener>();
   private readonly caughtUpListeners = new Set<(pullStartedAt: number) => void>();
+  private readonly friendsReadListeners = new Set<
+    (friendIds: readonly string[], heardAt: number) => void
+  >();
   /** Pending coalesced trail-change fan-out; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private trailChangeTimer: ReturnType<typeof setTimeout> | null = null;
   /**
@@ -718,11 +736,19 @@ export class LocationSharingService {
    * their cached points are dropped, or a re-added friend would never be re-read.
    */
   private readonly replicaWatermarks = new Map<string, { ts: number; seq: number }>();
+  /**
+   * Whether {@link replicaWatermarks} has been filled from the trail store this run. The node
+   * hands a new process every position it holds, once (it cannot know what an earlier run of the
+   * app stored), and without this each launch would store and report every friend again.
+   */
+  private replicaWatermarksSeeded = false;
   private readonly errorListeners = new Set<ErrorListener>();
   /** The node's friend-replica announcements; see {@link scheduleReplicaRefresh}. */
   private replicaSub: Removable | null = null;
   /** Pending coalesced replica read; see {@link TRAIL_CHANGE_COALESCE_MS}. */
   private replicaRefreshTimer: ReturnType<typeof setTimeout> | null = null;
+  /** Whose entries the next coalesced read is for, and when the first of them was announced. */
+  private replicaRefreshFor = { authors: new Set<string>(), heardAt: 0 };
   private ratchetActivity: Record<string, RatchetActivity> = {};
 
   // Bilateral pairing / nearby discovery runtime.
@@ -814,6 +840,8 @@ export class LocationSharingService {
   private stashEndpointId: string | null = null;
   /** How the official repeater is used (persisted). Unused until loaded. */
   private officialRepeaterUse: OfficialRepeaterUse = DEFAULT_OFFICIAL_REPEATER_USE;
+  /** On unless turned off. `null` until loaded: an opt-out must never be mistaken for the default. */
+  private pushWakeOn: boolean | null = null;
   /** Persisted native endpoint transports. All paths are enabled by default. */
   private transportPreferences: TransportPreferences = { ...DEFAULT_TRANSPORT_PREFERENCES };
   private pairingActivity = '';
@@ -1131,9 +1159,45 @@ export class LocationSharingService {
   async setOfficialRepeaterUse(use: OfficialRepeaterUse): Promise<void> {
     this.officialRepeaterUse = use;
     await saveOfficialRepeaterUse(this.kv, use);
-    if (this.stashReadable()) await this.syncStashGrants();
+    await this.syncStashGrants();
     this.pushDeliveryConfig();
+    this.applyPushWake();
     this.emit();
+  }
+
+  pushWakeState(): PushWakeSnapshot {
+    return {
+      available:
+        typeof this.mod?.configurePushWake === 'function' &&
+        getWakeConfig() !== null &&
+        this.stashReadable(),
+      on: this.pushWakeOn ?? true,
+    };
+  }
+
+  /** Ask for, or stop, location wake pushes (Settings → Repeaters). */
+  async setPushWake(on: boolean): Promise<void> {
+    this.pushWakeOn = on;
+    await savePushWake(this.kv, on);
+    this.applyPushWake();
+    this.emit();
+  }
+
+  /**
+   * Tell the native side what to do now. Off is said too, on every launch: a build without the
+   * service, or a phone that stopped using the official repeater, must withdraw a token an earlier
+   * one left there.
+   */
+  private applyPushWake(): void {
+    if (this.pushWakeOn === null) return;
+    if (typeof this.mod?.configurePushWake !== 'function') return;
+    const { available, on } = this.pushWakeState();
+    const config = getWakeConfig();
+    try {
+      this.mod.configurePushWake(available && on, config?.baseUrl ?? '', config?.psk ?? '');
+    } catch {
+      // The wake is an extra; sharing does not depend on it.
+    }
   }
 
   /**
@@ -1194,9 +1258,11 @@ export class LocationSharingService {
   }
 
   /**
-   * Grant the stash replication of our own + every friend's trail namespace (best-effort). The
-   * stash is ciphertext-blind, so this only lets it hold + reconcile sealed envelopes, never read
-   * them. A failure just degrades offline delivery to peer-only reconciliation.
+   * Grant the stash replication of our own trail namespace (best-effort), when it carries us, and
+   * nobody else's: whether it carries a friend is that friend's choice, and reading what it holds
+   * needs no grant. The stash is ciphertext-blind, so this only lets it hold + reconcile sealed
+   * envelopes, never read them. A failure just degrades offline delivery to peer-only
+   * reconciliation.
    *
    * **No device push token is sent, deliberately** — see ARCHITECTURE.md §10. An APNs/FCM token is
    * the one identifier here that a third party can resolve to a real person, and registering it
@@ -1206,7 +1272,7 @@ export class LocationSharingService {
    * publish — unless both phones are syncing live, it lands on the next pull / periodic refresh.
    */
   private async syncStashGrants(): Promise<void> {
-    if (!this.stashReadable()) return;
+    if (!this.stashCarrying()) return;
     // The grant belongs to the node now (`stash.rs`): it runs on every node start, app or
     // background, which this — a foreground launch only — never covered, so a stash restart left a
     // phone driven by the native runtime unregistered indefinitely. The HTTP below is kept only for
@@ -1215,22 +1281,9 @@ export class LocationSharingService {
       await this.mod.grantStash().catch(() => undefined);
       return;
     }
-    const tasks: Promise<void>[] = [];
-    const swallow = () => {
-      /* best-effort */
-    };
-    // Our own namespace only when it carries us; a reading phone grants friends' alone.
-    if (this.docTicketStr && this.stashCarrying()) {
-      tasks.push(this.stash.registerNamespace({ readTicket: this.docTicketStr }).catch(swallow));
+    if (this.docTicketStr) {
+      await this.stash.registerNamespace({ readTicket: this.docTicketStr }).catch(() => undefined);
     }
-    const friendTickets = new Set<string>();
-    for (const friend of Object.values(this.state.friends)) {
-      if (friend.docTicket) friendTickets.add(friend.docTicket);
-    }
-    for (const readTicket of friendTickets) {
-      tasks.push(this.stash.registerNamespace({ readTicket }).catch(swallow));
-    }
-    await Promise.all(tasks);
   }
 
   /** Whether the native module exists at all (false on web / in Expo Go). */
@@ -1343,6 +1396,7 @@ export class LocationSharingService {
     // Before native start, which can stall for a long time: until this lands, Settings → Repeaters
     // would show (and let someone flip) the default rather than what they chose.
     this.officialRepeaterUse = await loadOfficialRepeaterUse(this.kv);
+    this.pushWakeOn = await loadPushWake(this.kv);
     this.emit();
     await this.markInitPhase('native-start', interactive);
     await this.startNativeBounded(this.mod);
@@ -1377,6 +1431,7 @@ export class LocationSharingService {
     // Seed the native push targets from the pool and the official-repeater choice loaded above —
     // after both, for the same reason, or it would be mirrored as off on every launch.
     this.pushDeliveryConfig();
+    this.applyPushWake();
     // The cadence used to be a setting. Drop the stored choice so nothing can read it back.
     await clearLegacyShareInterval(this.kv).catch(() => undefined);
     // Reaching `ready` is the only thing that clears the watermark, so a value left on disk always
@@ -1861,7 +1916,7 @@ export class LocationSharingService {
       this.setBumpStage('failed', result.status, found);
       this.bumpError =
         result.status === 'ambiguous'
-          ? 'More than one phone is equally close. Move the two phones apart and try again.'
+          ? 'More than one phone here is trying to pair. Hold yours right next to the one you want, then shake again.'
           : 'Bluetooth is not available on this device or build.';
       this.setPairingActivity('bump needs another try');
     }).finally(() => {
@@ -2797,7 +2852,7 @@ export class LocationSharingService {
    * expo-task-manager). Lets the UI disable the toggle instead of failing on tap.
    */
   async isBackgroundAvailable(): Promise<boolean> {
-    if (Platform.OS === 'web' || !this.mod) return false;
+    if (!this.mod) return false;
     try {
       return typeof this.mod.startNativeBackground === 'function';
     } catch {
@@ -3074,6 +3129,17 @@ export class LocationSharingService {
     };
   }
 
+  /**
+   * Subscribe to "these friends' newest positions are in the local store", friend by friend, with
+   * when the node announced them. What a pull brings for everyone is {@link onCaughtUp}.
+   */
+  onFriendsRead(listener: (friendIds: readonly string[], heardAt: number) => void): () => void {
+    this.friendsReadListeners.add(listener);
+    return () => {
+      this.friendsReadListeners.delete(listener);
+    };
+  }
+
   private notifyCaughtUp(pullStartedAt: number): void {
     this.caughtUpListeners.forEach((listener) => listener(pullStartedAt));
   }
@@ -3133,9 +3199,22 @@ export class LocationSharingService {
     // no per-author range to walk and nothing to collapse. The watermark is kept only to skip
     // re-storing a fix we have already seen — it is no longer a read bound.
     const events = await this.mod.readLatest().catch(() => [] as NativeRatchetEvent[]);
+    if (!this.replicaWatermarksSeeded && events.length > 0) {
+      this.replicaWatermarksSeeded = true;
+      const stored = await this.trail.friendLatest().catch(() => []);
+      for (const point of stored) {
+        if (!this.replicaWatermarks.has(point.author)) {
+          this.replicaWatermarks.set(point.author, { ts: point.fix.ts, seq: point.seq });
+        }
+      }
+    }
 
     let recoveredFriendFixes = 0;
     const opened = new Set<string>();
+    // Only the newest of each friend's is stored. Everything the node opened while nobody read
+    // comes in one batch, and a friend has one current fix: on 2027-01-01 a Pixel 10 opened after
+    // a night wrote 176 of them one by one, 9.6 s in which the roster could not be shown.
+    const newest = new Map<string, Parameters<TrailStore['recordFriendLatest']>[0]>();
     for (const nf of events) {
       if (known.has(nf.author)) {
         opened.add(nf.author);
@@ -3163,7 +3242,10 @@ export class LocationSharingService {
       // the entry we already hold — the store is last-write-wins regardless, but skipping here is
       // what stops every replica notification re-writing and re-rendering the same slot.
       if (nf.fix.ts < sinceTs) continue;
-      const seen = this.replicaWatermarks.get(nf.author);
+      const queued = newest.get(nf.author);
+      const seen = queued
+        ? { ts: queued.fix.ts, seq: queued.seq }
+        : this.replicaWatermarks.get(nf.author);
       if (seen && (nf.fix.ts < seen.ts || (nf.fix.ts === seen.ts && nf.seq <= seen.seq))) continue;
 
       if (selfId && nf.author === selfId) {
@@ -3181,6 +3263,7 @@ export class LocationSharingService {
         // workaround: it is the same fix, after the same gate, that actually went on the wire.
         // `recordLocalFix` ignores anything older than what it holds, so replays cost nothing.
         this.recordLocalFix(fix);
+        this.replicaWatermarks.set(nf.author, { ts: nf.fix.ts, seq: nf.seq });
       } else if (known.has(nf.author)) {
         // A peer is named only for a slot that was actually DELIVERED into the replica since the
         // last read; an entry that was already there produces no attribution and stays the coarse
@@ -3211,7 +3294,7 @@ export class LocationSharingService {
             },
           })
           .end();
-        await this.trail.recordFriendLatest({
+        newest.set(nf.author, {
           author: nf.author,
           seq: nf.seq,
           fix,
@@ -3220,12 +3303,13 @@ export class LocationSharingService {
           ...(nf.viaPeer ? { viaPeer: nf.viaPeer } : {}),
         });
         recoveredFriendFixes += 1;
-      } else {
-        // An author we no longer pool with. Their slot is still replicated until the namespace is
-        // dropped; storing it would resurrect a removed friend's dot.
-        continue;
       }
-      this.replicaWatermarks.set(nf.author, { ts: nf.fix.ts, seq: nf.seq });
+      // Anyone else is an author we no longer pool with. Their slot is still replicated until the
+      // namespace is dropped; storing it would resurrect a removed friend's dot.
+    }
+    for (const point of newest.values()) {
+      await this.trail.recordFriendLatest(point);
+      this.replicaWatermarks.set(point.author, { ts: point.fix.ts, seq: point.seq });
     }
     // Not awaited: a publish can wait on the network, and this read is what paints the map.
     void this.introduceAgain(opened);
@@ -3315,9 +3399,6 @@ export class LocationSharingService {
    * Native-only. See docs/social/ARCHITECTURE.md §9.
    */
   async startBackground(config?: Partial<CadenceTarget>): Promise<BackgroundAccess> {
-    if (Platform.OS === 'web') {
-      throw new Error('Background location sharing is not supported on web.');
-    }
     if (!this.mod) {
       throw new Error('Background sharing needs the native module (custom dev client).');
     }
@@ -3754,6 +3835,8 @@ export class LocationSharingService {
   private async performShutdown(): Promise<void> {
     this.telemetryConsentUnsub?.();
     this.telemetryConsentUnsub = null;
+    this.widgetThemeUnsub?.();
+    this.widgetThemeUnsub = null;
     // FIRST and synchronously: from here no poll starts, no post-ready step reports or applies,
     // and nobody is left waiting on either — including an init that lands after this.
     this.pairingPoll.stop();
@@ -3867,6 +3950,8 @@ export class LocationSharingService {
     // is the pool we have not looked at yet — which is indistinguishable from it by value alone,
     // and is why the ordering bug above was invisible to every check that only saw the list.
     this.poolRestored = true;
+    // A widget is drawn in the colours the app is set to, so it hears of a change of scheme.
+    this.widgetThemeUnsub ??= subscribeToMapColorScheme(() => void this.pushWidgetData());
     if (!persisted) return;
     this.state = persisted;
     if (interactive) {
@@ -4055,6 +4140,7 @@ export class LocationSharingService {
         });
       }),
     ];
+    writes.push(this.pushWidgetData());
     // Every friend's receiving key, for native session recovery (§4.6). The resync record is
     // sealed to it, the ratchet session does not carry it, and a headless wake has no pool to ask —
     // so without this the only driver of recovery left would have nothing to seal for.
@@ -4293,14 +4379,6 @@ export class LocationSharingService {
     if (!stillCurrent()) return;
     if (card.docTicket) {
       await mod.importDocTicket(card.docTicket);
-      // A binary with the native grant has already registered their trail with the stash inside
-      // `importDocTicket`; an older one needs the HTTP fallback. No push token — see
-      // `syncStashGrants`.
-      if (this.stashReadable() && typeof mod.grantStash !== 'function') {
-        void this.stash.registerNamespace({ readTicket: card.docTicket }).catch(() => {
-          /* best-effort */
-        });
-      }
     }
     if (card.profileTicket) {
       try {
@@ -4388,11 +4466,24 @@ export class LocationSharingService {
     ) {
       return;
     }
-    if (this.replicaRefreshTimer !== null) return;
-    this.replicaRefreshTimer = setTimeout(() => {
-      this.replicaRefreshTimer = null;
-      void this.readReplicaInto('trail.refresh.replica', { 'replica.authors': authors.length });
-    }, TRAIL_CHANGE_COALESCE_MS);
+    if (this.replicaRefreshTimer === null) {
+      this.replicaRefreshFor = { authors: new Set(), heardAt: Date.now() };
+      this.replicaRefreshTimer = setTimeout(() => {
+        this.replicaRefreshTimer = null;
+        void this.readAnnounced();
+      }, TRAIL_CHANGE_COALESCE_MS);
+    }
+    for (const author of authors) this.replicaRefreshFor.authors.add(author);
+  }
+
+  private async readAnnounced(): Promise<void> {
+    const { authors, heardAt } = this.replicaRefreshFor;
+    const read = await this.readReplicaInto('trail.refresh.replica', {
+      'replica.authors': authors.size,
+    });
+    if (!read) return;
+    const friendIds = [...authors].filter((author) => this.state.friends[author]);
+    this.friendsReadListeners.forEach((listener) => listener(friendIds, heardAt));
   }
 
   /**
@@ -4412,9 +4503,9 @@ export class LocationSharingService {
 
   /**
    * Read the replica into the trail store and repaint, under one span. A replica read only, never
-   * a dial: whatever landed is already on this device.
+   * a dial: whatever landed is already on this device. False if it could not be read.
    */
-  private async readReplicaInto(name: string, attributes: Attributes): Promise<void> {
+  private async readReplicaInto(name: string, attributes: Attributes): Promise<boolean> {
     const span = getTelemetry().startSpan(name, { attributes });
     try {
       const recovered = await this.refreshTrailFromReplica(0);
@@ -4422,9 +4513,11 @@ export class LocationSharingService {
       span.setStatus('ok');
       this.notifyTrailChanged();
       this.emit();
+      return true;
     } catch (error) {
       span.recordError(error);
       span.setStatus('error', error instanceof Error ? error.message : String(error));
+      return false;
     } finally {
       span.end();
     }
@@ -4741,6 +4834,7 @@ export class LocationSharingService {
       lastSyncRecovered: this.lastSyncRecovered,
       stash: this.stashState(),
       officialRepeater: this.officialRepeaterState(),
+      pushWake: this.pushWakeState(),
       transportDiagnostics: {
         snapshot: this.transportDiagnostics,
         updatedAt: this.transportDiagnosticsUpdatedAt,
@@ -4775,7 +4869,7 @@ export class LocationSharingService {
 
   private pairingSnapshot(): PairingSnapshot {
     return {
-      available: Platform.OS !== 'web' && this.mod !== null,
+      available: this.mod !== null,
       ready: this.pairingReadyFlag,
       capabilities: this.bleCaps,
       radio: this.bluetoothRadio,
@@ -4972,7 +5066,31 @@ export class LocationSharingService {
   /**
    * The app left the screen. Stop the work that cannot accomplish anything out here.
    */
+  /**
+   * Hand the home screen widgets what they cannot work out without JavaScript: friends' names
+   * and sigils, the tile server, and our own explored hexes (`widget-data.ts`). Never a
+   * position. Sent when the friend list changes and when the app leaves the screen, which is
+   * when a widget is next looked at.
+   */
+  private async pushWidgetData(): Promise<void> {
+    const mod = this.mod;
+    if (typeof mod?.setWidgetRoster !== 'function' || !this.poolRestored) return;
+    try {
+      const json = await buildWidgetData(
+        pool.friendList(this.state),
+        // An injected sink (tests) records visits and holds nothing to read.
+        this.explorationSink ? NO_EXPLORATION : sharedExplorationStore(),
+        process.env.EXPO_PUBLIC_TILE_URL,
+        await selectedMapColorScheme()
+      );
+      await mod.setWidgetRoster(json);
+    } catch {
+      // A widget showing last hour's names is not worth a failed sync.
+    }
+  }
+
   private onEnterBackground(): void {
+    void this.pushWidgetData();
     // Stop the pairing loop. It is the single largest consumer of a backgrounded phone's
     // CPU and it cannot accomplish anything out here — a pair needs two present humans,
     // and every sampled poll returned zero sessions and zero BLE peers.
