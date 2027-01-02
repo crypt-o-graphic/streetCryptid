@@ -170,6 +170,10 @@ jobs:
       - name: Test the native artifact cache
         run: bash scripts/test-native-cache.sh
 
+      # A release must not change the keys of the download caches: each new key was another 1 GB.
+      - name: Test the dependency cache keys
+        run: bash scripts/test-dependency-cache-digest.sh
+
       - name: Test release versioning
         run: bash scripts/test-next-version.sh
 

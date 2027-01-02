@@ -183,13 +183,26 @@ runs:
         platform: ${{ inputs.platform }}
         save: ${{ inputs.save-caches }}
 
+    # package.json and app.json decide what the two caches below hold, but a release rewrites the
+    # version in both, and hashing them whole gave every release a new key and a new 1 GB Gradle
+    # entry. Hashed without the version instead (the script says what that cost).
+    - name: Resolve native dependency identity
+      id: native-dependencies
+      if: inputs.native-dependency-cache == 'true'
+      shell: bash
+      run: |
+        set -euo pipefail
+        digest="$(node scripts/dependency-cache-digest.mjs)"
+        [[ "$digest" =~ ^[0-9a-f]{64}$ ]]
+        printf 'digest=%s\n' "$digest" >> "$GITHUB_OUTPUT"
+
     - name: Restore the CocoaPods download cache
       id: cocoapods-cache
       if: inputs.platform == 'ios' && inputs.native-dependency-cache == 'true'
       uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ~/Library/Caches/CocoaPods
-        key: eas-local-cocoapods-${{ runner.os }}-${{ hashFiles('bun.lock', 'package.json', 'app.json', 'app.config.ts', 'modules/iroh-location/ios/IrohLocation.podspec') }}
+        key: eas-local-cocoapods-${{ runner.os }}-${{ hashFiles('bun.lock', 'app.config.ts', 'modules/iroh-location/ios/IrohLocation.podspec') }}-${{ steps.native-dependencies.outputs.digest }}
         restore-keys: |
           eas-local-cocoapods-${{ runner.os }}-
 
@@ -207,7 +220,7 @@ runs:
           ~/.gradle/caches/jars-*
           ~/.gradle/caches/transforms-*
           ~/.gradle/wrapper
-        key: eas-local-gradle-${{ runner.os }}-${{ hashFiles('bun.lock', 'package.json', 'app.json', 'app.config.ts', 'modules/iroh-location/android/build.gradle') }}
+        key: eas-local-gradle-${{ runner.os }}-${{ hashFiles('bun.lock', 'app.config.ts', 'modules/iroh-location/android/build.gradle') }}-${{ steps.native-dependencies.outputs.digest }}
         restore-keys: |
           eas-local-gradle-${{ runner.os }}-
 
