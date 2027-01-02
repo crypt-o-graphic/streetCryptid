@@ -882,7 +882,10 @@ pub struct BlewDriver {
     /// re-register the same service table and advertise with the same config
     /// after an adapter-off/on cycle wipes platform state.
     services: Vec<GattService>,
-    advertising_config: AdvertisingConfig,
+    /// What we advertise: the key UUID first, then whatever
+    /// `advertise_beside_key` was last given. The lock is held from the stop to
+    /// the start of every restart, so two of them cannot interleave.
+    advertising_config: tokio::sync::Mutex<AdvertisingConfig>,
     /// The filter `construct` started scanning with, for `restart_scan` to
     /// reuse after an adapter cycle. `None` when the backend refused to scan,
     /// so a restart keeps discovery disabled rather than asking again.
@@ -910,11 +913,19 @@ impl BlewDriver {
             next_channel_id: AtomicU64::new(1),
             channels_by_device: Mutex::new(HashMap::new()),
             services,
-            advertising_config,
+            advertising_config: tokio::sync::Mutex::new(advertising_config),
             scan_filter,
             psm,
             inbox,
         }
+    }
+
+    async fn advertise(&self, config: &AdvertisingConfig) -> crate::error::BleResult<()> {
+        if let Err(e) = self.peripheral.stop_advertising().await {
+            tracing::debug!(?e, "restart_advertising: stop_advertising ignored");
+        }
+        self.peripheral.start_advertising(config).await?;
+        Ok(())
     }
 }
 
@@ -1078,13 +1089,30 @@ impl BleInterface for BlewDriver {
     }
 
     async fn restart_advertising(&self) -> crate::error::BleResult<()> {
-        if let Err(e) = self.peripheral.stop_advertising().await {
-            tracing::debug!(?e, "restart_advertising: stop_advertising ignored");
+        let config = self.advertising_config.lock().await;
+        self.advertise(&config).await
+    }
+
+    async fn advertise_beside_key(&self, uuids: Vec<Uuid>) -> crate::error::BleResult<()> {
+        let mut config = self.advertising_config.lock().await;
+        if config.service_uuids[1..] == uuids[..] {
+            return Ok(());
         }
-        self.peripheral
-            .start_advertising(&self.advertising_config)
-            .await?;
-        Ok(())
+        // Kept even if the start below fails: with the adapter off, `restart_advertising` puts
+        // it on the air when the adapter comes back.
+        config.service_uuids.truncate(1);
+        config.service_uuids.extend(uuids);
+        let Err(error) = self.advertise(&config).await else {
+            return Ok(());
+        };
+        // The key UUID is what makes this phone reachable over BLE at all, so an extra the stack
+        // will not take must not cost it.
+        let key_only = AdvertisingConfig {
+            service_uuids: config.service_uuids[..1].to_vec(),
+            ..config.clone()
+        };
+        self.advertise(&key_only).await?;
+        Err(error)
     }
 
     async fn restart_l2cap_listener(&self) -> crate::error::BleResult<Option<u16>> {

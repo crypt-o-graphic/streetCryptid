@@ -1849,7 +1849,7 @@ private fun uniffiCheckApiChecksums(lib: IntegrityCheckingUniffiLib) {
     if (lib.uniffi_iroh_location_checksum_method_locationnode_repeater_rosters() != 50455) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
-    if (lib.uniffi_iroh_location_checksum_method_locationnode_resolve_bump_peer() != 55036) {
+    if (lib.uniffi_iroh_location_checksum_method_locationnode_resolve_bump_peer() != 14079) {
         throw RuntimeException("UniFFI API checksum mismatch: try cleaning and rebuilding your project")
     }
     if (lib.uniffi_iroh_location_checksum_method_locationnode_respond_pair() != 4487) {
@@ -3504,8 +3504,9 @@ public interface LocationNodeInterface {
     
     /**
      * Perform one foreground Bump rendezvous attempt using the same scanner/advertiser as the
-     * iroh BLE transport. The scan is refreshed, fresh peers are ranked by RSSI, ambiguous crowds
-     * fail closed, and the strongest peer's full identity is read + checked against its advertised
+     * iroh BLE transport. The scan is refreshed, phones that are not pairing are left out (`bump`),
+     * the rest are ranked by RSSI, ambiguous crowds fail closed, and the strongest peer's full
+     * identity is read + checked against its advertised
      * prefix. No friendship is granted here; the returned endpoint still enters the authenticated
      * nearby pairing + mandatory SAS flow.
      */
@@ -5651,8 +5652,9 @@ open class LocationNode: Disposable, AutoCloseable, LocationNodeInterface
     
     /**
      * Perform one foreground Bump rendezvous attempt using the same scanner/advertiser as the
-     * iroh BLE transport. The scan is refreshed, fresh peers are ranked by RSSI, ambiguous crowds
-     * fail closed, and the strongest peer's full identity is read + checked against its advertised
+     * iroh BLE transport. The scan is refreshed, phones that are not pairing are left out (`bump`),
+     * the rest are ranked by RSSI, ambiguous crowds fail closed, and the strongest peer's full
+     * identity is read + checked against its advertised
      * prefix. No friendship is granted here; the returned endpoint still enters the authenticated
      * nearby pairing + mandatory SAS flow.
      */

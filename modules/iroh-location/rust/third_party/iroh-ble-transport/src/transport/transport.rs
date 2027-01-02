@@ -83,6 +83,7 @@ pub struct BleTransportBuilder {
     central: Option<Arc<Central>>,
     peripheral: Option<Arc<Peripheral>>,
     peer_store: Option<Arc<dyn PeerStore>>,
+    beside_key: Vec<Uuid>,
 }
 
 impl BleTransportBuilder {
@@ -92,6 +93,7 @@ impl BleTransportBuilder {
             central: None,
             peripheral: None,
             peer_store: None,
+            beside_key: Vec::new(),
         }
     }
 
@@ -133,6 +135,14 @@ impl BleTransportBuilder {
         self
     }
 
+    /// Service UUIDs to advertise after the key UUID from the start. See
+    /// [`BleTransport::advertise_beside_key`].
+    #[must_use]
+    pub fn advertise_beside_key(mut self, uuids: Vec<Uuid>) -> Self {
+        self.beside_key = uuids;
+        self
+    }
+
     /// Construct the transport. `endpoint_id` is the local node's iroh
     /// `EndpointId` — the advertising-service UUID embeds its first 12
     /// bytes so peers discover each other without coordination. This
@@ -164,7 +174,15 @@ impl BleTransportBuilder {
         let store = self
             .peer_store
             .unwrap_or_else(|| Arc::new(InMemoryPeerStore::new()));
-        BleTransport::construct(endpoint_id, central, peripheral, store, self.l2cap_policy).await
+        BleTransport::construct(
+            endpoint_id,
+            central,
+            peripheral,
+            store,
+            self.l2cap_policy,
+            self.beside_key,
+        )
+        .await
     }
 }
 
@@ -316,6 +334,8 @@ pub struct BleTransport {
     link_priority: Arc<LinkPriority>,
     /// Whether the sweep [`Self::reserve_links_for`] starts is running.
     hold_sweep_started: std::sync::atomic::AtomicBool,
+    /// The radio the driver runs, for what the app asks of it directly.
+    radio: Arc<dyn crate::transport::interface::BleInterface>,
 }
 
 impl std::fmt::Debug for BleTransport {
@@ -468,6 +488,7 @@ impl BleTransport {
         peripheral: Arc<Peripheral>,
         store: Arc<dyn PeerStore>,
         l2cap_policy: L2capPolicy,
+        beside_key: Vec<Uuid>,
     ) -> BleResult<Arc<Self>> {
         let central_for_rollback = Arc::clone(&central);
         let peripheral_for_rollback = Arc::clone(&peripheral);
@@ -478,6 +499,7 @@ impl BleTransport {
             peripheral,
             store,
             l2cap_policy,
+            beside_key,
             &mut rollback,
         )
         .await
@@ -498,6 +520,7 @@ impl BleTransport {
         peripheral: Arc<Peripheral>,
         store: Arc<dyn PeerStore>,
         l2cap_policy: L2capPolicy,
+        beside_key: Vec<Uuid>,
         rollback: &mut ConstructRollback,
     ) -> BleResult<Arc<Self>> {
         central
@@ -518,7 +541,7 @@ impl BleTransport {
         .await?;
         let advertising_config = AdvertisingConfig {
             local_name: LocalName::None,
-            service_uuids: vec![key_uuid],
+            service_uuids: std::iter::once(key_uuid).chain(beside_key).collect(),
         };
         rollback.advertising = true;
         construct_step("start_advertising", async {
@@ -643,6 +666,7 @@ impl BleTransport {
         let inbox_capacity_wakers: Arc<Mutex<Vec<Waker>>> = Arc::new(Mutex::new(Vec::new()));
 
         let connections = Arc::new(crate::transport::conns::ConnectionRegistry::default());
+        let radio = Arc::clone(&iface) as Arc<dyn crate::transport::interface::BleInterface>;
         let driver = Driver::new(
             iface,
             inbox_tx.clone(),
@@ -716,6 +740,7 @@ impl BleTransport {
             idle_linger,
             link_priority: Arc::new(LinkPriority::default()),
             hold_sweep_started: std::sync::atomic::AtomicBool::new(false),
+            radio,
         })
     }
 
@@ -793,6 +818,22 @@ impl BleTransport {
                 }
             }
         });
+    }
+
+    /// Advertise `uuids` after the key UUID, in place of any given before: a few bytes the app says
+    /// to every phone in range, before anything connects.
+    ///
+    /// Give 16-bit UUIDs. The key UUID takes 18 of the 28 bytes an iOS app gets and of the 31 in
+    /// an Android advertisement, so a second 128-bit one does not fit. A change restarts the
+    /// advertisement, which gives an Android phone a new address; connections already up are not
+    /// touched. If the stack refuses, the key UUID goes back on the air alone and the error is
+    /// returned; the next adapter power cycle tries `uuids` again.
+    ///
+    /// # Errors
+    ///
+    /// Propagates the failure to start advertising.
+    pub async fn advertise_beside_key(&self, uuids: Vec<Uuid>) -> BleResult<()> {
+        self.radio.advertise_beside_key(uuids).await
     }
 
     /// Counts-only snapshot of the routing table (pipes / scan hints /

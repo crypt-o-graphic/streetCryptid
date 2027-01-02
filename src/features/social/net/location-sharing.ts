@@ -1916,7 +1916,7 @@ export class LocationSharingService {
       this.setBumpStage('failed', result.status, found);
       this.bumpError =
         result.status === 'ambiguous'
-          ? 'More than one phone is equally close. Move the two phones apart and try again.'
+          ? 'More than one phone here is trying to pair. Hold yours right next to the one you want, then shake again.'
           : 'Bluetooth is not available on this device or build.';
       this.setPairingActivity('bump needs another try');
     }).finally(() => {

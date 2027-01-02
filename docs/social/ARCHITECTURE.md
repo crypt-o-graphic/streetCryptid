@@ -529,10 +529,16 @@ Bluetooth or request permission.
   at the same time. An accelerometer impact commits the attempt; a visible fallback is available
   when motion sensing is unavailable. One radar rotation represents the 12-second search window,
   with elapsed dots distinguished from the remaining window. A found peer ends the search early.
-- On commit, the shared scanner is restarted in low-latency mode. Fresh streetCryptid
-  advertisements are ranked by RSSI, equally close candidates fail as ambiguous, and the strongest
-  peer is connected long enough to read its full EndpointId. The read must match the advertised
-  prefix; Android GATT cache recovery and bounded retries run before the attempt fails.
+- Every phone advertises all the time, because friends in range sync over BLE, so each one also
+  says whether it can be bumped: a 16-bit service UUID beside the key UUID, `B09B` while its
+  pairing window is open and `B09A` otherwise (`rust/src/bump.rs`). Anyone in range can read that,
+  as they already could the key prefix: it adds that this phone is on the pairing screen.
+- On commit, the shared scanner is restarted in low-latency mode. Phones that say they are closed
+  are left out, a friend counts only when nobody else does, and a phone that says nothing (a build
+  from before 2026-12-29) counts only when nobody says they are open. The rest are ranked by RSSI,
+  equally close candidates fail as ambiguous, and the strongest peer is connected long enough to
+  read its full EndpointId. The read must match the advertised prefix; Android GATT cache recovery
+  and bounded retries run before the attempt fails.
 - Both phones may initiate the deterministic nearby session at once. The pairing core deduplicates
   that into one session with complementary SAS roles. Invite/code requests never inherit Bump
   consent.

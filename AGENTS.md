@@ -940,6 +940,16 @@ failed` for the life of the process. On 2026-11-15 a single panicking accept tas
   one needs to succeed, so a `noPeers`/`probeFailed` search is the `waiting` Bump stage ("LISTENING"),
   not a failure; the other phone's request takes the screen from there. `bump.resolve` records what
   each search saw.
+- **Being in range is not being bumpable, and the advertisement says which** (`rust/src/bump.rs`).
+  Every phone running the app advertises its key all the time, for friend sync, and the search used
+  to rank all of them: on 2026-12-29 four phones in one room lost 7 of 19 searches to "equally
+  close", 6 of them to a phone that was already a friend. A phone now advertises `B09B` beside its
+  key while `holds_ble_for_pairing()` and `B09A` otherwise, and the search leaves out the closed
+  ones. A phone that says neither is an older build and stays a fallback; do not drop that until
+  they are gone. Do not put the state in the key UUID (older builds match its first four bytes, and
+  would stop seeing the phone at all), and keep it a 16-bit UUID: a second 128-bit one does not fit
+  an iOS advertisement, and what does not fit can be the key (`uuid_to_cbuuid` shortens it, because
+  CoreBluetooth does not).
 - **`our_endpoint_ticket` pays the relay wait once per NODE, not once per message.** Four messages
   are built to reach the SAS gate (two per side) and each side's reply is built inside the other's
   dial, so an `Endpoint::online()` wait that is paid per message serializes across both phones.
