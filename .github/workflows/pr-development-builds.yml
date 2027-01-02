@@ -149,7 +149,13 @@ jobs:
       # printed; inside EAS they are withheld with the rest of its output, and a macOS-only compile
       # error read as nothing but "EAS local ios build failed" (PR #227, 2026-11-22). The EAS step
       # then finds the target directory built.
+      #
+      # Only when the finished artifacts were not restored. With them the EAS step compiles no Rust
+      # and replaces the bindings generated here with the cached ones, so this was five minutes of
+      # every iOS build spent on output nothing read; and artifacts cached for these exact sources
+      # are proof that they compile.
       - name: Compile the Rust core for macOS
+        if: steps.setup.outputs.artifact-cache-hit != 'true'
         run: bash scripts/generate-uniffi-bindings.sh ios
 
       - name: Build the standalone Release locally

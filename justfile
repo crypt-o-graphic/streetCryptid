@@ -492,6 +492,7 @@ test-release:
     bash scripts/test-eas-ci-log-isolation.sh
     bash scripts/test-build-profile-isolation.sh
     bash scripts/test-native-cache.sh
+    bash scripts/test-dependency-cache-digest.sh
     bash scripts/test-next-version.sh
     bash scripts/test-next-repeater-version.sh
 
