@@ -295,10 +295,7 @@ export function CryptidProfileEditor({
               { backgroundColor: theme.background, borderColor: chrome.amber },
             ]}
           >
-            <ThemedText type="smallBold">Unsaved profile changes</ThemedText>
-            <ThemedText type="small" themeColor="textSecondary">
-              Save or discard your changes.
-            </ThemedText>
+            <ThemedText type="smallBold">Unsaved changes</ThemedText>
             <View style={styles.profileDecisionActions}>
               <Pressable
                 accessibilityLabel="Save profile changes"
@@ -317,7 +314,7 @@ export function CryptidProfileEditor({
                 ]}
               >
                 <ThemedText type="smallBold" style={{ color: signalColorInk(color) }}>
-                  {saving ? 'Saving...' : 'Save'}
+                  {saving ? 'Saving…' : 'Save'}
                 </ThemedText>
               </Pressable>
               <Pressable
@@ -449,11 +446,7 @@ export function CryptidProfileEditor({
               ]}
               value={cryptidName}
             />
-            <FieldNote
-              errorColor={chrome.amberDark}
-              issues={customNameErrors}
-              hint="Optional. Up to 24 characters."
-            />
+            <FieldNote errorColor={chrome.amberDark} issues={customNameErrors} hint="Optional" />
 
             <View style={styles.asciiLabelRow}>
               <ThemedText style={styles.fieldLabel}>ASCII art</ThemedText>
@@ -475,7 +468,7 @@ export function CryptidProfileEditor({
                 setCustomArtTouched(true);
                 setSigil(normalizeAsciiArt(value));
               }}
-              placeholder={'Enter ASCII art.\nSpaces and line breaks are preserved.'}
+              placeholder="Draw something in ASCII"
               placeholderTextColor={theme.textSecondary}
               selectionColor={color}
               spellCheck={false}
@@ -490,11 +483,7 @@ export function CryptidProfileEditor({
               textAlignVertical="top"
               value={sigil}
             />
-            <FieldNote
-              errorColor={chrome.amberDark}
-              issues={customArtErrors}
-              hint="ASCII characters only. Spacing and line breaks are preserved."
-            />
+            <FieldNote errorColor={chrome.amberDark} issues={customArtErrors} />
           </View>
         </View>
       ) : null}
@@ -510,7 +499,6 @@ export function CryptidProfileEditor({
 
       {activeEditor === 'signal' ? (
         <View style={[styles.inlineEditor, { backgroundColor: theme.background }]}>
-          <ThemedText style={styles.fieldLabel}>Choose a signal color</ThemedText>
           <Suspense fallback={null}>
             <SignalColorPicker
               color={color}
@@ -641,7 +629,7 @@ export function CryptidProfileEditor({
                 { backgroundColor: theme.backgroundElement, borderColor: chrome.amber },
               ]}
             >
-              <ThemedText type="smallBold">Could not save profile changes</ThemedText>
+              <ThemedText type="smallBold">Couldn’t save your profile</ThemedText>
               <ThemedText type="small" themeColor="textSecondary">
                 {globalError}
               </ThemedText>
@@ -699,7 +687,7 @@ export function CryptidProfileEditor({
             ]}
           >
             <ThemedText style={[styles.continueButtonText, { color: signalColorInk(color) }]}>
-              {saving ? 'Saving...' : 'Continue'}
+              {saving ? 'Saving…' : 'Continue'}
             </ThemedText>
           </Pressable>
         </PageFooter>
@@ -753,10 +741,11 @@ function FieldNote({
   errorColor,
 }: {
   issues: readonly string[];
-  hint: string;
+  hint?: string;
   errorColor: string;
 }) {
   const hasError = issues.length > 0;
+  if (!hasError && !hint) return null;
   return (
     <ThemedText
       accessibilityLiveRegion={hasError ? 'polite' : 'none'}

@@ -120,8 +120,7 @@ export default function SetupBoardScreen() {
       if (!board) {
         setState({
           step: 'find',
-          error:
-            'No repeater in setup nearby. Plug it in and keep the phone close; if it was set up before, hold its setup button for 5 seconds.',
+          error: 'No repeater found. If it was set up before, hold its setup button for 5 seconds.',
         });
         return;
       }
@@ -265,9 +264,9 @@ export default function SetupBoardScreen() {
     panel = (
       <IslandPanel
         chrome={chrome}
-        status="INSTALLED BUILD REQUIRED"
+        status="NOT AVAILABLE HERE"
         statusColor={chrome.steel}
-        detail="Setting up a repeater over Bluetooth needs the installed app, on a build that has it."
+        detail="Bluetooth setup needs the installed app."
         marginBottom={panelMargin}
       />
     );
@@ -281,9 +280,7 @@ export default function SetupBoardScreen() {
             status={state.step === 'finding' ? 'LOOKING NEARBY' : 'PLUG IN THE REPEATER'}
             statusColor={state.step === 'find' && state.error ? chrome.amber : undefined}
             detail={
-              state.step === 'find' && state.error
-                ? state.error
-                : 'Power it on and keep this phone next to it. A new repeater waits for setup on its own.'
+              state.step === 'find' && state.error ? state.error : 'Keep this phone next to it.'
             }
             marginBottom={panelMargin}
           >
@@ -306,7 +303,7 @@ export default function SetupBoardScreen() {
           <IslandPanel
             chrome={chrome}
             status="CONNECTING"
-            detail={state.board.name ?? 'Talking to the repeater over Bluetooth.'}
+            detail={state.board.name}
             marginBottom={panelMargin}
           />
         );
@@ -329,8 +326,8 @@ export default function SetupBoardScreen() {
             detail={
               state.error ??
               (info.claimed
-                ? 'Friends’ apps show the new name after you next open Repeaters.'
-                : 'What friends’ apps call it, like “Living room”. You can skip this.')
+                ? 'Friends see it after you next open Repeaters.'
+                : 'Friends see this name.')
             }
             marginBottom={panelMargin}
           >
@@ -342,7 +339,7 @@ export default function SetupBoardScreen() {
                 maxLength={40}
                 onChangeText={setNameInput}
                 onSubmitEditing={() => void saveName(info)}
-                placeholder="Name"
+                placeholder="Living room"
                 placeholderTextColor={chrome.steel}
                 returnKeyType="next"
                 selectionColor={chrome.green}
@@ -381,9 +378,7 @@ export default function SetupBoardScreen() {
         stage = (
           <ScrollView style={styles.list} contentContainerStyle={styles.listContent}>
             {networks === null ? (
-              <Text style={[styles.note, { color: chrome.steel }]}>
-                The repeater is looking for networks…
-              </Text>
+              <Text style={[styles.note, { color: chrome.steel }]}>Looking for networks…</Text>
             ) : networks.length === 0 ? (
               <Text style={[styles.note, { color: chrome.steel }]}>
                 It can’t see any networks. Move it closer to your router.
@@ -414,10 +409,7 @@ export default function SetupBoardScreen() {
             status={boardLabel(info).toUpperCase()}
             statusColor={state.error ? chrome.amber : undefined}
             detail={
-              state.error ??
-              (info.claimed
-                ? 'Already yours. Pick the network to move it to.'
-                : 'Pick the Wi-Fi network it should use. Only it will know the password.')
+              state.error ?? (info.claimed ? 'Pick a new network.' : 'Pick a network for it.')
             }
             marginBottom={panelMargin}
           >
@@ -449,10 +441,7 @@ export default function SetupBoardScreen() {
             chrome={chrome}
             status="WI-FI PASSWORD"
             statusColor={state.error ? chrome.amber : undefined}
-            detail={
-              state.error ??
-              'Sent to the repeater encrypted, over Bluetooth. It never leaves this phone otherwise.'
-            }
+            detail={state.error ?? 'Goes straight to the repeater, encrypted.'}
             onClose={() => void listNetworks(info)}
             marginBottom={panelMargin}
           >
@@ -496,21 +485,14 @@ export default function SetupBoardScreen() {
           <IslandPanel
             chrome={chrome}
             status="JOINING WI-FI"
-            detail={`The repeater is joining ${state.ssid}. This can take up to a minute.`}
+            detail="This can take a minute."
             marginBottom={panelMargin}
           />
         );
         break;
 
       case 'starting':
-        panel = (
-          <IslandPanel
-            chrome={chrome}
-            status="COMING ONLINE"
-            detail="It’s on Wi-Fi and starting up. The claim follows on its own."
-            marginBottom={panelMargin}
-          />
-        );
+        panel = <IslandPanel chrome={chrome} status="COMING ONLINE" marginBottom={panelMargin} />;
         break;
 
       case 'done':
@@ -525,11 +507,7 @@ export default function SetupBoardScreen() {
           <IslandPanel
             chrome={chrome}
             status={state.ssid ? 'ON THE NEW NETWORK' : 'ALREADY CLAIMED'}
-            detail={
-              state.ssid
-                ? `It’s online on ${state.ssid} and carrying on as before.`
-                : 'This repeater already has an owner. Only they can change it.'
-            }
+            detail={state.ssid ? state.ssid : 'Only its owner can change it.'}
             marginBottom={panelMargin}
           >
             <PanelActions>

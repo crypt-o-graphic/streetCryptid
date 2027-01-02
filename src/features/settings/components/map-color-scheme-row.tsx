@@ -104,7 +104,7 @@ export function MapColorSchemeRow() {
       setError(null);
       setEditorOpen(false);
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not save the custom palette');
+      setError(caught instanceof Error ? caught.message : 'Couldn’t save the palette');
     }
   };
 
@@ -113,9 +113,9 @@ export function MapColorSchemeRow() {
     try {
       const json = selected.custom ? customJson : mapColorSchemeToJson(selected);
       const shared = await shareMapColorScheme(selected.name, json);
-      if (!shared) setError('Sharing files is not available in this build');
+      if (!shared) setError('This build can’t share files');
     } catch (caught) {
-      setError(caught instanceof Error ? caught.message : 'Could not export the map palette');
+      setError(caught instanceof Error ? caught.message : 'Couldn’t export the palette');
     }
   };
 
@@ -195,7 +195,7 @@ export function MapColorSchemeRow() {
       {editorOpen ? (
         <View style={styles.editor}>
           <ThemedText type="small" themeColor="textSecondary">
-            Edit the JSON below. Every color uses #RRGGBB; ramps accept 2 to 7 colors.
+            Colors are #RRGGBB. Ramps take 2 to 7.
           </ThemedText>
           <ThemedTextInput
             accessibilityLabel="Custom map palette JSON"
@@ -229,7 +229,7 @@ export function MapColorSchemeRow() {
             ]}
           >
             <ThemedText style={{ color: theme.background }} type="code">
-              APPLY CUSTOM PALETTE
+              APPLY
             </ThemedText>
           </Pressable>
         </View>

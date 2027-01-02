@@ -162,7 +162,7 @@ describe('usePairingVerification', () => {
     expect(
       renderer.root
         .findAllByType(Text)
-        .some((node) => node.props.children === 'Tap the figure displayed on their phone')
+        .some((node) => node.props.children === 'Tap the figure that matches theirs')
     ).toBe(true);
   });
 

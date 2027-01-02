@@ -302,7 +302,7 @@ describe('ActivePairingScreen', () => {
         renderer = create(<ActivePairingScreen />);
       });
       const text = JSON.stringify(renderer.toJSON());
-      expect(text).toContain('PAIRING IS NOT READY');
+      expect(text).toContain('PAIRING ISN’T READY');
       expect(text).toContain('session store is already open');
       expect(text).not.toContain('NOTHING FOUND');
     });
@@ -346,7 +346,7 @@ describe('ActivePairingScreen', () => {
       await act(async () => {
         renderer = create(<ActivePairingScreen />);
       });
-      expect(JSON.stringify(renderer.toJSON())).toContain('PREPARING PAIRING');
+      expect(JSON.stringify(renderer.toJSON())).toContain('GETTING READY');
     });
   });
 
@@ -357,7 +357,7 @@ describe('ActivePairingScreen', () => {
       renderer = create(<ActivePairingScreen />);
     });
     const text = JSON.stringify(renderer.toJSON());
-    expect(text).toContain('PAIRING COULD NOT START');
+    expect(text).toContain('COULDN’T START PAIRING');
     expect(text).toContain('Another pairing action is already in progress.');
     expect(text).not.toContain('NOTHING FOUND');
   });
@@ -376,7 +376,7 @@ describe('ActivePairingScreen', () => {
       renderer = create(<ActivePairingScreen />);
     });
     const text = JSON.stringify(renderer.toJSON());
-    expect(text).toContain('LISTENING');
+    expect(text).toContain('STILL LISTENING');
     expect(text).not.toContain('NOTHING FOUND');
     expect(action('try again')).toBeTruthy();
   });
@@ -387,7 +387,6 @@ describe('ActivePairingScreen', () => {
     });
     const text = JSON.stringify(renderer.toJSON());
     expect(text).toContain('SHAKE TO ADD A NEARBY FRIEND');
-    expect(text).toContain('SHAKE TO START');
     expect(text).not.toContain('READY TO SHAKE');
     expect(text).not.toContain('top edges');
     const button = action('make a link');
@@ -415,7 +414,7 @@ describe('ActivePairingScreen', () => {
 
     mockSharing.cancelPairInvite.mockResolvedValueOnce('unsupported');
     await act(async () => action('cancel link').props.onPress());
-    expect(JSON.stringify(renderer.toJSON())).toContain('cannot withdraw a link');
+    expect(JSON.stringify(renderer.toJSON())).toContain('can’t be canceled');
     expect(JSON.stringify(renderer.toJSON())).toContain(LINK);
   });
 

@@ -48,34 +48,29 @@ Set up your profile
 
 ### intro
 
-Choose how friends see you. You can change this later.
+This is how friends see you.
 
 ## privacy
 
 <!--
-The letter is product copy: keep it whole, and keep it honest about the middle of the network
-seeing that two anonymous IDs exchanged bytes. It is the last setup screen: Continue saves and
-finishes, and a new install starts on the official repeater, which its second paragraph says.
+It is the last setup screen: Continue saves and finishes. A new install starts on the official
+repeater, so the second paragraph has to say so, and say how to turn it off.
 -->
 
 ### title
 
 A quick note from us
 
-### lede
-
-What makes streetCryptid different?
-
 ### letter
 
 We built streetCryptid around privacy from the start. We don’t collect logs, telemetry, or any
 other data.
 
-Your location goes straight from your phone to your friends’ phones whenever it can. When their
-phones are asleep, a repeater can hold it for them, sealed so only they can open it. You start on
-ours; you can add your own, or turn ours off, in Settings → Repeaters.
+Your location goes straight to your friends’ phones when it can. When they’re asleep, our repeater
+holds it, encrypted so only your friends can read it. You can run your own or turn ours off in
+Settings → Repeaters.
 
-More on how it all works on our [website](https://streetcrypt.id).
+More on our [website](https://streetcrypt.id).
 
 ### caveat
 
@@ -85,10 +80,6 @@ rather than offering it, and a heading would turn it into a section someone skip
 -->
 
 ### next
-
-### signoff
-
-The streetCryptid team
 
 ### back
 

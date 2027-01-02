@@ -137,7 +137,7 @@ describe('rosterSections', () => {
     ]);
     expect(sections.throughFriends[0].vouchers.map((v) => v.label)).toEqual(['@sam']);
     expect(sections.others.map((r) => r.rosterId)).toEqual(['seen']);
-    expect(repeatersSummary(sections)).toBe('1 offered by friends');
+    expect(repeatersSummary(sections)).toBe('None');
   });
 
   it('has nothing to show for a phone in no roster', () => {
@@ -256,9 +256,7 @@ describe('enrollFacts', () => {
     ];
     const facts = enrollFacts(sections.throughFriends[0]);
     expect(facts.map((f) => f.good)).toEqual([true, true, false]);
-    expect(facts[2].text).toBe(
-      'The 6 people it carries can see you’re carried. @sam can remove you.'
-    );
+    expect(facts[2].text).toBe('The 6 people on them can see you joined. @sam can remove you.');
     expect(rosterLine(sections.throughFriends[0])).toBe(
       '0 machines · invite only · carrying 6 people'
     );
@@ -291,7 +289,7 @@ describe('rosterRowDetail', () => {
     return s.mine ?? s.carryingMe[0] ?? s.throughFriends[0] ?? s.others[0];
   };
 
-  it('leaves the policy off my own roster, and says when it is not carrying me', () => {
+  it('says when my own roster is not carrying me', () => {
     expect(
       rosterRowDetail(view({ mine: true, carriesMe: true, repeaters: ['a', 'b'], carried: 4 }))
     ).toBe('2 machines · 4 people');
@@ -300,12 +298,12 @@ describe('rosterRowDetail', () => {
     );
   });
 
-  it('names the policy of a roster carrying me', () => {
+  it('counts the machines and people of a roster carrying me', () => {
     expect(
       rosterRowDetail(
         view({ owner: SAM, open: true, carriesMe: true, repeaters: ['a'], carried: 9 })
       )
-    ).toBe('1 machine · open · 9 people');
+    ).toBe('1 machine · 9 people');
   });
 
   it('names who vouches for an offer, and says when nobody invited me', () => {
@@ -320,18 +318,18 @@ describe('rosterRowDetail', () => {
           carried: 3,
         })
       )
-    ).toBe('1 machine · open · 3 people · @sam is in it');
+    ).toBe('1 machine · 3 people · @sam is in it');
     expect(
       rosterRowDetail(
         view({ owner: STRANGER, canEnroll: false, vouchers: [SAM], repeaters: ['a'], carried: 3 })
       )
-    ).toBe('1 machine · invite only · 3 people · not invited');
+    ).toBe('1 machine · 3 people · not invited');
     // An open roster refuses only someone its owner removed.
     expect(
       rosterRowDetail(
         view({ owner: SAM, open: true, canEnroll: false, repeaters: ['a'], carried: 2 })
       )
-    ).toBe('1 machine · open · 2 people · removed by the owner');
+    ).toBe('1 machine · 2 people · removed by the owner');
   });
 
   it('says a roster I joined is waiting until a repeater confirms it', () => {
@@ -339,7 +337,7 @@ describe('rosterRowDetail', () => {
       rosterRowDetail(
         view({ owner: SAM, carriesMe: true, waiting: true, repeaters: ['a'], carried: 2 })
       )
-    ).toBe('1 machine · invite only · 2 people · waiting for acknowledgement');
+    ).toBe('1 machine · 2 people · waiting for acknowledgement');
     // Only while it carries me: a stale flag on a roster I left says nothing.
     expect(
       rosterRowDetail(view({ owner: SAM, waiting: true, repeaters: ['a'], carried: 2 }))
@@ -348,7 +346,7 @@ describe('rosterRowDetail', () => {
 });
 
 describe('repeatersSummary', () => {
-  it('counts my machines and every roster carrying me', () => {
+  it('says when anything carries me', () => {
     const sections = rosterSections(
       [
         roster({ rosterId: 'c', mine: true, carriesMe: true, repeaters: ['a', 'b'] }),
@@ -356,12 +354,12 @@ describe('repeatersSummary', () => {
       ],
       []
     );
-    expect(repeatersSummary(sections)).toBe('2 machines · carried by 2');
+    expect(repeatersSummary(sections)).toBe('Carrying your location');
   });
 
-  it('says a single machine and a single carrier in the singular', () => {
+  it('says my own repeaters are off when they do not carry me', () => {
     const sections = rosterSections([roster({ mine: true, repeaters: ['a'] })], []);
-    expect(repeatersSummary(sections)).toBe('1 machine');
+    expect(repeatersSummary(sections)).toBe('Off');
   });
 });
 
@@ -371,14 +369,14 @@ describe('repeaterErrorCopy', () => {
       /already claimed/
     );
     expect(repeaterErrorCopy(new Error('the repeater refused: BadClaimSecret'))).toMatch(/expired/);
-    expect(repeaterErrorCopy(new Error('the repeater refused: NotCarried'))).toMatch(/invite-only/);
+    expect(repeaterErrorCopy(new Error('the repeater refused: NotCarried'))).toMatch(/invite only/);
     expect(
       repeaterErrorCopy(new Error("the repeater's attestation does not match: wrong repeater"))
-    ).toMatch(/not the one the link names/);
+    ).toMatch(/different repeater answered/);
   });
 
   it('falls back to something that is still true', () => {
-    expect(repeaterErrorCopy('boom')).toBe('Could not reach the repeater. Try again.');
+    expect(repeaterErrorCopy('boom')).toBe('Couldn’t reach the repeater. Try again.');
   });
 });
 
@@ -413,7 +411,7 @@ describe('livenessStatus', () => {
     expect(livenessStatus({ ...base, lastContactAgeMs: null }, age)).toBeNull();
   });
 
-  it('counts answers, fixes and the last contact', () => {
+  it('says only the last contact while all is well', () => {
     expect(
       livenessStatus(
         {
@@ -425,7 +423,7 @@ describe('livenessStatus', () => {
         },
         age
       )
-    ).toEqual({ line: 'answered 18 of 20 · 1 fix delivered · heard from 5 min ago', warn: false });
+    ).toEqual({ line: 'heard from 5 min ago', warn: false });
   });
 
   it('warns when it mostly did not answer, or has gone quiet for a day', () => {

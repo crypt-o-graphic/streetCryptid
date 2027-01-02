@@ -63,7 +63,7 @@ export type ClaimStep =
  * (only for the machine that starts it; later ones join the roster as it is) and whether it
  * carries your own location. REACHING is the claim in flight, bounded at 20 s by the protocol, so
  * there is nothing to cancel. The core refuses any cert that does not name this phone and the
- * machine that answered, which is what CLAIMED means by "cert checked".
+ * machine that answered, which CLAIMED relies on.
  *
  * From Bluetooth setup (`?auto=1`, setup-board-screen.tsx) there is no SCANNED: setting a board up
  * is asking to own it, so the claim starts at once with the defaults (invite-only, carrying you),
@@ -181,11 +181,11 @@ export default function ClaimRepeaterScreen() {
       panel = (
         <IslandPanel
           chrome={chrome}
-          status={unsupported ? 'INSTALLED BUILD REQUIRED' : 'ADD A REPEATER'}
+          status={unsupported ? 'NOT AVAILABLE HERE' : 'ADD A REPEATER'}
           statusColor={unsupported ? chrome.steel : chrome.ink}
           detail={
             unsupported
-              ? 'Repeaters need the installed app, on a build that has them.'
+              ? 'Repeaters need the installed app.'
               : (state.error ?? 'Scan the QR code on the repeater, or paste the link it gave you.')
           }
           marginBottom={panelMargin}
@@ -270,7 +270,7 @@ export default function ClaimRepeaterScreen() {
           detail={
             machineShort
               ? `Check that the repeater’s screen says ${machineShort}.`
-              : 'Check that this is the link on the repeater in front of you.'
+              : 'Check that it matches the one on the repeater.'
           }
           onClose={() => setState({ step: 'add', error: null })}
           marginBottom={panelMargin}
@@ -280,11 +280,7 @@ export default function ClaimRepeaterScreen() {
               <ToggleRow
                 chrome={chrome}
                 title="Open to anyone"
-                text={
-                  open
-                    ? 'All your friends and their friends can choose to use it.'
-                    : 'Only people you invite can use it.'
-                }
+                text={open ? 'Your friends and their friends.' : 'Only people you invite.'}
                 value={open}
                 onChange={setOpen}
               />
@@ -293,7 +289,6 @@ export default function ClaimRepeaterScreen() {
               chrome={chrome}
               title="Carry my location"
               accessibilityLabel="Carry my location on the new repeater"
-              text="Kept sealed on it for friends while your phone sleeps."
               value={carry}
               onChange={setCarry}
             />
@@ -313,7 +308,7 @@ export default function ClaimRepeaterScreen() {
     case 'reaching':
     case 'refused': {
       const refused = state.step === 'refused';
-      if (refused) mode = 'CLAIM REFUSED';
+      if (refused) mode = 'COULDN’T ADD IT';
       stage = (
         <View style={styles.centred}>
           <PairingSignalField
@@ -326,9 +321,6 @@ export default function ClaimRepeaterScreen() {
             {machineShort ? (
               <Text style={[styles.readoutText, { color: chrome.ink }]}>{machineShort}</Text>
             ) : null}
-            <Text style={[styles.readoutCaption, { color: chrome.steel }]}>
-              {refused ? 'CLAIM REFUSED' : 'CHECKING ITS CERT'}
-            </Text>
           </View>
         </View>
       );
@@ -337,9 +329,7 @@ export default function ClaimRepeaterScreen() {
           chrome={chrome}
           status={refused ? 'NOTHING WAS ADDED' : 'REACHING THE REPEATER'}
           statusColor={refused ? chrome.amber : chrome.green}
-          detail={
-            refused ? state.reason : 'It has to be running and online. This takes up to 20 seconds.'
-          }
+          detail={refused ? state.reason : 'This can take 20 seconds.'}
           marginBottom={panelMargin}
         >
           {refused ? (
@@ -361,7 +351,6 @@ export default function ClaimRepeaterScreen() {
       mode = 'CLAIMED';
       stage = (
         <View style={styles.claimed}>
-          <Text style={[styles.kicker, { color: chrome.green }]}>CERT CHECKED</Text>
           <Text style={[styles.headline, { color: chrome.ink }]}>{'REPEATER\nCLAIMED'}</Text>
           <MachineArt color={chrome.steel} small />
           {machineShort ? (
@@ -373,19 +362,7 @@ export default function ClaimRepeaterScreen() {
         </View>
       );
       panel = (
-        <IslandPanel
-          chrome={chrome}
-          status="CLAIMED"
-          detail={[
-            state.firstRepeater
-              ? state.open
-                ? 'Your friends and their friends can use it.'
-                : 'Only people you invite can use it.'
-              : 'Added to your repeaters.',
-            state.carry ? 'It’s carrying your location.' : 'It isn’t carrying your location.',
-          ].join(' ')}
-          marginBottom={panelMargin}
-        >
+        <IslandPanel chrome={chrome} marginBottom={panelMargin}>
           <PanelActions>
             <PanelButton
               chrome={chrome}
@@ -461,12 +438,6 @@ const styles = StyleSheet.create({
     letterSpacing: 1,
     textAlign: 'center',
   },
-  kicker: {
-    fontFamily: 'IBMPlexMono_600SemiBold',
-    fontSize: 11,
-    fontWeight: '700',
-    letterSpacing: 2,
-  },
   headline: {
     fontFamily: 'Rajdhani_700Bold',
     fontSize: 37,
@@ -480,12 +451,6 @@ const styles = StyleSheet.create({
     fontSize: 40,
     letterSpacing: 2,
     lineHeight: 44,
-  },
-  readoutCaption: {
-    fontFamily: 'IBMPlexMono_600SemiBold',
-    fontSize: 9,
-    letterSpacing: 1.8,
-    textAlign: 'center',
   },
   inputRow: {
     flexDirection: 'row',

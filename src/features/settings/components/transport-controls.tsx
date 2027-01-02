@@ -14,23 +14,10 @@ interface TransportControlsProps {
 const TRANSPORTS: {
   id: keyof TransportPreferences;
   label: string;
-  detail: string;
 }[] = [
-  {
-    id: 'relay',
-    label: 'Relay',
-    detail: 'Authenticated internet relay paths.',
-  },
-  {
-    id: 'ip',
-    label: 'Direct IP / LAN',
-    detail: 'Hole-punched IP, ticket-seeded LAN, and mDNS paths.',
-  },
-  {
-    id: 'ble',
-    label: 'Bluetooth LE',
-    detail: 'Nearby BLE discovery, pairing, and data paths.',
-  },
+  { id: 'relay', label: 'Relay' },
+  { id: 'ip', label: 'Direct IP / LAN' },
+  { id: 'ble', label: 'Bluetooth LE' },
 ];
 
 export function TransportControls({ accent, preferences, onToggle }: TransportControlsProps) {
@@ -55,10 +42,11 @@ export function TransportControls({ accent, preferences, onToggle }: TransportCo
           >
             <View style={styles.copy}>
               <ThemedText type="smallBold">{transport.label}</ThemedText>
-              <ThemedText type="small" themeColor="textSecondary">
-                {transport.detail}
-                {isOnlyEnabled ? ' At least one transport must stay on.' : ''}
-              </ThemedText>
+              {isOnlyEnabled ? (
+                <ThemedText type="small" themeColor="textSecondary">
+                  At least one has to stay on.
+                </ThemedText>
+              ) : null}
             </View>
             <Switch
               accessibilityRole="switch"

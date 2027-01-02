@@ -1,5 +1,6 @@
 import { act, create, type ReactTestRenderer } from 'react-test-renderer';
 
+import { NO_ANSWER } from '../../core/repeaters';
 import ClaimRepeaterScreen from '../claim-repeater-screen';
 
 jest.mock('expo-clipboard', () => ({
@@ -76,9 +77,7 @@ describe('ClaimRepeaterScreen', () => {
     jest.useFakeTimers();
     try {
       mockParams = { claim: LINK, auto: '1' };
-      mockRepeaters.claim
-        .mockResolvedValueOnce('The repeater did not answer. Is it running, and online?')
-        .mockResolvedValueOnce(null);
+      mockRepeaters.claim.mockResolvedValueOnce(NO_ANSWER).mockResolvedValueOnce(null);
       render();
       expect(text()).toContain('REACHING THE REPEATER');
       await act(async () => {
@@ -101,7 +100,7 @@ describe('ClaimRepeaterScreen', () => {
     });
     await press('Use this claim link');
     expect(mockRepeaters.claim).not.toHaveBeenCalled();
-    expect(text()).toContain('That link is cut short');
+    expect(text()).toContain('Part of that link is missing');
   });
 
   it('pastes, then claims invite-only and carrying me by default', async () => {
@@ -110,7 +109,7 @@ describe('ClaimRepeaterScreen', () => {
     expect(text()).toContain('SCANNED');
     await press('Claim the repeater');
     expect(mockRepeaters.claim).toHaveBeenCalledWith(LINK, false, true);
-    expect(text()).toContain('CERT CHECKED');
+    expect(text()).toContain('REPEATER\\nCLAIMED');
   });
 
   it('says why a claim was refused, and that nothing was added', async () => {

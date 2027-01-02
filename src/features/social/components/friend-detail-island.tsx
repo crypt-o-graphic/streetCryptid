@@ -174,7 +174,7 @@ export function FriendDetailIsland({
     try {
       await onRemove();
     } catch {
-      setRemoveError('Could not remove this friend. Try again.');
+      setRemoveError('Couldn’t remove them. Try again.');
     } finally {
       setRemoving(false);
     }
@@ -201,9 +201,7 @@ export function FriendDetailIsland({
       if (!presence.fix) throw new Error('No location available.');
       await openNavigation(presence.fix);
     } catch {
-      setNavigationError(
-        'Could not open maps. Check that a maps app or browser is available, then try again.'
-      );
+      setNavigationError('Couldn’t open Maps. Try again.');
     } finally {
       navigationInFlight.current = false;
       setNavigationBusy(false);
@@ -420,8 +418,7 @@ export function FriendDetailIsland({
                   Remove {presence.friend.handle}?
                 </Text>
                 <Text style={[styles.confirmCopy, { color: chrome.steel }]}>
-                  This removes them from this device and stops sharing your location with them. You
-                  can pair again later.
+                  They’ll stop getting your location. You can pair again later.
                 </Text>
                 {removeError ? (
                   <Text

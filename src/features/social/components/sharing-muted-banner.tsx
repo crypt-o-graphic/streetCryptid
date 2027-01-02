@@ -52,7 +52,7 @@ export function SharingMutedBanner({ theme }: { readonly theme: CryptidTheme }) 
         BACKGROUND LOCATION OFF
       </Text>
       <Text style={[styles.detail, { color: theme.chrome.ink }]} numberOfLines={2}>
-        Friends only see you while this app is open. Tap to allow it all the time.
+        Friends only see you while the app is open. Tap to fix.
       </Text>
     </PressableAction>
   );

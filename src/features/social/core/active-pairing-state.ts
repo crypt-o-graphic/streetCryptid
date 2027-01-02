@@ -105,6 +105,8 @@ export interface PairingFailureCopy {
   readonly detail: string;
 }
 
+const NOTHING_SHARED = 'Nothing was shared.';
+
 /**
  * Say what happened, at exactly the resolution the wire supports and no finer.
  *
@@ -116,31 +118,29 @@ export function describePairingFailure(failure: PairingFailure): PairingFailureC
   if (failure.withdrawn) {
     return {
       status: 'PAIRING DECLINED',
-      detail: 'This pairing was declined. Location sharing is off.',
+      detail: 'Location sharing is off.',
     };
   }
   switch (failure.reason) {
     case 'declined':
       return failure.verified
         ? {
-            status: 'FIGURES DID NOT MATCH',
-            detail: 'The other phone reported a different figure, so nothing was shared.',
+            status: 'FIGURES DIDN’T MATCH',
+            detail: NOTHING_SHARED,
           }
         : {
             status: 'THEY DECLINED',
-            detail: 'The other phone turned this pairing down. Nothing was shared.',
+            detail: NOTHING_SHARED,
           };
     case 'expired':
       return {
-        status: 'CHECK RAN OUT OF TIME',
-        detail: 'The visual check closed before both people confirmed. Nothing was shared.',
+        status: 'OUT OF TIME',
+        detail: NOTHING_SHARED,
       };
     case 'lost':
       return {
         status: failure.nearby ? 'CONTACT LOST' : 'CONNECTION LOST',
-        detail: failure.nearby
-          ? 'The other phone dropped out before pairing finished. Nothing was shared.'
-          : 'The other phone dropped out before pairing finished. Nothing was shared. Make a new link and send it again.',
+        detail: NOTHING_SHARED,
       };
   }
 }

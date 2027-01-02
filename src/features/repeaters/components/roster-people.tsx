@@ -82,7 +82,7 @@ export function RosterPeople({ roster, accent, warning, busy, owner, invite }: R
               secondary={
                 onSetInviter && !roster.open
                   ? {
-                      label: inviter ? 'NO INVITES' : 'LET INVITE',
+                      label: inviter ? 'STOP INVITES' : 'ALLOW INVITES',
                       accessibilityLabel: inviter
                         ? `Stop ${member.label} inviting people`
                         : `Let ${member.label} invite people`,
@@ -102,8 +102,8 @@ export function RosterPeople({ roster, accent, warning, busy, owner, invite }: R
           </ThemedText>
           <ThemedText type="small" themeColor="textSecondary">
             {roster.open
-              ? 'Your friends can already join. Invites here are only for letting back someone you removed.'
-              : 'An invite lets a friend choose to use these repeaters. Nothing changes for them until they do.'}
+              ? 'Only people who were removed need an invite.'
+              : 'They choose whether to join.'}
           </ThemedText>
           {roster.invited.map((person) => (
             <ThemedText key={person.id} type="small" themeColor="textSecondary">
@@ -112,7 +112,7 @@ export function RosterPeople({ roster, accent, warning, busy, owner, invite }: R
           ))}
           {invite.candidates.length === 0 ? (
             <ThemedText type="small" themeColor="textSecondary">
-              Every friend is already in it or invited.
+              Everyone’s already in or invited.
             </ThemedText>
           ) : (
             invite.candidates.map((person) => (

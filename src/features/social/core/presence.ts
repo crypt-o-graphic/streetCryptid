@@ -361,7 +361,7 @@ export function describePresence(presence: FriendPresence): string {
       // expected, which is the difference between reassurance and worry.
       return `Parked here ${formatAge(positionAgeMs ?? 0)}`;
     case 'no-fix':
-      return 'Moving, no signal fix';
+      return 'No GPS signal';
     case 'out-of-contact':
       return `Out of contact ${formatAge(contactAgeMs ?? 0)}`;
     case 'lapsed':

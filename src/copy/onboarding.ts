@@ -32,7 +32,7 @@ export const ONBOARDING_COPY: {
   },
   profile: {
     title: 'Set up your profile',
-    intro: 'Choose how friends see you. You can change this later.',
+    intro: 'This is how friends see you.',
   },
   privacy: {
     title: 'A quick note from us',
@@ -43,9 +43,7 @@ export const ONBOARDING_COPY: {
     railContinue: 'Next',
     saving: 'Saving…',
     saveError: 'Couldn’t finish setup. Try again.',
-    lede: 'What makes streetCryptid different?',
     letter:
-      'We built streetCryptid around privacy from the start. We don’t collect logs, telemetry, or any other data.\n\nYour location goes straight from your phone to your friends’ phones whenever it can. When their phones are asleep, a repeater can hold it for them, sealed so only they can open it. You start on ours; you can add your own, or turn ours off, in Settings → Repeaters.\n\nMore on how it all works on our [website](https://streetcrypt.id).',
-    signoff: 'The streetCryptid team',
+      'We built streetCryptid around privacy from the start. We don’t collect logs, telemetry, or any other data.\n\nYour location goes straight to your friends’ phones when it can. When they’re asleep, our repeater holds it, encrypted so only your friends can read it. You can run your own or turn ours off in Settings → Repeaters.\n\nMore on our [website](https://streetcrypt.id).',
   },
 };
